@@ -5,6 +5,14 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
+## 0.3 (in progress)
+
+- **`AdminError::Custom` can no longer be built or matched field by field** outside Cadmus;
+  it has a new `details` field. Make it with `AdminError::custom(...)` (and
+  `.with_details(...)` for more fields), and match it with `AdminError::Custom { code, .. }`.
+- New: `App::error_format` sends JSON errors in your own shape; see
+  [Your own error shape](custom-code.md#your-own-error-shape).
+
 ## 0.2.2
 
 Security fixes. Nothing to change in the code, but three behaviours change:

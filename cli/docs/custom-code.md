@@ -126,6 +126,40 @@ if item.left == 0 {
 }
 ```
 
+`with_details` adds fields the caller can act on. They are sent next to `error`:
+
+```rust
+AdminError::custom(StatusCode::PAYMENT_REQUIRED, "insufficient_credits", "not enough credits")
+    .with_details(json!({ "needed": 12, "available": 3 }))
+// {"error": {"code": "insufficient_credits", ...}, "needed": 12, "available": 3}
+```
+
+### Your own error shape
+
+If your clients expect another shape, such as `{"detail", "code"}`, give `App::error_format`
+a function that builds the body. It gets every error about to be sent as JSON: Cadmus's own,
+`404` and `405` under the API path, and those of your handlers returning `ApiResult`, inside
+the API path or not. Status and headers (`Retry-After`, `Allow`, `WWW-Authenticate`) stay as
+they are.
+
+```rust
+let app = App::from_settings(settings::settings()?).await?
+    .error_format(|error| {
+        let mut body = error.details.clone(); // from `with_details`
+        body.insert("detail".into(), error.message.into());
+        body.insert("code".into(), error.code.into());
+        if let Some(field) = error.field {
+            body.insert("errors".into(), json!([{ "field": field }]));
+        }
+        Value::Object(body)
+    });
+```
+
+The function also sees `error.status` and `error.retry_after`. The two-factor answer of the
+login API passes its `challenge` in `error.details`, so keep the details in the body. The API
+documentation still describes the built-in shape: change its `Error` schema with
+`DocsConfig::extend`.
+
 ## Logging
 
 Messages go to the terminal (standard error). `log_level` in the settings, or the

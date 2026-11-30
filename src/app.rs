@@ -81,6 +81,7 @@ pub struct App {
     /// `None` writes messages to the log.
     mailer: Option<Arc<dyn crate::mail::Mailer>>,
     rate_limits: RateLimits,
+    error_format: Option<crate::ErrorFormat>,
 }
 
 impl App {
@@ -111,6 +112,7 @@ impl App {
             log_level: None,
             mailer: None,
             rate_limits: RateLimits::default(),
+            error_format: None,
         }
     }
 
@@ -472,6 +474,40 @@ impl App {
     #[must_use]
     pub fn compress_api(mut self, enabled: bool) -> Self {
         self.compress_api = enabled;
+        self
+    }
+
+    /// The shape of JSON error bodies, for an API whose clients expect their own.
+    ///
+    /// By default an error is `{"error": {"code", "message", "field"}}`. The function gets
+    /// every error about to be sent as JSON (including `404` and `405` under the API path, and
+    /// errors from your own handlers returning [`ApiError`]) and returns the body to send
+    /// instead; status and headers stay as they are.
+    ///
+    /// ```
+    /// # use cadmus::{App, AuthConfig};
+    /// # use serde_json::json;
+    /// # fn configure(app: App) -> App {
+    /// app.error_format(|error| {
+    ///     let mut body = error.details.clone();
+    ///     body.insert("detail".into(), error.message.into());
+    ///     body.insert("code".into(), error.code.into());
+    ///     serde_json::Value::Object(body)
+    /// })
+    /// # }
+    /// ```
+    ///
+    /// The API documentation still describes the built-in shape; change its `Error` schema
+    /// with [`DocsConfig::extend`].
+    ///
+    /// [`ApiError`]: crate::ApiError
+    /// [`DocsConfig::extend`]: crate::DocsConfig::extend
+    #[must_use]
+    pub fn error_format(
+        mut self,
+        format: impl Fn(&crate::ErrorReply<'_>) -> serde_json::Value + Send + Sync + 'static,
+    ) -> Self {
+        self.error_format = Some(Arc::new(format));
         self
     }
 
@@ -864,7 +900,8 @@ impl App {
             .settings(self.settings.clone())
             .docs(docs)
             .auth_shared(self.auth.clone(), Arc::clone(&self.users))
-            .rate_limits(self.rate_limits.clone());
+            .rate_limits(self.rate_limits.clone())
+            .error_format_shared(self.error_format.clone());
         if let Some(base) = &self.admin_base {
             builder = builder.base_path(base.clone());
         }

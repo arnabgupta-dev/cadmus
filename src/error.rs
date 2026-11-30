@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use minijinja::context;
 use sea_orm::SqlErr;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::AdminState;
 use crate::auth::Session;
@@ -79,6 +79,7 @@ pub enum AdminError {
     },
     /// An error defined by your application; create it with [`AdminError::custom`].
     #[error("{message}")]
+    #[non_exhaustive]
     Custom {
         /// HTTP status to answer with.
         status: StatusCode,
@@ -86,6 +87,8 @@ pub enum AdminError {
         code: String,
         /// Message shown to the caller.
         message: String,
+        /// More fields for the JSON response, set with [`AdminError::with_details`].
+        details: Box<Map<String, Value>>,
     },
 }
 
@@ -107,7 +110,30 @@ impl AdminError {
             status,
             code: code.into(),
             message: message.into(),
+            details: Box::default(),
         }
+    }
+
+    /// Adds fields to the JSON response of an error made with [`AdminError::custom`]; other
+    /// errors are returned unchanged.
+    ///
+    /// By default they are sent next to `error`; an [`ErrorFormat`] receives them as
+    /// [`ErrorReply::details`] to place as it likes.
+    ///
+    /// ```
+    /// use axum::http::StatusCode;
+    /// use cadmus::AdminError;
+    /// use serde_json::json;
+    ///
+    /// let error = AdminError::custom(StatusCode::PAYMENT_REQUIRED, "insufficient_credits", "not enough credits")
+    ///     .with_details(json!({"needed": 12, "available": 3}));
+    /// ```
+    #[must_use]
+    pub fn with_details(mut self, extra: Value) -> Self {
+        if let (Self::Custom { details, .. }, Value::Object(extra)) = (&mut self, extra) {
+            details.extend(extra);
+        }
+        self
     }
 
     /// What the caller is told: status, code and a message without internal details.
@@ -142,15 +168,13 @@ impl AdminError {
                 status,
                 code,
                 message,
+                details,
             } => {
                 return (
                     *status,
                     ErrorInfo {
-                        code: code.clone(),
-                        message: message.clone(),
-                        field: None,
-                        retry_after: None,
-                        json: false,
+                        details: (**details).clone(),
+                        ..ErrorInfo::new(code, message)
                     },
                 );
             }
@@ -188,11 +212,8 @@ impl AdminError {
         (
             status,
             ErrorInfo {
-                code: code.to_owned(),
-                message,
                 field,
-                retry_after: None,
-                json: false,
+                ..ErrorInfo::new(code, &message)
             },
         )
     }
@@ -207,7 +228,8 @@ impl IntoResponse for AdminError {
     }
 }
 
-/// An [`AdminError`] answered as JSON: `{"error": {"code", "message", "field"}}`.
+/// An [`AdminError`] answered as JSON: `{"error": {"code", "message", "field"}}`, or in the
+/// shape an [`ErrorFormat`] gives it.
 ///
 /// Use it as the error type of your own JSON handlers. Anything that converts into
 /// [`AdminError`] (database, storage and I/O errors) converts into this with `?`:
@@ -242,12 +264,51 @@ impl<E: Into<AdminError>> From<E> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, info) = self.0.describe();
-        info.json(status)
+        // In the default shape; the error middleware re-renders it if the site has its own.
+        info.json(status, None)
     }
 }
 
 /// Result of a JSON handler.
 pub type ApiResult<T> = Result<T, ApiError>;
+
+/// An error about to be sent as JSON, as an [`ErrorFormat`] sees it.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ErrorReply<'a> {
+    /// The HTTP status, already chosen.
+    pub status: StatusCode,
+    /// Stable, machine-readable code, such as `not_found` or `invalid_field`.
+    pub code: &'a str,
+    /// Message for people, without internal details.
+    pub message: &'a str,
+    /// The field at fault, for `invalid_field`.
+    pub field: Option<&'a str>,
+    /// Seconds until a retry is allowed, for `rate_limited` (also sent as `Retry-After`).
+    pub retry_after: Option<u64>,
+    /// Fields added with [`AdminError::with_details`], and `challenge` for `totp_required`.
+    pub details: &'a Map<String, Value>,
+}
+
+/// Turns an error into the JSON body to send; set it with [`crate::App::error_format`].
+///
+/// It is used for every JSON error: under the API path, from handlers returning
+/// [`ApiError`], and for unknown URLs and wrong methods. Status and headers stay as they are.
+pub type ErrorFormat = Arc<dyn Fn(&ErrorReply<'_>) -> Value + Send + Sync>;
+
+/// A JSON error response that is not an [`AdminError`], such as a two-factor challenge.
+pub(crate) fn json_error(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    details: Map<String, Value>,
+) -> Response {
+    ErrorInfo {
+        details,
+        ..ErrorInfo::new(code, message)
+    }
+    .json(status, None)
+}
 
 /// What an error response says, kept on the response so [`middleware`] can render it again
 /// in another format.
@@ -258,8 +319,12 @@ struct ErrorInfo {
     field: Option<String>,
     /// Seconds for the `Retry-After` header.
     retry_after: Option<u64>,
+    /// More fields for the JSON body.
+    details: Map<String, Value>,
     /// Whether the response body is already JSON.
     json: bool,
+    /// Whether that JSON is in the shape the site's [`ErrorFormat`] gives.
+    formatted: bool,
 }
 
 impl ErrorInfo {
@@ -269,7 +334,9 @@ impl ErrorInfo {
             message: message.to_owned(),
             field: None,
             retry_after: None,
+            details: Map::new(),
             json: false,
+            formatted: false,
         }
     }
 
@@ -307,12 +374,30 @@ impl ErrorInfo {
         self.finish(response)
     }
 
-    fn json(mut self, status: StatusCode) -> Response {
+    /// The error as JSON: in the site's format if there is one, otherwise
+    /// `{"error": {"code", "message", "field"}}` with any details next to `error`.
+    fn json(mut self, status: StatusCode, format: Option<&ErrorFormat>) -> Response {
         self.json = true;
-        let body = Json(json!({
-            "error": { "code": self.code, "message": self.message, "field": self.field }
-        }));
-        let mut response = (status, body).into_response();
+        self.formatted = format.is_some();
+        let body = match format {
+            Some(format) => format(&ErrorReply {
+                status,
+                code: &self.code,
+                message: &self.message,
+                field: self.field.as_deref(),
+                retry_after: self.retry_after,
+                details: &self.details,
+            }),
+            None => {
+                let mut body = self.details.clone();
+                body.insert(
+                    "error".to_owned(),
+                    json!({ "code": self.code, "message": self.message, "field": self.field }),
+                );
+                Value::Object(body)
+            }
+        };
+        let mut response = (status, Json(body)).into_response();
         if status == StatusCode::UNAUTHORIZED {
             response
                 .headers_mut()
@@ -409,13 +494,19 @@ async fn respond(state: &Arc<AdminState>, request: Request, next: Next) -> Respo
         return response;
     };
     let allow = response.headers().get(ALLOW).cloned();
+    let format = state.error_format.as_ref();
     let mut rendered = match (area, headers) {
-        (Area::Api, _) if !info.json => info.json(status),
+        // Under the API path every error is JSON; elsewhere JSON errors (from `ApiError`)
+        // stay JSON. Either way it takes the site's format, if it has one.
+        (Area::Api, _) if !info.json || info.formatted != format.is_some() => {
+            info.json(status, format)
+        }
         (Area::Admin, Some(headers)) => {
             // If the account cannot be read, the page is simply shown as to a visitor.
             let session = Session::from_cookie(&headers, state).await.ok().flatten();
             info.page(status, state, session.as_ref())
         }
+        _ if info.json && format.is_some() && !info.formatted => info.json(status, format),
         _ => return response,
     };
     if let Some(allow) = allow {

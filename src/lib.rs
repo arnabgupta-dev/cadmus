@@ -67,7 +67,7 @@ pub use auth::{
     hash_password_async, totp_uri, verify_totp,
 };
 pub use docs::DocsConfig;
-pub use error::{AdminError, ApiError, ApiResult};
+pub use error::{AdminError, ApiError, ApiResult, ErrorFormat, ErrorReply};
 pub use home::HomeConfig;
 pub use html::clean_html;
 pub use login_api::{LoginOutcome, Logins, TokenPair};
@@ -165,6 +165,8 @@ pub(crate) struct AdminState {
     pub(crate) mailer: Arc<dyn mail::Mailer>,
     /// Request rate limits.
     pub(crate) rate_limits: rate_limit::RateLimits,
+    /// The shape of JSON errors, if not the built-in one.
+    pub(crate) error_format: Option<error::ErrorFormat>,
 }
 
 impl AdminState {
@@ -268,9 +270,25 @@ pub struct AdminBuilder {
     resources: Vec<Arc<dyn Resource>>,
     mailer: Option<Arc<dyn Mailer>>,
     rate_limits: Option<rate_limit::RateLimits>,
+    error_format: Option<error::ErrorFormat>,
 }
 
 impl AdminBuilder {
+    /// The shape of JSON errors; see [`crate::App::error_format`].
+    #[must_use]
+    pub fn error_format(
+        mut self,
+        format: impl Fn(&ErrorReply<'_>) -> serde_json::Value + Send + Sync + 'static,
+    ) -> Self {
+        self.error_format = Some(Arc::new(format));
+        self
+    }
+
+    pub(crate) fn error_format_shared(mut self, format: Option<error::ErrorFormat>) -> Self {
+        self.error_format = format;
+        self
+    }
+
     /// The request rate limits, as [`App`] configures them.
     pub(crate) fn rate_limits(mut self, limits: rate_limit::RateLimits) -> Self {
         self.rate_limits = Some(limits);
@@ -451,6 +469,7 @@ impl AdminBuilder {
                 templates,
                 mailer: self.mailer.unwrap_or_else(|| Arc::new(mail::LogMailer)),
                 rate_limits,
+                error_format: self.error_format,
             }),
         })
     }

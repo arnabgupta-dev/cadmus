@@ -74,14 +74,13 @@ impl SmtpMailer {
 #[async_trait]
 impl Mailer for SmtpMailer {
     async fn send(&self, email: Email) -> Result<(), AdminError> {
-        let to = email
-            .to
-            .parse::<Mailbox>()
-            .map_err(|e| AdminError::Custom {
-                status: axum::http::StatusCode::BAD_GATEWAY,
-                code: "mail_failed".into(),
-                message: format!("cannot send to `{}`: {e}", email.to),
-            })?;
+        let to = email.to.parse::<Mailbox>().map_err(|e| {
+            AdminError::custom(
+                axum::http::StatusCode::BAD_GATEWAY,
+                "mail_failed",
+                format!("cannot send to `{}`: {e}", email.to),
+            )
+        })?;
         let builder = Message::builder()
             .from(self.from.clone())
             .to(to)
@@ -100,11 +99,11 @@ impl Mailer for SmtpMailer {
 }
 
 fn mail_failed(error: &dyn std::fmt::Display) -> AdminError {
-    AdminError::Custom {
-        status: axum::http::StatusCode::BAD_GATEWAY,
-        code: "mail_failed".into(),
-        message: format!("the e-mail could not be sent: {error}"),
-    }
+    AdminError::custom(
+        axum::http::StatusCode::BAD_GATEWAY,
+        "mail_failed",
+        format!("the e-mail could not be sent: {error}"),
+    )
 }
 
 #[cfg(test)]

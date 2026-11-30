@@ -96,6 +96,8 @@ Errors come back as JSON:
 | `422` | `invalid_field` | a field is missing, unknown, read-only or of the wrong type |
 | `429` | `rate_limited` | too many requests ([Rate limits](rate-limits.md)) or login attempts; wait for the `Retry-After` seconds |
 
+A project can send errors in another shape; see [Your own error shape](custom-code.md#your-own-error-shape).
+
 ## Calling it from a browser app
 
 A web app on another domain needs permission to call the API: set

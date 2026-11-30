@@ -66,18 +66,16 @@ impl IntoResponse for LoginOutcome {
     fn into_response(self) -> Response {
         match self {
             Self::Tokens(pair) => Json(pair).into_response(),
-            Self::TwoFactor { challenge } => (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({
-                    "error": {
-                        "code": "totp_required",
-                        "message": "enter the code from your authenticator app",
-                        "field": null,
-                    },
-                    "challenge": challenge,
-                })),
-            )
-                .into_response(),
+            Self::TwoFactor { challenge } => {
+                let mut details = serde_json::Map::new();
+                details.insert("challenge".to_owned(), challenge.into());
+                crate::error::json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "totp_required",
+                    "enter the code from your authenticator app",
+                    details,
+                )
+            }
         }
     }
 }
