@@ -172,6 +172,16 @@ pub(crate) struct AdminState {
 }
 
 impl AdminState {
+    /// An account's permissions with writes to read-only models taken away.
+    pub(crate) fn restrict(&self, mut access: Access) -> Access {
+        for resource in &self.resources {
+            if resource.options().read_only {
+                access.withhold_writes(resource.slug());
+            }
+        }
+        access
+    }
+
     pub(crate) fn resource(&self, slug: &str) -> Result<&Arc<dyn Resource>, AdminError> {
         self.resources
             .iter()

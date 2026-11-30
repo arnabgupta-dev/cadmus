@@ -15,6 +15,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - New: `cadmus::acting_user()` tells save hooks and actions who made the change, and
   `cadmus::act_as` sets it in your own routes; see
   [Who made the change](models.md#who-made-the-change).
+- New: `ModelOptions::read_only()` and `ModelOptions::locked_when(...)` keep models and rows
+  from being changed by anyone, superusers included; see
+  [Read-only models and locked rows](models.md#read-only-models-and-locked-rows).
 
 ## 0.2.2
 

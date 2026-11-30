@@ -238,6 +238,38 @@ pub(crate) async fn owned_row(
     Ok(row)
 }
 
+/// The row behind `id`, if this account may change or delete it: one it may see (see
+/// [`owned_row`]) that [`ModelOptions::locked_when`] has not locked.
+///
+/// [`ModelOptions::locked_when`]: crate::ModelOptions::locked_when
+pub(crate) async fn writable_row(
+    resource: &dyn Resource,
+    session: &Session,
+    id: &str,
+) -> Result<Row, AdminError> {
+    let row = owned_row(resource, session, id).await?;
+    if resource.options().is_locked(&row) {
+        return Err(locked_error());
+    }
+    Ok(row)
+}
+
+pub(crate) fn locked_error() -> AdminError {
+    AdminError::Forbidden("this row can no longer be changed or deleted".into())
+}
+
+/// Whether the row behind `id` is locked, for bulk changes; rows that cannot be read count
+/// as locked.
+async fn is_locked(resource: &dyn Resource, id: &str) -> bool {
+    if resource.options().locked.is_none() {
+        return false;
+    }
+    match resource.get(id).await {
+        Ok(Some(row)) => resource.options().is_locked(&row),
+        _ => true,
+    }
+}
+
 /// Writes the owner of a row being saved: always this account for one that is not a
 /// superuser; for a superuser, this account when adding a row without choosing one.
 pub(crate) fn stamp_owner(
@@ -1607,6 +1639,7 @@ async fn render_form(
 ) -> Result<Html<String>, AdminError> {
     let fields = form_fields(state, session, resource, row, id.is_none()).await?;
     let links = link_inputs(state, session, resource, row).await?;
+    let locked = row.is_some_and(|row| resource.options().is_locked(row));
     let related = match id {
         Some(id) => related_lists(state, session, resource, id).await?,
         None => Vec::new(),
@@ -1624,8 +1657,8 @@ async fn render_form(
             id => id,
             error => error,
             // A new record can always be saved here: the page itself required `add`.
-            can_save => id.is_none() || session.can(resource.slug(), Action::Change),
-            can_delete => session.can(resource.slug(), Action::Delete),
+            can_save => id.is_none() || (session.can(resource.slug(), Action::Change) && !locked),
+            can_delete => session.can(resource.slug(), Action::Delete) && !locked,
             multipart => !resource.options().file_fields.is_empty(),
             // Loads the editor's script and styles.
             rich_text => visible_fields(resource).any(|f| f.kind == FieldKind::Html),
@@ -1908,7 +1941,7 @@ async fn update(
 ) -> Result<Response, AdminError> {
     let resource = state.resource(&model)?.as_ref();
     session.require(&model, Action::Change)?;
-    let current = owned_row(resource, &session, &id).await?;
+    let current = writable_row(resource, &session, &id).await?;
     let (form, stored) = read_form(&state, &session, resource, request).await?;
     let mut input = form_input(resource, &form);
     stamp_owner(resource, &session, &mut input, false);
@@ -1941,7 +1974,7 @@ async fn delete(
     session.check_csrf(form.get(CSRF_FIELD).map(String::as_str))?;
     let resource = state.resource(&model)?.as_ref();
     session.require(&model, Action::Delete)?;
-    owned_row(resource, &session, &id).await?;
+    writable_row(resource, &session, &id).await?;
     crate::acting::scope(&session, crate::acting::Via::Admin, resource.delete(&id)).await?;
     Ok(Redirect::to(&format!(
         "{}/{model}?notice=deleted",
@@ -2080,6 +2113,10 @@ async fn bulk(
     if name == "delete" {
         session.require(&model, Action::Delete)?;
         for id in &ids {
+            if is_locked(resource, id).await {
+                failed += 1;
+                continue;
+            }
             match crate::acting::scope(&session, crate::acting::Via::Admin, resource.delete(id))
                 .await
             {
@@ -2106,6 +2143,10 @@ async fn bulk(
             crate::resource::ActionKind::Set { field, value } => {
                 let input: Input = HashMap::from([(field.clone(), Some(value.clone()))]);
                 for id in &ids {
+                    if is_locked(resource, id).await {
+                        failed += 1;
+                        continue;
+                    }
                     match crate::acting::scope(
                         &session,
                         crate::acting::Via::Admin,

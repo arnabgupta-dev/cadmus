@@ -734,6 +734,17 @@ fn describe_model(
             },
         }),
     );
+    // Nobody may write a read-only model, so its API offers only reading.
+    if resource.options().read_only {
+        for path in [
+            format!("{api_base}/{slug}"),
+            format!("{api_base}/{slug}/{{id}}"),
+        ] {
+            if let Some(Value::Object(methods)) = paths.get_mut(&path) {
+                methods.retain(|method, _| method == "get" || method == "parameters");
+            }
+        }
+    }
 }
 
 /// Adds the file endpoints.

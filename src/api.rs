@@ -20,7 +20,7 @@ use crate::auth::{Credentials, Session};
 use crate::error::{AdminError, ApiError, ApiResult};
 use crate::handlers::{
     ListParams, check_file_ids, list_query, owned_row, owner_filter, parse_sort, sortable,
-    stamp_owner,
+    stamp_owner, writable_row,
 };
 use crate::login_api::{LoginOutcome, TokenPair};
 use crate::resource::{Input, Resource, Row, WriteMode};
@@ -335,7 +335,7 @@ async fn write(
     session.require_bearer()?;
     let resource = state.resource(model)?.as_ref();
     session.require(model, Action::Change)?;
-    let current = owned_row(resource, session, id).await?;
+    let current = writable_row(resource, session, id).await?;
     let mut input = json_input(resource, body, false)?;
     // A PATCH that leaves the owner out keeps it.
     if mode == WriteMode::Replace
@@ -385,7 +385,7 @@ async fn delete(
     session.require_bearer()?;
     let resource = state.resource(&model)?.as_ref();
     session.require(&model, Action::Delete)?;
-    owned_row(resource, &session, &id).await?;
+    writable_row(resource, &session, &id).await?;
     crate::acting::scope(&session, crate::acting::Via::Api, resource.delete(&id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }

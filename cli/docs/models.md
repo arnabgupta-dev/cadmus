@@ -202,6 +202,30 @@ app.model::<post::Entity>(
 | `owned_by(field)` | rows belong to the account named in `field` (set by `field:owner`; see [Rows owned by accounts](accounts.md#rows-owned-by-accounts)) |
 | `set_action(name, label, field, value)` | a bulk action setting a field on the selected rows |
 | `action(name, label, \|ids\| async move { ... })` | a bulk action running your own code with the selected ids |
+| `read_only()` | nobody may add, change or delete rows through the admin or the API, superusers included; see [Read-only models and locked rows](#read-only-models-and-locked-rows) |
+| `locked_when(\|row\| ...)` | rows for which the test holds can no longer be changed or deleted, by anyone |
+
+### Read-only models and locked rows
+
+Some records must never be edited by hand, whoever asks: a ledger, payments, an event log.
+`read_only()` makes the admin show the model as view-only and the REST API answer `403` to
+`POST`, `PUT`, `PATCH` and `DELETE`, for superusers too; the API documentation then lists only
+the reading endpoints. Your own code writes the table as usual.
+
+```rust
+app.model::<ledger_entry::Entity>(ModelOptions::new().label("Ledger").read_only())
+```
+
+`locked_when` does the same for some rows only, decided from the row as the API returns it:
+a price once it is in effect, an invoice once it is sent. Locked rows are view-only in the
+admin, bulk deletes and `set_action` pass them by, and the API answers `403`. New rows can
+still be added.
+
+```rust
+ModelOptions::new().locked_when(|row| row.get("sent").and_then(|v| v.as_bool()) == Some(true))
+```
+
+`CurrentUser::can` in your own routes follows `read_only()` too.
 
 ## Rich text
 

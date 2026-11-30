@@ -149,6 +149,20 @@ pub struct ModelOptions {
     pub(crate) many_to_many: Vec<ManyToMany>,
     pub(crate) owner_field: Option<String>,
     pub(crate) rate_limit: Option<crate::rate_limit::Rate>,
+    /// Nobody may add, change or delete rows, superusers included.
+    pub(crate) read_only: bool,
+    /// Rows for which this holds can no longer be changed or deleted.
+    pub(crate) locked: Option<Lock>,
+}
+
+/// A test for rows that can no longer be changed, set with [`ModelOptions::locked_when`].
+#[derive(Clone)]
+pub(crate) struct Lock(Arc<dyn Fn(&Row) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for Lock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lock")
+    }
 }
 
 /// A many-to-many field, added with [`ModelOptions::many_to_many`].
@@ -360,6 +374,39 @@ impl ModelOptions {
         self.choices
             .push((column.into(), values.into_iter().map(Into::into).collect()));
         self
+    }
+
+    /// Makes the model read-only for everyone, superusers included: the admin shows it and
+    /// the REST API lists and reads it, but nothing can be added, changed or deleted there.
+    /// Your own code still writes it. For ledgers, payments and event logs.
+    #[must_use]
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+
+    /// Stops rows from being changed or deleted once `locked` holds for them, for everyone,
+    /// superusers included: a price that has come into effect, an invoice that was sent. The
+    /// admin shows such a row as view-only, and the API answers `403`. New rows can still be
+    /// added.
+    ///
+    /// ```
+    /// # use cadmus::ModelOptions;
+    /// let prices = ModelOptions::new().locked_when(|row| {
+    ///     row.get("effective_from")
+    ///         .and_then(|v| v.as_str())
+    ///         .is_some_and(|from| from <= "2026-12-01")
+    /// });
+    /// ```
+    #[must_use]
+    pub fn locked_when(mut self, locked: impl Fn(&Row) -> bool + Send + Sync + 'static) -> Self {
+        self.locked = Some(Lock(Arc::new(locked)));
+        self
+    }
+
+    /// Whether `row` can no longer be changed or deleted.
+    pub(crate) fn is_locked(&self, row: &Row) -> bool {
+        self.locked.as_ref().is_some_and(|lock| (lock.0)(row))
     }
 
     /// Makes each row belong to the account named in `column` (a text column holding a

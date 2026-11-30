@@ -960,7 +960,7 @@ impl Session {
         }
         Ok(state.users.access(&claims.sub).await?.map(|access| Self {
             username: claims.sub,
-            access,
+            access: state.restrict(access),
             csrf: claims.csrf,
             via_cookie,
             issued_at: claims.iat,
@@ -994,7 +994,7 @@ impl Session {
             .await?
             .map(|access| Self {
                 username: owner.username,
-                access,
+                access: state.restrict(access),
                 csrf: String::new(),
                 via_cookie: false,
                 issued_at: 0,

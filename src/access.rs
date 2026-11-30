@@ -67,6 +67,8 @@ pub struct Access {
     api_only: bool,
     /// Model slug to a bit set of granted actions.
     grants: HashMap<String, u8>,
+    /// Model slug to actions nobody may take, superusers included (read-only models).
+    withheld: HashMap<String, u8>,
 }
 
 impl Access {
@@ -75,8 +77,7 @@ impl Access {
     pub fn superuser() -> Self {
         Self {
             superuser: true,
-            api_only: false,
-            grants: HashMap::new(),
+            ..Self::default()
         }
     }
 
@@ -117,6 +118,9 @@ impl Access {
     /// Whether `action` on `model` is allowed.
     #[must_use]
     pub fn allows(&self, model: &str, action: Action) -> bool {
+        if self.withheld.get(model).copied().unwrap_or(0) & action.bit() != 0 {
+            return false;
+        }
         if self.superuser {
             return true;
         }
@@ -127,6 +131,12 @@ impl Access {
             0
         };
         granted & (action.bit() | implied) != 0
+    }
+
+    /// Takes away adding, changing and deleting rows of `model`, whatever was granted.
+    pub(crate) fn withhold_writes(&mut self, model: &str) {
+        *self.withheld.entry(model.to_owned()).or_default() |=
+            Action::Add.bit() | Action::Change.bit() | Action::Delete.bit();
     }
 
     /// Whether `action` was granted directly, ignoring superuser status and implied
