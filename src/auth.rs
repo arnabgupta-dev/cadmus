@@ -901,6 +901,11 @@ pub(crate) struct Session {
 const FRESH_LOGIN_SECS: u64 = 15 * 60;
 
 impl Session {
+    /// Authenticated by an API key rather than a login.
+    pub(crate) fn is_api_key(&self) -> bool {
+        self.api_key
+    }
+
     /// Refuses cookie sessions: the JSON API has no CSRF token, so it only accepts credentials
     /// a browser cannot attach on its own.
     pub(crate) fn require_bearer(&self) -> Result<(), AdminError> {

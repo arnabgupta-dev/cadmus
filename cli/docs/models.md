@@ -122,6 +122,28 @@ inside the same transaction, so an error there undoes it. Add `async-trait = "0.
 `Cargo.toml` to write them. Bulk actions that set a field run the hooks too; your own
 `action` code runs whatever it runs.
 
+### Who made the change
+
+`cadmus::acting_user()` tells a hook (or an `action`) which account is saving, as
+`request.user` does in Django. It is set for every save, delete and action made through the
+admin or the REST API, and is `None` elsewhere: in migrations, commands and background tasks.
+
+```rust
+async fn before_save<C: ConnectionTrait>(mut self, db: &C, insert: bool) -> Result<Self, DbErr> {
+    if insert && let Some(actor) = cadmus::acting_user() {
+        self.created_by = Set(Some(actor.username.clone()));
+        // Or the built-in account itself, to store its id:
+        // let account = actor.account(db).await.map_err(|e| DbErr::Custom(e.to_string()))?;
+    }
+    Ok(self)
+}
+```
+
+The `Actor` it returns has `username`, `access` (its permissions), `is_superuser()` and
+`via`: `Via::Admin`, `Via::Api`, `Via::ApiKey`, or `Via::App` for your own code. In your own
+routes, run the work with `cadmus::act_as(&user, async { ... })` so hooks see the
+`CurrentUser`. Work handed to `tokio::spawn` does not keep it; call `act_as` there too.
+
 ## Deleting a model
 
 `cadmus delete model` undoes `cadmus generate model`: it deletes the model's file and removes

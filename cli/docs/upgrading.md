@@ -12,6 +12,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   `.with_details(...)` for more fields), and match it with `AdminError::Custom { code, .. }`.
 - New: `App::error_format` sends JSON errors in your own shape; see
   [Your own error shape](custom-code.md#your-own-error-shape).
+- New: `cadmus::acting_user()` tells save hooks and actions who made the change, and
+  `cadmus::act_as` sets it in your own routes; see
+  [Who made the change](models.md#who-made-the-change).
 
 ## 0.2.2
 

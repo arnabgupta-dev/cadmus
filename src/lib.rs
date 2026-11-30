@@ -34,6 +34,7 @@
 mod access;
 mod account_api;
 mod accounts;
+mod acting;
 mod api;
 mod app;
 mod auth;
@@ -61,6 +62,7 @@ mod users;
 use std::sync::Arc;
 
 pub use access::{Access, Action};
+pub use acting::{Actor, Via, act_as, acting_user};
 pub use app::App;
 pub use auth::{
     AdminUser, ApiKeyOwner, AuthConfig, CurrentUser, EnvUserStore, UserStore, hash_password,

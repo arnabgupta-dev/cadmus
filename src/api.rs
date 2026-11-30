@@ -288,7 +288,8 @@ async fn create(
     let mut input = json_input(resource, &body, true)?;
     stamp_owner(resource, &session, &mut input, true);
     check_file_ids(&state, resource, &session, &input, None).await?;
-    let Some(row) = resource.create(&input).await? else {
+    let created = crate::acting::scope(&session, crate::acting::Via::Api, resource.create(&input));
+    let Some(row) = created.await? else {
         return Ok(StatusCode::CREATED.into_response());
     };
     let id = resource
@@ -349,7 +350,12 @@ async fn write(
         stamp_owner(resource, session, &mut input, false);
     }
     check_file_ids(state, resource, session, &input, Some(&current)).await?;
-    resource.update(id, &input, mode).await?;
+    crate::acting::scope(
+        session,
+        crate::acting::Via::Api,
+        resource.update(id, &input, mode),
+    )
+    .await?;
     fetch(resource, model, id).await
 }
 
@@ -380,7 +386,7 @@ async fn delete(
     let resource = state.resource(&model)?.as_ref();
     session.require(&model, Action::Delete)?;
     owned_row(resource, &session, &id).await?;
-    resource.delete(&id).await?;
+    crate::acting::scope(&session, crate::acting::Via::Api, resource.delete(&id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

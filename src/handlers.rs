@@ -1745,7 +1745,11 @@ async fn create(
     let mut input = form_input(resource, &form);
     stamp_owner(resource, &session, &mut input, true);
     let created = match check_file_ids(&state, resource, &session, &input, None).await {
-        Ok(()) => resource.create(&input).await.map(|_| ()),
+        Ok(()) => {
+            crate::acting::scope(&session, crate::acting::Via::Admin, resource.create(&input))
+                .await
+                .map(|_| ())
+        }
         Err(error) => Err(error),
     };
     match created {
@@ -1909,7 +1913,14 @@ async fn update(
     let mut input = form_input(resource, &form);
     stamp_owner(resource, &session, &mut input, false);
     let saved = match check_file_ids(&state, resource, &session, &input, Some(&current)).await {
-        Ok(()) => resource.update(&id, &input, WriteMode::Replace).await,
+        Ok(()) => {
+            crate::acting::scope(
+                &session,
+                crate::acting::Via::Admin,
+                resource.update(&id, &input, WriteMode::Replace),
+            )
+            .await
+        }
         Err(error) => Err(error),
     };
     match saved {
@@ -1931,7 +1942,7 @@ async fn delete(
     let resource = state.resource(&model)?.as_ref();
     session.require(&model, Action::Delete)?;
     owned_row(resource, &session, &id).await?;
-    resource.delete(&id).await?;
+    crate::acting::scope(&session, crate::acting::Via::Admin, resource.delete(&id)).await?;
     Ok(Redirect::to(&format!(
         "{}/{model}?notice=deleted",
         state.base
@@ -2069,7 +2080,9 @@ async fn bulk(
     if name == "delete" {
         session.require(&model, Action::Delete)?;
         for id in &ids {
-            match resource.delete(id).await {
+            match crate::acting::scope(&session, crate::acting::Via::Admin, resource.delete(id))
+                .await
+            {
                 Ok(()) => done += 1,
                 Err(error) => {
                     tracing::warn!(%model, %id, %error, "bulk delete skipped a row");
@@ -2093,7 +2106,13 @@ async fn bulk(
             crate::resource::ActionKind::Set { field, value } => {
                 let input: Input = HashMap::from([(field.clone(), Some(value.clone()))]);
                 for id in &ids {
-                    match resource.update(id, &input, WriteMode::Patch).await {
+                    match crate::acting::scope(
+                        &session,
+                        crate::acting::Via::Admin,
+                        resource.update(id, &input, WriteMode::Patch),
+                    )
+                    .await
+                    {
                         Ok(()) => done += 1,
                         Err(error) => {
                             tracing::warn!(%model, %id, %error, action = %name, "bulk action skipped a row");
@@ -2102,13 +2121,17 @@ async fn bulk(
                     }
                 }
             }
-            crate::resource::ActionKind::Custom(run) => match run(ids.clone()).await {
-                Ok(()) => done = ids.len() as u64,
-                Err(error) => {
-                    tracing::error!(%model, %error, action = %name, "bulk action failed");
-                    failed = ids.len() as u64;
+            crate::resource::ActionKind::Custom(run) => {
+                match crate::acting::scope(&session, crate::acting::Via::Admin, run(ids.clone()))
+                    .await
+                {
+                    Ok(()) => done = ids.len() as u64,
+                    Err(error) => {
+                        tracing::error!(%model, %error, action = %name, "bulk action failed");
+                        failed = ids.len() as u64;
+                    }
                 }
-            },
+            }
         }
         tracing::info!(%model, action = %name, done, failed, username = %session.username, "bulk action");
     }
