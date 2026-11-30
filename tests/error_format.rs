@@ -47,7 +47,7 @@ async fn plain() -> Result<String, AdminError> {
     Err(short())
 }
 
-/// The shape of the Django REST framework: `{"detail", "code"}` plus the details.
+/// Another common shape: `{"detail", "code"}` plus the details.
 fn drf(error: &cadmus::ErrorReply<'_>) -> Value {
     let mut body = error.details.clone();
     body.insert("detail".into(), error.message.into());

@@ -352,6 +352,15 @@ impl UserStore for DbUserStore {
         }))
     }
 
+    async fn set_password_hash(&self, username: &str, hash: &str) -> Result<bool, AdminError> {
+        let updated = user::Entity::update_many()
+            .col_expr(user::Column::PasswordHash, Expr::value(hash))
+            .filter(user::Column::Username.eq(username))
+            .exec(&self.db)
+            .await?;
+        Ok(updated.rows_affected > 0)
+    }
+
     async fn logged_in(&self, username: &str) -> Result<(), AdminError> {
         user::Entity::update_many()
             .col_expr(user::Column::LastLogin, Expr::value(chrono::Utc::now()))

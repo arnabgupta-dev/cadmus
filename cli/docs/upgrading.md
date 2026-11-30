@@ -18,6 +18,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - New: `ModelOptions::read_only()` and `ModelOptions::locked_when(...)` keep models and rows
   from being changed by anyone, superusers included; see
   [Read-only models and locked rows](models.md#read-only-models-and-locked-rows).
+- New: imported PBKDF2 password hashes are accepted and replaced by Argon2 at the next
+  login; see [Imported passwords](accounts.md#imported-passwords). `UserStore` has a new method
+  with a default, `set_password_hash`.
 
 ## 0.2.2
 

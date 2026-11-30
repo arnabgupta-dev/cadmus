@@ -49,6 +49,7 @@ mod login_api;
 mod mail;
 pub mod migrations;
 mod oauth;
+mod passwords;
 mod rate_limit;
 mod resource;
 mod seaorm;

@@ -7,8 +7,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use argon2::Argon2;
-use argon2::password_hash::phc::PasswordHash;
-use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use argon2::password_hash::PasswordHasher;
 use async_trait::async_trait;
 use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts};
 use axum::http::header::AUTHORIZATION;
@@ -399,6 +398,19 @@ pub trait UserStore: Send + Sync {
         Ok(())
     }
 
+    /// Stores a new hash of the account's password, made by Cadmus after a login with a hash
+    /// in an older format, such as `pbkdf2_sha256$...`. Return `true` if it was
+    /// stored. The default stores nothing and returns `false`, so the old hash stays.
+    ///
+    /// Storing it ends the account's other logins, as a password change does, since login
+    /// tokens are bound to the hash.
+    ///
+    /// # Errors
+    /// Whatever the store fails with; it is logged and the login goes ahead.
+    async fn set_password_hash(&self, _username: &str, _hash: &str) -> Result<bool, AdminError> {
+        Ok(false)
+    }
+
     /// Records that the account logged in with the authenticator code of time step `step`,
     /// and says whether that is allowed: `false` if this step or a later one was already
     /// used, which means the code is being replayed.
@@ -479,9 +491,11 @@ impl EnvUserStore {
     /// # Errors
     /// Returns [`AdminError::Config`] if the hash is not a PHC string or the secret is not base32.
     pub fn new(user: AdminUser) -> Result<Self, AdminError> {
-        PasswordHash::new(&user.password_hash).map_err(|_| {
-            AdminError::Config("the password hash is not an Argon2 PHC string".into())
-        })?;
+        if !crate::passwords::is_known(&user.password_hash) {
+            return Err(AdminError::Config(
+                "the password hash is not an Argon2 PHC string or a supported PBKDF2 hash".into(),
+            ));
+        }
         if let Some(secret) = &user.totp_secret {
             decode_secret(secret)
                 .ok_or_else(|| AdminError::Config("the TOTP secret is not valid base32".into()))?;
@@ -531,12 +545,9 @@ pub fn hash_password(password: &str) -> Result<String, AdminError> {
         .map_err(|e| AdminError::Config(format!("could not hash password: {e}")))
 }
 
-fn password_matches(password: &str, phc: &str) -> bool {
-    PasswordHash::new(phc).is_ok_and(|hash| {
-        Argon2::default()
-            .verify_password(password.as_bytes(), &hash)
-            .is_ok()
-    })
+#[cfg(test)]
+fn password_matches(password: &str, stored: &str) -> bool {
+    crate::passwords::verify(password, stored).matches()
 }
 
 /// A valid hash of nothing in particular, to spend the same time on a login for an unknown
@@ -583,12 +594,39 @@ pub(crate) async fn check_password(
     let hash = user
         .as_ref()
         .map_or_else(|| decoy_hash().to_owned(), |u| u.password_hash.clone());
-    let matches = tokio::task::spawn_blocking(move || password_matches(&candidate, &hash))
+    let verdict = tokio::task::spawn_blocking(move || crate::passwords::verify(&candidate, &hash))
         .await
         .map_err(|e| AdminError::Config(format!("password check task failed: {e}")))?;
-    match user.filter(|_| matches) {
-        Some(user) => Ok((user, key)),
-        None => Err(AdminError::Unauthorized),
+    let Some(mut user) = user.filter(|_| verdict.matches()) else {
+        return Err(AdminError::Unauthorized);
+    };
+    if verdict == crate::passwords::Verdict::Outdated {
+        upgrade_hash(state, &mut user, &credentials.password).await;
+    }
+    Ok((user, key))
+}
+
+/// Replaces a hash in an older format (such as PBKDF2) with an Argon2 one, now that
+/// the password is known. A failure is logged and the login goes ahead with the old hash.
+async fn upgrade_hash(state: &AdminState, user: &mut AdminUser, password: &str) {
+    let upgraded = match hash_password_async(password).await {
+        Ok(hash) => match state.users.set_password_hash(&user.username, &hash).await {
+            Ok(true) => Some(hash),
+            Ok(false) => None,
+            Err(error) => {
+                tracing::warn!(username = %user.username, %error, "could not store the upgraded password hash");
+                None
+            }
+        },
+        Err(error) => {
+            tracing::warn!(username = %user.username, %error, "could not upgrade the password hash");
+            None
+        }
+    };
+    if let Some(hash) = upgraded {
+        tracing::info!(username = %user.username, "password hash upgraded to Argon2");
+        // The login token is signed with what the account now holds.
+        user.password_hash = hash;
     }
 }
 
@@ -685,9 +723,10 @@ pub(crate) async fn confirm_password(
         return Ok(false);
     };
     let (candidate, hash) = (password.to_owned(), user.password_hash);
-    let matches = tokio::task::spawn_blocking(move || password_matches(&candidate, &hash))
-        .await
-        .map_err(|e| AdminError::Config(format!("password check task failed: {e}")))?;
+    let matches =
+        tokio::task::spawn_blocking(move || crate::passwords::verify(&candidate, &hash).matches())
+            .await
+            .map_err(|e| AdminError::Config(format!("password check task failed: {e}")))?;
     if matches {
         state.limiter.succeeded(username, None);
     }

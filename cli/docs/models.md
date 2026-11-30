@@ -124,8 +124,7 @@ inside the same transaction, so an error there undoes it. Add `async-trait = "0.
 
 ### Who made the change
 
-`cadmus::acting_user()` tells a hook (or an `action`) which account is saving, as
-`request.user` does in Django. It is set for every save, delete and action made through the
+`cadmus::acting_user()` tells a hook (or an `action`) which account is saving. It is set for every save, delete and action made through the
 admin or the REST API, and is `None` elsewhere: in migrations, commands and background tasks.
 
 ```rust

@@ -121,3 +121,15 @@ async fn access(&self, username: &str) -> Result<Option<Access>, AdminError> {
 
 API keys work only if you implement `UserStore::api_key`. Logins end when the
 `password_hash` that `UserStore::find` returns changes, as with the built-in accounts.
+
+## Imported passwords
+
+Accounts imported from another system can keep their passwords. Besides its own Argon2
+hashes, Cadmus accepts `pbkdf2_sha256$<rounds>$<salt>$<hash>`, `pbkdf2_sha1$...` and
+`argon2$argon2id$...` hashes in `password_hash`, so copy the column as it is. At an
+account's first password login, the hash is replaced by an Argon2 one; that also ends the
+account's other logins, as a password change does. Accounts with hashes in other formats
+cannot log in with a password until it is reset.
+
+A store of your own gets the new hash through `UserStore::set_password_hash`; without it,
+the imported hash stays and keeps working.
