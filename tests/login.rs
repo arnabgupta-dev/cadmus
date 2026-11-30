@@ -152,7 +152,8 @@ impl Browser {
                 csrf: "stale-csrf",
                 pw: common::password_print(db, username).await,
             },
-            &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+            &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes())
+                .expect("test secret is valid"),
         )
         .unwrap();
         Self {

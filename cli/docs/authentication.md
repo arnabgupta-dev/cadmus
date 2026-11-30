@@ -53,7 +53,7 @@ account, so a login ends as soon as any of these happens:
 | What happens | Effect |
 |---|---|
 | The token is older than `auth.token_lifetime` (an hour by default) | refused; an app refreshes it, the admin logs in again. |
-| The password is changed (on the account's page, by a superuser, with `changepassword`, or through a reset link) | every login made with the old password ends, refresh tokens included, in every browser and app. Changing your own password in the admin keeps that one browser logged in. |
+| The password is changed (on the account's page, by a superuser, with `changepassword`, or through a reset link) | every login made with the old password ends, refresh tokens included, in every browser and app, and the account's API keys are deleted. Changing your own password in the admin keeps that one browser logged in. |
 | The account is deactivated or deleted | every login, refresh token and API key stops working at once. Deactivating deletes the API keys and refresh tokens, so reactivating the account does not bring them back; login tokens that have not expired yet (an hour by default) would work again, so change the password too if they may have leaked. |
 | The account loses staff status | it can no longer use the admin; its API logins and keys keep working. |
 | Its permissions change | the next request already uses the new ones. |
@@ -79,7 +79,7 @@ curl -H "X-API-Key: cadmus_..." https://example.com/api/post     # the same
 | For | a person, in an app | a program running on its own |
 | Made by | logging in with password (and two-factor code) | once, on the account's API keys page |
 | Lasts | an hour | until revoked, or 30 days / 90 days / a year / never |
-| If it leaks | change the password: that ends every login of the account | revoke that one key; nothing else changes |
+| If it leaks | change the password: that ends every login of the account, and its API keys | revoke that one key; nothing else changes |
 | Can be limited | no | read-only |
 
 ## API keys
@@ -89,8 +89,9 @@ curl -H "X-API-Key: cadmus_..." https://example.com/api/post     # the same
   shown once; only a fingerprint (SHA-256) of it is stored.
 - **What it can do:** act as its account, with the account's permissions, through the API
   only, never the admin pages. A **read-only** key can view but not add, change or delete.
-- **When it stops:** when revoked, when it expires, or when the account is deactivated or
-  deleted. The page shows when each key was last used.
+- **When it stops:** when revoked, when it expires, when the account's password changes, or
+  when the account is deactivated or deleted. Programs need a new key after a password
+  change. The page shows when each key was last used.
 - **Safety:** making a key needs a login in the last 15 minutes or the password, so someone
   who steals a logged-in browser session cannot quietly make one. Superusers see every
   account's keys on its user page, and can revoke them.

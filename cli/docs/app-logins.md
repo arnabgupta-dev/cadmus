@@ -159,7 +159,8 @@ own callback. Mobile apps can use their own scheme, such as `myapp://auth`. See
 with each provider, with examples.
 
 Either way, the account is found as for the admin: the one linked to that identity, or the
-one with the address the provider vouches for, or a new account if `signup` allows the
+one with the address the provider vouches for (never a superuser's, see
+[Who gets in](login-methods.md#who-gets-in)), or a new account if `signup` allows the
 address. Otherwise the answer is `403` with code `no_account`.
 
 ## Login links, sign-up and password resets

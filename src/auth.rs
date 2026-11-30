@@ -251,7 +251,8 @@ impl AuthConfig {
         jsonwebtoken::encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(&self.jwt_secret),
+            &EncodingKey::from_secret(&self.jwt_secret)
+                .map_err(|e| AdminError::Config(format!("could not create signing key: {e}")))?,
         )
         .map_err(|e| AdminError::Config(format!("could not sign token: {e}")))
     }
@@ -282,7 +283,8 @@ impl AuthConfig {
         jsonwebtoken::encode(
             &Header::new(Algorithm::HS256),
             claims,
-            &EncodingKey::from_secret(&self.purpose_key(purpose)),
+            &EncodingKey::from_secret(&self.purpose_key(purpose))
+                .map_err(|e| AdminError::Config(format!("could not create signing key: {e}")))?,
         )
         .map_err(|e| AdminError::Config(format!("could not sign token: {e}")))
     }
@@ -293,24 +295,24 @@ impl AuthConfig {
         purpose: &str,
         token: &str,
     ) -> Option<T> {
-        jsonwebtoken::decode::<T>(
-            token,
-            &DecodingKey::from_secret(&self.purpose_key(purpose)),
-            &Validation::new(Algorithm::HS256),
-        )
-        .ok()
-        .map(|data| data.claims)
+        DecodingKey::from_secret(&self.purpose_key(purpose))
+            .ok()
+            .and_then(|key| {
+                jsonwebtoken::decode::<T>(token, &key, &Validation::new(Algorithm::HS256))
+                    .ok()
+                    .map(|data| data.claims)
+            })
     }
 
     pub(crate) fn verify(&self, token: &str) -> Option<Claims> {
         // `Validation::new` pins the algorithm and checks `exp`.
-        jsonwebtoken::decode::<Claims>(
-            token,
-            &DecodingKey::from_secret(&self.jwt_secret),
-            &Validation::new(Algorithm::HS256),
-        )
-        .ok()
-        .map(|data| data.claims)
+        DecodingKey::from_secret(&self.jwt_secret)
+            .ok()
+            .and_then(|key| {
+                jsonwebtoken::decode::<Claims>(token, &key, &Validation::new(Algorithm::HS256))
+                    .ok()
+                    .map(|data| data.claims)
+            })
     }
 }
 

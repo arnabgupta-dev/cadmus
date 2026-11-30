@@ -726,6 +726,8 @@ pub(crate) async fn save_user(
         (None, None) => return Err(bad("password", "a new account needs a password")),
     };
 
+    // A new password for an existing account, as when an administrator resets one.
+    let password_replaced = id.is_some() && password_hash.is_some();
     let txn = db.begin().await?;
     let mut account = match id {
         Some(id) => user::Entity::find_by_id(id)
@@ -763,15 +765,9 @@ pub(crate) async fn save_user(
     let user_id = saved.map_err(taken("username", "an account"))?.id;
     // Deactivating ends the account's API keys and refresh tokens for good, so reactivating
     // it later (say, after it was compromised) does not bring back what someone else may hold.
-    if !input.is_active {
-        api_key::Entity::delete_many()
-            .filter(api_key::Column::UserId.eq(user_id))
-            .exec(&txn)
-            .await?;
-        refresh_token::Entity::delete_many()
-            .filter(refresh_token::Column::UserId.eq(user_id))
-            .exec(&txn)
-            .await?;
+    // A new password does the same, as `change_password` does.
+    if !input.is_active || password_replaced {
+        revoke_credentials(&txn, user_id).await?;
     }
     if input.reset_totp {
         recovery_code::Entity::delete_many()
@@ -1034,7 +1030,21 @@ pub(crate) async fn resolve_identity(
         .one(db)
         .await?;
     let account = match existing {
-        Some(account) => account,
+        Some(account) => {
+            // Never link a superuser by e-mail alone. Some providers let users set an
+            // address the provider has not really confirmed (or an attacker may take over
+            // one), and matching it would hand over full control. Staff accounts are still
+            // linked, because their powers are bounded by groups and can be revoked; a
+            // superuser must be linked by an administrator instead.
+            if account.is_superuser {
+                return Ok(Err(
+                    "An account with this e-mail address has administrator access. \
+                     Ask an administrator to link it manually."
+                        .to_owned(),
+                ));
+            }
+            account
+        }
         None if methods.signup_allows(&email) => {
             signup(
                 db,
@@ -1326,6 +1336,9 @@ pub async fn promote(db: &DatabaseConnection, username: &str) -> Result<(), Admi
 
 /// Replaces an account's password.
 ///
+/// Also revokes the account's API keys and refresh tokens, so that nothing issued under the
+/// old password (to someone who may have stolen it) keeps working.
+///
 /// # Errors
 /// Returns [`AdminError::NotFound`] if there is no such account, [`AdminError::BadInput`] if
 /// the password is too short.
@@ -1340,8 +1353,30 @@ pub async fn change_password(
         .one(db)
         .await?
         .ok_or_else(|| AdminError::NotFound(format!("user `{username}`")))?;
+    let user_id = account.id;
+    // Hash before opening the transaction: hashing is deliberately slow, and holding a
+    // transaction open meanwhile would block other writers (SQLite locks the whole file).
+    let password_hash = hash_password_async(password).await?;
+    let txn = db.begin().await?;
     let mut account: user::ActiveModel = account.into();
-    account.password_hash = Set(hash_password_async(password).await?);
-    account.update(db).await?;
+    account.password_hash = Set(password_hash);
+    account.update(&txn).await?;
+    // A new password must also cut off any API keys and refresh tokens issued under the
+    // old one, in the same transaction so that none survive a partial failure.
+    revoke_credentials(&txn, user_id).await?;
+    txn.commit().await?;
+    Ok(())
+}
+
+/// Deletes an account's API keys and refresh tokens, so nothing issued earlier works again.
+async fn revoke_credentials(db: &impl ConnectionTrait, user_id: i32) -> Result<(), AdminError> {
+    api_key::Entity::delete_many()
+        .filter(api_key::Column::UserId.eq(user_id))
+        .exec(db)
+        .await?;
+    refresh_token::Entity::delete_many()
+        .filter(refresh_token::Column::UserId.eq(user_id))
+        .exec(db)
+        .await?;
     Ok(())
 }

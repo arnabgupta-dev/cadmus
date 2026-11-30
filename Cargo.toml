@@ -1,6 +1,6 @@
 [package]
 name = "cadmus"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "A batteries-included web framework for Rust: models, admin site, REST API, migrations and accounts, on axum and SeaORM"
 license = "MIT"
@@ -23,7 +23,7 @@ all-features = true
 # `cadmus new --features ...` and `cadmus add <feature>` set these for you.
 default = ["sqlite"]
 # Databases (the address in `database.url` must match one of them).
-sqlite = ["sea-orm/sqlx-sqlite", "sea-orm/runtime-tokio-rustls"]
+sqlite = ["sea-orm/sqlx-sqlite", "sea-orm/runtime-tokio-rustls", "dep:libsqlite3-sys"]
 postgres = ["sea-orm/sqlx-postgres", "sea-orm/runtime-tokio-rustls"]
 mysql = ["sea-orm/sqlx-mysql", "sea-orm/runtime-tokio-rustls"]
 # File storage other than a local folder.
@@ -57,8 +57,8 @@ clap = { version = "4.6.7", features = ["derive"] }
 dotenvy = "0.15.7"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac = "0.13.0"
-jsonwebtoken = { version = "11.1.0", features = ["rust_crypto"] }
-lettre = { version = "0.11.23", optional = true, default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1", "tokio1-rustls", "ring", "rustls-platform-verifier"] }
+jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
+lettre = { version = "0.11.24", optional = true, default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1", "tokio1-rustls", "ring", "rustls-platform-verifier"] }
 minijinja = { version = "3", features = ["serde", "urlencode"] }
 object_store = "0.14.2"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
@@ -84,7 +84,11 @@ tower = { version = "0.5.3", default-features = false }
 tower-http = { version = "0.7.1", features = ["compression-br", "compression-gzip", "cors"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3"
-url = "2.5.8"
+url = "2.5.9"
+# Force fixed versions for transitive dependencies with known vulnerabilities.
+cookie = "0.18.3"
+# SQLite itself, under the `sqlite` driver: 0.39.1 fixes CVE-2026-119375.
+libsqlite3-sys = { version = "0.39.1", optional = true }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

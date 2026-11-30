@@ -20,7 +20,7 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use cadmus::settings::*;
-use cadmus::{App, create_superuser, set_email};
+use cadmus::{App, set_email};
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
@@ -241,9 +241,7 @@ async fn site(tenant: &str) -> Router {
     let db = common::database().await;
     let app = App::with_settings(db.clone(), settings).unwrap();
     app.migrate().await.unwrap();
-    create_superuser(&db, "ada", "correct horse battery")
-        .await
-        .unwrap();
+    common::create_staff(&db, "ada", "correct horse battery").await;
     set_email(&db, "ada", "ada@acme.com").await.unwrap();
     app.router().unwrap()
 }

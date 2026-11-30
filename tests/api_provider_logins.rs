@@ -187,9 +187,7 @@ async fn site() -> Site {
     let db = common::database().await;
     let app = App::with_settings(db.clone(), settings).unwrap();
     app.migrate().await.unwrap();
-    create_superuser(&db, "ada", "correct horse battery")
-        .await
-        .unwrap();
+    common::create_staff(&db, "ada", "correct horse battery").await;
     set_email(&db, "ada", "ada@acme.com").await.unwrap();
     Site {
         app: app.router().unwrap(),
@@ -287,6 +285,25 @@ fn refused(reply: &(StatusCode, Value)) {
 // ---- tests ------------------------------------------------------------------------------------
 
 #[tokio::test]
+async fn a_superuser_is_not_matched_by_address() {
+    let site = site().await;
+    create_superuser(&site.db, "root", "correct horse battery")
+        .await
+        .unwrap();
+    set_email(&site.db, "root", "root@acme.com").await.unwrap();
+    let reply = site
+        .with_id_token(sign(
+            &site.claims("root@acme.com", json!({})),
+            KEY,
+            Some("k1"),
+        ))
+        .await;
+    assert_eq!(reply.0, StatusCode::FORBIDDEN, "{}", reply.1);
+    assert_eq!(reply.1["error"]["code"], "no_account", "{}", reply.1);
+    assert!(reply.1["refresh_token"].is_null());
+}
+
+#[tokio::test]
 async fn an_id_token_from_the_app_logs_in_when_the_provider_signed_it() {
     let site = site().await;
     let good = site
@@ -353,7 +370,7 @@ async fn an_id_token_from_the_app_logs_in_when_the_provider_signed_it() {
     let hmac = jsonwebtoken::encode(
         &Header::new(Algorithm::HS256),
         &site.claims("ada@acme.com", json!({})),
-        &EncodingKey::from_secret(CLIENT_SECRET.as_bytes()),
+        &EncodingKey::from_secret(CLIENT_SECRET.as_bytes()).expect("test secret is valid"),
     )
     .unwrap();
     refused(&site.with_id_token(hmac).await);

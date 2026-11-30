@@ -91,7 +91,8 @@ fn methods() -> Result<Vec<AuthMethod>, AdminError> {
   first time someone uses a site, the account is found by the address that site vouches
   for, and the site is linked to it; after that, the link alone finds it. So a person can
   log in with a password on Monday, Google on Tuesday and GitHub on Wednesday, as long as
-  the sites vouch for the same address. The account's page (and
+  the sites vouch for the same address. Superusers are not matched by address; see
+  [Who gets in](#who-gets-in). The account's page (and
   `GET /api/auth/me/identities`) lists the linked sites.
 - **Different addresses.** If someone's GitHub address differs from the account's, GitHub
   finds no account, and with `signup` open it makes a second one. To avoid that, keep
@@ -219,6 +220,13 @@ data from users with Facebook Login"):
 A login through another site is matched to the account with the e-mail address that site
 vouches for, and the two are then linked, so later logins work even if the address changes.
 Addresses the site has not verified are never used.
+
+Superusers are the exception: an address alone never links a site to a superuser, since
+someone who controls that address at the site (or a site that vouches for addresses it has
+not really checked) would get the whole admin. The login is refused with `403`. A site
+linked while the account was not yet a superuser keeps working after it becomes one, so
+link the sites first and make the account a superuser afterwards; Cadmus has no way yet to
+link a site to a superuser directly.
 
 Nobody else gets in unless `signup` allows it:
 

@@ -732,9 +732,7 @@ impl Provider {
         let id_token = token
             .get("id_token")
             .and_then(Value::as_str)
-            .ok_or_else(|| {
-                Failure::Broken(format!("no id_token in the token response: {token}"))
-            })?;
+            .ok_or_else(|| Failure::Broken("no id_token in the token response".into()))?;
         // The token came straight from the provider over TLS, which OpenID Connect accepts in
         // place of checking its signature (Core §3.1.3.7); every claim is still checked.
         let claims = jwt_payload(id_token)
@@ -1026,7 +1024,7 @@ fn github_identity(provider: &str, user: &Value, emails: &Value) -> Result<Ident
     let subject = user
         .get("id")
         .and_then(Value::as_u64)
-        .ok_or_else(|| Failure::Broken(format!("GitHub user without an id: {user}")))?
+        .ok_or_else(|| Failure::Broken("GitHub user without an id".into()))?
         .to_string();
     let listed = emails.as_array().map(Vec::as_slice).unwrap_or_default();
     let verified = |entry: &&Value| truthy(entry.get("verified"));
@@ -1050,8 +1048,8 @@ fn github_identity(provider: &str, user: &Value, emails: &Value) -> Result<Ident
 }
 
 fn facebook_identity(provider: &str, me: &Value) -> Result<Identity, Failure> {
-    let subject = text(me, "id")
-        .ok_or_else(|| Failure::Broken(format!("Facebook profile without an id: {me}")))?;
+    let subject =
+        text(me, "id").ok_or_else(|| Failure::Broken("Facebook profile without an id".into()))?;
     // Facebook only shares addresses its users have confirmed.
     let email = text(me, "email").map(|email| email.to_lowercase());
     Ok(Identity {
@@ -1065,9 +1063,8 @@ fn facebook_identity(provider: &str, me: &Value) -> Result<Identity, Failure> {
 }
 
 fn access_token(response: &Value) -> Result<String, Failure> {
-    text(response, "access_token").ok_or_else(|| {
-        Failure::Broken(format!("no access_token in the token response: {response}"))
-    })
+    text(response, "access_token")
+        .ok_or_else(|| Failure::Broken("no access_token in the token response".into()))
 }
 
 /// Sends `request` and reads a JSON answer, turning HTTP errors into a message.
@@ -1080,11 +1077,7 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     let url = response.url().clone();
     let body = response.text().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
-        let mut excerpt: String = body.chars().take(300).collect();
-        if excerpt.len() < body.len() {
-            excerpt.push('…');
-        }
-        return Err(format!("{url} answered {status}: {excerpt}"));
+        return Err(format!("{url} answered {status}"));
     }
     serde_json::from_str(&body).map_err(|e| format!("{url} sent something that is not JSON: {e}"))
 }
@@ -1290,7 +1283,7 @@ async fn callback(
     {
         Ok(account) => account,
         Err(message) => {
-            tracing::warn!(provider = %provider.name, email = ?identity.email, "login through provider refused");
+            tracing::warn!(provider = %provider.name, "login through provider refused");
             return refuse(StatusCode::FORBIDDEN, message);
         }
     };

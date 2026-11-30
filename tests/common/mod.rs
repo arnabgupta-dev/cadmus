@@ -74,3 +74,22 @@ pub async fn password_print(db: &DatabaseConnection, username: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+
+/// Makes an active staff account that is not a superuser. Logins through another site link
+/// such accounts by e-mail address; superusers they refuse.
+#[allow(dead_code)]
+pub async fn create_staff(db: &DatabaseConnection, username: &str, password: &str) {
+    use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+    cadmus::create_superuser(db, username, password)
+        .await
+        .unwrap();
+    let account = cadmus::user::Entity::find()
+        .filter(cadmus::user::Column::Username.eq(username))
+        .one(db)
+        .await
+        .unwrap()
+        .expect("the account exists");
+    let mut account: cadmus::user::ActiveModel = account.into();
+    account.is_superuser = Set(false);
+    account.update(db).await.unwrap();
+}

@@ -16,7 +16,7 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use cadmus::settings::*;
-use cadmus::{AdminError, App, EnvUserStore, create_superuser, enable_totp, set_email};
+use cadmus::{AdminError, App, EnvUserStore, create_superuser, enable_totp, promote, set_email};
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
@@ -193,9 +193,7 @@ async fn site(configure: impl FnOnce(&mut Settings)) -> Site {
     create_superuser(&db, "root", "correct horse battery")
         .await
         .unwrap();
-    create_superuser(&db, "ada", "correct horse battery")
-        .await
-        .unwrap();
+    common::create_staff(&db, "ada", "correct horse battery").await;
     set_email(&db, "ada", "ada@acme.com").await.unwrap();
     Site {
         app: app.router().unwrap(),
@@ -483,6 +481,31 @@ async fn addresses_the_provider_does_not_vouch_for_are_not_trusted() {
     assert_eq!(stranger.status, StatusCode::FORBIDDEN);
     assert!(stranger.body.contains("No account here uses eve@acme.com"));
     assert!(identities(&site.db).await.is_empty());
+}
+
+#[tokio::test]
+async fn superusers_are_not_linked_by_address_but_keep_a_link_they_had() {
+    let site = site(|_| {}).await;
+    // Matching a superuser by address alone would hand over the whole site.
+    set_email(&site.db, "root", "root@acme.com").await.unwrap();
+    let refused = login_as(
+        &site,
+        json!({"sub": "root-1", "email": "root@acme.com", "email_verified": true}),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert!(refused.body.contains("administrator access"));
+    assert!(refused.cookie("admin_token").is_none());
+    assert!(identities(&site.db).await.is_empty());
+
+    // An account linked while it was staff still logs in after becoming a superuser.
+    let claims = json!({"sub": "ada-1", "email": "ada@acme.com", "email_verified": true});
+    let linked = login_as(&site, claims.clone()).await;
+    assert_eq!(linked.status, StatusCode::OK, "{}", linked.body);
+    promote(&site.db, "ada").await.unwrap();
+    let again = login_as(&site, claims).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert!(again.cookie("admin_token").is_some());
 }
 
 #[tokio::test]

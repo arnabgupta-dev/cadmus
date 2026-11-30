@@ -13,11 +13,13 @@ use std::time::{Duration, Instant};
 /// a shared address are not locked out by each other's typos.
 const ADDRESS_FACTOR: u32 = 4;
 
-/// Beyond this many tracked keys, expired ones are dropped; if that is not enough, all are.
-/// It bounds memory when someone sprays made-up usernames.
+/// Beyond this many tracked keys, expired ones are dropped; if that is not enough, the oldest
+/// keys that are not locked are dropped too. Locked keys are never dropped, so if they alone
+/// fill the map, attempts that would add a key are refused until some lock runs out. It
+/// bounds memory when someone sprays made-up usernames.
 const MAX_TRACKED: usize = 100_000;
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     Account(String),
     Address(IpAddr),
@@ -64,28 +66,38 @@ impl LoginLimiter {
         if windows.len() >= MAX_TRACKED {
             windows.retain(|_, w| now.duration_since(w.started) < self.window);
             if windows.len() >= MAX_TRACKED {
-                windows.clear();
+                self.evict_unlocked(&mut windows);
             }
         }
         let keys = [
-            Some((Key::Account(username.to_owned()), self.max_attempts)),
-            address.map(|a| {
-                (
-                    Key::Address(a),
-                    self.max_attempts.saturating_mul(ADDRESS_FACTOR),
-                )
-            }),
+            Some(Key::Account(username.to_owned())),
+            address.map(Key::Address),
         ];
         // Refuse before counting, so that a locked-out caller does not extend the lock.
-        for (key, limit) in keys.iter().flatten() {
+        for key in keys.iter().flatten() {
             if let Some(window) = windows.get(key) {
                 let age = now.duration_since(window.started);
-                if age < self.window && window.attempts >= *limit {
+                if age < self.window && window.attempts >= self.limit(key) {
                     return Err((self.window - age).as_secs().max(1));
                 }
             }
         }
-        for (key, _) in keys.into_iter().flatten() {
+        // Locked keys are never evicted, so they could fill the map on their own. Rather than
+        // grow past the cap or forget a lock, refuse until the soonest window ends.
+        let new_keys = keys
+            .iter()
+            .flatten()
+            .filter(|key| !windows.contains_key(key))
+            .count();
+        if windows.len() + new_keys > MAX_TRACKED {
+            let wait = windows
+                .values()
+                .map(|w| self.window.saturating_sub(now.duration_since(w.started)))
+                .min()
+                .unwrap_or_default();
+            return Err(wait.as_secs().max(1));
+        }
+        for key in keys.into_iter().flatten() {
             let window = windows.entry(key).or_insert(Window {
                 attempts: 0,
                 started: now,
@@ -108,6 +120,33 @@ impl LoginLimiter {
         windows.remove(&Key::Account(username.to_owned()));
         if let Some(window) = address.and_then(|a| windows.get_mut(&Key::Address(a))) {
             window.attempts = window.attempts.saturating_sub(1);
+        }
+    }
+
+    /// Attempts allowed for a key in one window.
+    fn limit(&self, key: &Key) -> u32 {
+        match key {
+            Key::Account(_) => self.max_attempts,
+            Key::Address(_) => self.max_attempts.saturating_mul(ADDRESS_FACTOR),
+        }
+    }
+
+    /// Drops up to half of [`MAX_TRACKED`] keys, oldest first, keeping every locked one.
+    fn evict_unlocked(&self, windows: &mut HashMap<Key, Window>) {
+        let mut unlocked: Vec<(&Key, Instant)> = windows
+            .iter()
+            .filter(|(key, window)| window.attempts < self.limit(key))
+            .map(|(key, window)| (key, window.started))
+            .collect();
+        let target = MAX_TRACKED / 2;
+        if unlocked.len() > target {
+            // Only which keys are oldest matters, not their order: O(n) rather than a sort.
+            unlocked.select_nth_unstable_by_key(target, |&(_, started)| started);
+            unlocked.truncate(target);
+        }
+        let evict: Vec<Key> = unlocked.into_iter().map(|(key, _)| key.clone()).collect();
+        for key in evict {
+            windows.remove(&key);
         }
     }
 
@@ -174,6 +213,42 @@ mod tests {
         assert!(limiter.attempt_at("fresh", address(1), now).is_err());
         // The refused attempt did not count against the name, and other addresses are fine.
         assert_eq!(limiter.attempt_at("fresh", address(2), now), Ok(()));
+    }
+
+    #[test]
+    fn a_full_map_drops_unlocked_keys_but_keeps_locks() {
+        let limiter = LoginLimiter::new(2, 60);
+        let start = Instant::now();
+        for _ in 0..2 {
+            limiter.attempt_at("ann", None, start).unwrap();
+        }
+        let later = start + Duration::from_secs(1);
+        for i in 1..MAX_TRACKED {
+            limiter
+                .attempt_at(&format!("user{i}"), None, later)
+                .unwrap();
+        }
+        // Ann is the oldest key, but locked, so the eviction this triggers spares her.
+        assert_eq!(limiter.attempt_at("fresh", None, later), Ok(()));
+        assert!(limiter.lock().len() <= MAX_TRACKED / 2 + 1);
+        assert_eq!(limiter.attempt_at("ann", None, later), Err(59));
+    }
+
+    #[test]
+    fn a_map_full_of_locks_refuses_new_keys() {
+        let limiter = LoginLimiter::new(1, 60);
+        let start = Instant::now();
+        for i in 0..MAX_TRACKED {
+            limiter
+                .attempt_at(&format!("user{i}"), None, start)
+                .unwrap();
+        }
+        let later = start + Duration::from_secs(10);
+        assert_eq!(limiter.attempt_at("fresh", None, later), Err(50));
+        assert_eq!(limiter.lock().len(), MAX_TRACKED);
+        // Once the locks run out, they are dropped and new keys are welcome again.
+        let after = start + Duration::from_secs(60);
+        assert_eq!(limiter.attempt_at("fresh", None, after), Ok(()));
     }
 
     #[test]

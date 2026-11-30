@@ -110,7 +110,8 @@ impl Browser {
                 csrf: "test-csrf",
                 pw: common::password_print(db, username).await,
             },
-            &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+            &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes())
+                .expect("test secret is valid"),
         )
         .unwrap();
         Self {
@@ -450,6 +451,59 @@ async fn deactivating_an_account_ends_its_keys_for_good() {
     // Back on, but the keys made before are gone.
     assert_eq!(
         api(&app, "GET", "/api/note", &key, None).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn a_new_password_ends_the_keys_made_before() {
+    let (app, db) = site().await;
+    create_superuser(&db, "bot", PASSWORD).await.unwrap();
+    let id = cadmus::user::Entity::find()
+        .filter(cadmus::user::Column::Username.eq("bot"))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let root = Browser::new(&db, "root", false).await;
+    let path = format!("/admin/auth/users/{id}");
+    let fields = "username=bot&is_active=true&is_staff=true&is_superuser=true";
+
+    // Saving the form without a new password leaves the keys alone.
+    let kept = new_api_key(&db, "bot", "kept", None, false).await.unwrap();
+    let saved = root.post(&app, &path, fields).await;
+    assert_eq!(saved.status, StatusCode::SEE_OTHER, "{}", saved.body);
+    assert_eq!(
+        api(&app, "GET", "/api/note", &kept, None).await.status,
+        StatusCode::OK
+    );
+
+    // An administrator resetting the password ends them.
+    let reset = root
+        .post(
+            &app,
+            &path,
+            &format!("{fields}&password=a+password+set+by+root"),
+        )
+        .await;
+    assert_eq!(reset.status, StatusCode::SEE_OTHER, "{}", reset.body);
+    assert_eq!(
+        api(&app, "GET", "/api/note", &kept, None).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // So does changing it with `change_password`.
+    let later = new_api_key(&db, "bot", "later", None, false).await.unwrap();
+    assert_eq!(
+        api(&app, "GET", "/api/note", &later, None).await.status,
+        StatusCode::OK
+    );
+    cadmus::change_password(&db, "bot", "yet another long password")
+        .await
+        .unwrap();
+    assert_eq!(
+        api(&app, "GET", "/api/note", &later, None).await.status,
         StatusCode::UNAUTHORIZED
     );
 }

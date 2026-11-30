@@ -5,6 +5,26 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
+## 0.2.2
+
+Security fixes. Nothing to change in the code, but three behaviours change:
+
+- **Superusers are no longer linked by e-mail address** when they log in through Google,
+  GitHub or another site for the first time; the login is refused with `403`
+  (`no_account` in the API). Sites already linked keep working. To let a superuser log in
+  through a site, remove superuser status, log in through the site once, then give it back
+  (see [Who gets in](login-methods.md#who-gets-in)).
+- **A new password deletes the account's API keys**, whoever sets it: its owner, a superuser
+  on the account's page, `changepassword` or a reset link. Programs using those keys need
+  new ones. Refresh tokens already ended with a password change.
+- **The login limiter keeps lockouts when its memory fills up.** With more than 100,000
+  usernames and addresses tracked, it forgets the oldest ones that are not locked out; if
+  only lockouts are left, people not tracked yet are refused until the first lock runs out.
+  0.2.1 forgot every lockout instead.
+
+Errors from login providers are no longer logged with the provider's whole answer, which can
+hold tokens or personal data.
+
 ## 0.2.1
 
 Nothing to change in a project. `POST /api/auth/<name>` and `/api/auth/link` now answer
