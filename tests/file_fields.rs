@@ -741,7 +741,10 @@ async fn a_resumable_upload_belongs_to_the_account_that_started_it() {
 /// abandoned by its time limit before the record is saved.
 async fn abandoned_form() -> Site {
     let db = common::database().await;
-    let app = app(&db, 1 << 20).request_timeout(Some(std::time::Duration::from_millis(500)));
+    // Only the form is cut off so soon: logging in checks a password, which takes longer
+    // than that on a slow machine (as CI's are) in a debug build.
+    let app = app(&db, 1 << 20)
+        .path_timeout("/admin/product", Some(std::time::Duration::from_millis(500)));
     app.migrate().await.unwrap();
     create_superuser(&db, "root", PASSWORD).await.unwrap();
     let router = app.router().unwrap();
