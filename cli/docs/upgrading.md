@@ -43,6 +43,8 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - New: `App::command` adds management commands of your own; see
   [Commands of your own](commands.md#commands-of-your-own). `App::run_from` runs a command
   from given arguments.
+- New: request ids (`X-Request-Id`, on every log line, `cadmus::RequestId` for handlers)
+  and `LOG_FORMAT=json`; see [Logging](custom-code.md#logging).
 - New: `inspectdb` writes models for the tables of an existing database; see
   [Taking over an existing database](migrations.md#taking-over-an-existing-database).
 

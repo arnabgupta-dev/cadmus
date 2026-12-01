@@ -52,6 +52,7 @@ pub mod migrations;
 mod oauth;
 mod passwords;
 mod rate_limit;
+mod request_id;
 mod resource;
 mod seaorm;
 mod server;
@@ -83,6 +84,7 @@ pub use rate_limit::{
     Decision, MemoryStore, ParseRateError, Rate, RateKey, RateLimit, RateLimitService,
     RateLimitStore, RateRequest, RateRule, StoreDown,
 };
+pub use request_id::RequestId;
 pub use resource::{
     Field, FieldKind, Filter, FilterOp, Input, LinkField, ListQuery, ModelOptions, Page, Reference,
     Resource, Row, WriteMode,

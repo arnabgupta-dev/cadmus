@@ -1390,8 +1390,11 @@ impl App {
                 server::browser_redirect,
             ));
         }
-        // Outermost, to log the response that is actually sent.
-        Ok(router.layer(middleware::from_fn(server::access_log)))
+        // Outermost, to log the response that is actually sent; the request id around it, so
+        // that this line and every other one for the request carry it.
+        Ok(router
+            .layer(middleware::from_fn(server::access_log))
+            .layer(middleware::from_fn(crate::request_id::middleware)))
     }
 
     /// Serves the app until Ctrl-C.
@@ -1990,6 +1993,7 @@ fn setting_error(setting: &str, error: AdminError) -> AdminError {
 /// logged from `debug` up.
 fn init_logging(configured: Option<tracing::Level>) -> Result<(), AdminError> {
     use tracing::Level;
+    use tracing_subscriber::Layer as _;
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
@@ -2008,14 +2012,30 @@ fn init_logging(configured: Option<tracing::Level>) -> Result<(), AdminError> {
     let filter = tracing_subscriber::filter::Targets::new()
         .with_default(level)
         .with_target("sqlx", sql);
+    let json = match std::env::var("LOG_FORMAT") {
+        Ok(format) if format.eq_ignore_ascii_case("json") => true,
+        Ok(format) if format.eq_ignore_ascii_case("text") || format.is_empty() => false,
+        Ok(_) => return Err(AdminError::Config("LOG_FORMAT must be text or json".into())),
+        Err(_) => false,
+    };
+    let output = if json {
+        // One object per line, with the request id of the span the line was written in.
+        tracing_subscriber::fmt::layer()
+            .json()
+            .with_current_span(true)
+            .with_span_list(false)
+            .with_writer(std::io::stderr)
+            .boxed()
+    } else {
+        tracing_subscriber::fmt::layer()
+            .with_writer(std::io::stderr)
+            // Colour only when a person is looking, not in a log file.
+            .with_ansi(std::io::stderr().is_terminal())
+            .boxed()
+    };
     // Fails only when a subscriber is already installed, which is the application's choice.
     let _ = tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(std::io::stderr)
-                // Colour only when a person is looking, not in a log file.
-                .with_ansi(std::io::stderr().is_terminal()),
-        )
+        .with(output)
         .with(filter)
         .try_init();
     Ok(())

@@ -204,6 +204,19 @@ SQL statement) or `trace`. Each request is logged on one line with method, addre
 and duration. If your `main` installs its own `tracing` subscriber before `run()`, that one
 is used instead.
 
+`LOG_FORMAT=json` writes each message as one JSON object per line, for log collectors. Every
+request gets an id, sent back in `X-Request-Id` and carried by every line logged while the
+request is handled (`request_id`), yours included. A caller's own `X-Request-Id` is kept when
+it is plain (letters, digits and `-_.:`, up to 128 characters), so one id can follow a request
+through several services. Take `cadmus::RequestId` in a handler to pass it on:
+
+```rust
+async fn forward(id: RequestId) -> ApiResult<String> {
+    let reply = http.get(url).header("x-request-id", id.as_str()).send().await?;
+    // ...
+}
+```
+
 ## In the API documentation
 
 Your own routes are not discovered automatically. Add them to the documentation with

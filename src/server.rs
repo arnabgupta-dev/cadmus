@@ -353,6 +353,7 @@ pub(crate) fn cors(origins: &[String], rate_headers: &[HeaderName; 3]) -> CorsLa
                 limit,
                 remaining,
                 reset,
+                crate::request_id::HEADER.clone(),
             ]
         })
         .max_age(Duration::from_secs(600))

@@ -32,7 +32,8 @@ export SECRET_KEY=...
   [File uploads](file-uploads.md#limits)). Paths can have limits of their own; see
   [Limits per path](#limits-per-path).
 - **Request log:** one line per request with method, address, status and duration (the
-  query string is left out).
+  query string is left out), and a request id on every line, sent back in `X-Request-Id`.
+  `LOG_FORMAT=json` for log collectors; see [Logging](custom-code.md#logging).
 - **Protective headers** on every admin and API response: no embedding in other sites, no
   content-type guessing, no caching of pages that needed a login, no reaching back from
   pages the admin opens (`Cross-Origin-Opener-Policy`).
