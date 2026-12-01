@@ -33,6 +33,12 @@ plain `http://`: set `AWS_ENDPOINT=http://localhost:9000` (with its keys and any
 `AWS_REGION`), and plain HTTP is allowed for that endpoint. `AWS_ALLOW_HTTP=false` refuses
 it. For Azure's emulator, Azurite, set `AZURE_STORAGE_USE_EMULATOR=true`.
 
+Files over 5 MiB go to the cloud in parts. If the request sending one is cut off (its time
+limit, or the client leaving), the parts already sent are thrown away; if the server itself
+stops at that moment, they stay until the bucket's own clean-up removes them, so give it a
+rule that removes unfinished multipart uploads after a day or so (S3 and Google Cloud call
+it a lifecycle rule).
+
 ## Limits
 
 `uploads.max_file_bytes` (default 1 GiB) and `uploads.max_chunk_bytes` (default 8 MiB, for

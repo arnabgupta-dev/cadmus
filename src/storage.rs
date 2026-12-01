@@ -149,6 +149,11 @@ impl Storage {
 /// Small objects are written with one request; larger ones switch to a multipart upload with
 /// bounded concurrency, so memory use stays flat however large the file is. Nothing is visible
 /// at the key until [`Sink::finish`] succeeds.
+///
+/// A sink dropped before [`Sink::finish`] or [`Sink::abort`], as when the request writing it is
+/// abandoned (its time limit, or the client leaving), aborts its multipart upload in the
+/// background. Cloud stores keep the parts of an upload that was never finished or aborted,
+/// and charge for them, until a lifecycle rule of the bucket removes them.
 pub struct Sink {
     storage: Storage,
     key: String,
@@ -196,27 +201,41 @@ impl Sink {
     /// # Errors
     /// Returns [`AdminError::Storage`] if the backend fails; a failed multipart upload is
     /// aborted by the backend client.
-    pub async fn finish(self) -> Result<u64, AdminError> {
-        match self.multipart {
+    pub async fn finish(mut self) -> Result<u64, AdminError> {
+        match self.multipart.take() {
+            // Abandoned while finishing, the upload is not aborted: it may be complete.
             Some(writer) => {
                 writer.finish().await?;
             }
             None => {
-                self.storage
-                    .put(&self.key, Bytes::from(self.buffer))
-                    .await?;
+                let buffer = std::mem::take(&mut self.buffer);
+                self.storage.put(&self.key, Bytes::from(buffer)).await?;
             }
         }
         Ok(self.written)
     }
 
     /// Abandons the write, releasing any parts already uploaded.
-    pub async fn abort(self) {
-        if let Some(writer) = self.multipart
-            && let Err(error) = writer.abort().await
-        {
-            tracing::warn!(%error, "could not abort multipart upload");
+    pub async fn abort(mut self) {
+        if let Some(writer) = self.multipart.take() {
+            abort_upload(writer).await;
         }
+    }
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        if let Some(writer) = self.multipart.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(abort_upload(writer));
+        }
+    }
+}
+
+async fn abort_upload(writer: WriteMultipart) {
+    if let Err(error) = writer.abort().await {
+        tracing::warn!(%error, "could not abort multipart upload");
     }
 }
 
@@ -248,7 +267,139 @@ fn allow_plain_http_endpoint(mut options: Vec<(String, String)>) -> Vec<(String,
 
 #[cfg(test)]
 mod tests {
-    use super::allow_plain_http_endpoint;
+    use super::{Storage, allow_plain_http_endpoint};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use futures_util::stream::BoxStream;
+    use object_store::path::Path;
+    use object_store::{
+        CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+        PutMultipartOptions, PutOptions, PutPayload, PutResult, UploadPart, memory::InMemory,
+    };
+
+    /// An in-memory store that counts the multipart uploads aborted.
+    #[derive(Debug, Default)]
+    struct Counting {
+        inner: InMemory,
+        aborted: Arc<AtomicUsize>,
+    }
+
+    impl std::fmt::Display for Counting {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "Counting")
+        }
+    }
+
+    #[derive(Debug)]
+    struct CountingUpload {
+        inner: Box<dyn MultipartUpload>,
+        aborted: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl MultipartUpload for CountingUpload {
+        fn put_part(&mut self, data: PutPayload) -> UploadPart {
+            self.inner.put_part(data)
+        }
+        async fn complete(&mut self) -> object_store::Result<PutResult> {
+            self.inner.complete().await
+        }
+        async fn abort(&mut self) -> object_store::Result<()> {
+            self.aborted.fetch_add(1, Ordering::SeqCst);
+            self.inner.abort().await
+        }
+    }
+
+    #[async_trait]
+    impl ObjectStore for Counting {
+        async fn put_opts(
+            &self,
+            location: &Path,
+            payload: PutPayload,
+            opts: PutOptions,
+        ) -> object_store::Result<PutResult> {
+            self.inner.put_opts(location, payload, opts).await
+        }
+        async fn put_multipart_opts(
+            &self,
+            location: &Path,
+            opts: PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn MultipartUpload>> {
+            let inner = self.inner.put_multipart_opts(location, opts).await?;
+            Ok(Box::new(CountingUpload {
+                inner,
+                aborted: self.aborted.clone(),
+            }))
+        }
+        async fn get_opts(
+            &self,
+            location: &Path,
+            options: GetOptions,
+        ) -> object_store::Result<GetResult> {
+            self.inner.get_opts(location, options).await
+        }
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, object_store::Result<Path>>,
+        ) -> BoxStream<'static, object_store::Result<Path>> {
+            self.inner.delete_stream(locations)
+        }
+        fn list(
+            &self,
+            prefix: Option<&Path>,
+        ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+            self.inner.list(prefix)
+        }
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&Path>,
+        ) -> object_store::Result<ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+        async fn copy_opts(
+            &self,
+            from: &Path,
+            to: &Path,
+            options: CopyOptions,
+        ) -> object_store::Result<()> {
+            self.inner.copy_opts(from, to, options).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sink_dropped_halfway_aborts_its_multipart_upload() {
+        let store = Arc::new(Counting::default());
+        let aborted = store.aborted.clone();
+        let storage = Storage::new(store, "");
+        let big = vec![7u8; super::MULTIPART_THRESHOLD + 1];
+
+        // Large enough to have started a multipart upload, then abandoned.
+        let mut sink = storage.sink("files/abandoned");
+        sink.write(&big).await.unwrap();
+        drop(sink);
+        // The abort runs in the background.
+        for _ in 0..100 {
+            if aborted.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(aborted.load(Ordering::SeqCst), 1);
+        assert!(storage.get("files/abandoned").await.is_err());
+
+        // A finished one is kept, and a small one never started an upload.
+        let mut sink = storage.sink("files/kept");
+        sink.write(&big).await.unwrap();
+        assert_eq!(sink.finish().await.unwrap(), big.len() as u64);
+        let mut small = storage.sink("files/small");
+        small.write(b"tiny").await.unwrap();
+        drop(small);
+        tokio::task::yield_now().await;
+        assert_eq!(aborted.load(Ordering::SeqCst), 1);
+        assert!(storage.get("files/kept").await.is_ok());
+    }
 
     fn opts(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs
