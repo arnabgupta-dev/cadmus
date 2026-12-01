@@ -1787,10 +1787,11 @@ async fn create(
     };
     match created {
         Ok(()) => {
+            stored.keep();
             Ok(Redirect::to(&format!("{}/{model}?notice=created", state.base)).into_response())
         }
         Err(error) => {
-            forget_files(&state, &stored).await;
+            stored.discard().await;
             form_error(&state, &session, resource, None, &form, error).await
         }
     }
@@ -1799,11 +1800,11 @@ async fn create(
 /// Reads a form, ordinary or multipart. Files picked for file fields are stored and their
 /// new ids put in the form; the ids are returned too, so a rejected form can remove them.
 async fn read_form(
-    state: &AdminState,
+    state: &Arc<AdminState>,
     session: &Session,
     resource: &dyn Resource,
     request: axum::extract::Request,
-) -> Result<(FormData, Vec<i32>), AdminError> {
+) -> Result<(FormData, crate::uploads::PendingFiles), AdminError> {
     use axum::extract::FromRequest;
     let multipart = request
         .headers()
@@ -1818,7 +1819,7 @@ async fn read_form(
                 message: e.body_text(),
             })?;
         session.check_csrf(form.get(CSRF_FIELD).map(String::as_str))?;
-        return Ok((form, Vec::new()));
+        return Ok((form, crate::uploads::PendingFiles::new(state)));
     }
     let malformed = |_| AdminError::BadInput {
         field: "form".into(),
@@ -1832,7 +1833,8 @@ async fn read_form(
         })?;
     let file_fields = &resource.options().file_fields;
     let mut form = FormData::new();
-    let mut stored = Vec::new();
+    // Removed unless the record is saved, even if this request is abandoned halfway.
+    let mut stored = crate::uploads::PendingFiles::new(state);
     let mut uploaded = Vec::new();
     let mut cleared = Vec::new();
     let outcome: Result<(), AdminError> = async {
@@ -1864,7 +1866,7 @@ async fn read_form(
     }
     .await;
     if let Err(error) = outcome {
-        forget_files(state, &stored).await;
+        stored.discard().await;
         return Err(error);
     }
     for target in cleared {
@@ -1874,18 +1876,6 @@ async fn read_form(
         form.insert(target, id.to_string());
     }
     Ok((form, stored))
-}
-
-/// Removes files stored for a form that was then rejected.
-async fn forget_files(state: &AdminState, ids: &[i32]) {
-    let Some(uploads) = &state.uploads else {
-        return;
-    };
-    for id in ids {
-        if let Err(error) = uploads.remove(*id).await {
-            tracing::warn!(file = id, %error, "could not remove the file of a rejected form");
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -1957,9 +1947,12 @@ async fn update(
         Err(error) => Err(error),
     };
     match saved {
-        Ok(()) => Ok(Redirect::to(&format!("{}/{model}?notice=saved", state.base)).into_response()),
+        Ok(()) => {
+            stored.keep();
+            Ok(Redirect::to(&format!("{}/{model}?notice=saved", state.base)).into_response())
+        }
         Err(error) => {
-            forget_files(&state, &stored).await;
+            stored.discard().await;
             form_error(&state, &session, resource, Some(&id), &form, error).await
         }
     }

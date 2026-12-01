@@ -809,6 +809,85 @@ async fn delete_file(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// How long the removal of an abandoned form's files waits before checking whether a record
+/// names them: a save sent just before the request was abandoned may still be arriving.
+const ABANDONED_FORM_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Files stored for a form whose record is not saved yet.
+///
+/// Unless [`PendingFiles::keep`] is called, they are removed: at once by
+/// [`PendingFiles::discard`], when the form is rejected, or in the background when this is
+/// dropped, as when the request is abandoned halfway (its time limit, or the client leaving).
+/// In the background, a file that a record names is kept: the save may have gone through just
+/// as the request was abandoned, and a record pointing at nothing is worse than a file
+/// nothing points at.
+pub(crate) struct PendingFiles {
+    state: Arc<AdminState>,
+    ids: Vec<i32>,
+}
+
+impl PendingFiles {
+    pub(crate) fn new(state: &Arc<AdminState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+            ids: Vec::new(),
+        }
+    }
+
+    pub(crate) fn push(&mut self, id: i32) {
+        self.ids.push(id);
+    }
+
+    /// The record is saved: the files are its.
+    pub(crate) fn keep(mut self) {
+        self.ids.clear();
+    }
+
+    /// The form was rejected, so no record names the files.
+    pub(crate) async fn discard(mut self) {
+        let ids = std::mem::take(&mut self.ids);
+        remove_files(&self.state, &ids, false).await;
+    }
+}
+
+impl Drop for PendingFiles {
+    fn drop(&mut self) {
+        if self.ids.is_empty() {
+            return;
+        }
+        let (state, ids) = (Arc::clone(&self.state), std::mem::take(&mut self.ids));
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                tokio::time::sleep(ABANDONED_FORM_SETTLE).await;
+                remove_files(&state, &ids, true).await;
+            });
+        }
+    }
+}
+
+/// Removes files stored for a form that was not saved; with `unless_named`, only those no
+/// record names.
+async fn remove_files(state: &AdminState, ids: &[i32], unless_named: bool) {
+    let Some(uploads) = &state.uploads else {
+        return;
+    };
+    for &id in ids {
+        if unless_named {
+            match file_in_use(state, id).await {
+                Ok(None) => {}
+                Ok(Some(_)) => continue,
+                Err(error) => {
+                    tracing::warn!(file = id, %error, "could not check the file of an abandoned form; kept");
+                    continue;
+                }
+            }
+        }
+        if let Err(error) = uploads.remove(id).await {
+            tracing::warn!(file = id, %error, "could not remove the file of a form that was not saved");
+        }
+    }
+}
+
 /// The label of a model with a record whose file field names file `id`, if any. Deleting such
 /// a file would leave the record pointing at nothing, or, should the id ever be reused, at
 /// someone else's file.

@@ -735,3 +735,94 @@ async fn a_resumable_upload_belongs_to_the_account_that_started_it() {
     .await;
     assert_eq!(done.status, StatusCode::CREATED, "{}", done.text());
 }
+
+/// A site whose requests are cut off after half a second, and a form that sends its file and
+/// then stalls, as a slow or vanished client would: the file is stored, then the request is
+/// abandoned by its time limit before the record is saved.
+async fn abandoned_form() -> Site {
+    let db = common::database().await;
+    let app = app(&db, 1 << 20).request_timeout(Some(std::time::Duration::from_millis(500)));
+    app.migrate().await.unwrap();
+    create_superuser(&db, "root", PASSWORD).await.unwrap();
+    let router = app.router().unwrap();
+    let (cookie, csrf) = login(&router, "root").await;
+    let site = Site {
+        app: router,
+        db,
+        cookie,
+        csrf,
+    };
+
+    let mut first = multipart(
+        &[("_csrf", &site.csrf), ("name", "Lamp")],
+        &[("photo__upload", "a.png", "image/png", PNG)],
+    );
+    // Not the end: the start of another field, whose value never comes.
+    let end = format!("--{BOUNDARY}--\r\n");
+    first.truncate(first.len() - end.len());
+    first.extend(
+        format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\n").as_bytes(),
+    );
+    let stalled = futures_util::StreamExt::chain(
+        futures_util::stream::iter([Ok::<_, std::io::Error>(axum::body::Bytes::from(first))]),
+        futures_util::stream::pending(),
+    );
+    let request = Request::post("/admin/product/new")
+        .header(header::COOKIE, &site.cookie)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(Body::from_stream(stalled))
+        .unwrap();
+    let reply = send(&site.app, request).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        reply.text()
+    );
+    site
+}
+
+/// Waits up to `seconds` for the number of stored files to become `wanted`.
+async fn files_become(db: &DatabaseConnection, wanted: u64, seconds: u64) -> u64 {
+    let mut count = file_count(db).await;
+    for _ in 0..seconds * 10 {
+        if count == wanted {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        count = file_count(db).await;
+    }
+    count
+}
+
+#[tokio::test]
+async fn files_of_abandoned_forms_are_not_kept() {
+    let site = abandoned_form().await;
+    assert_eq!(files_become(&site.db, 0, 6).await, 0);
+    assert_eq!(product::Entity::find().count(&site.db).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_file_of_an_abandoned_form_that_a_record_names_is_kept() {
+    use sea_orm::{ActiveModelTrait, Set};
+    let site = abandoned_form().await;
+    // The save landing just as the request was abandoned.
+    let file = cadmus::file::Entity::find()
+        .one(&site.db)
+        .await
+        .unwrap()
+        .expect("the file was stored before the request was abandoned");
+    product::ActiveModel {
+        name: Set("Lamp".into()),
+        photo: Set(Some(file.id)),
+        ..Default::default()
+    }
+    .insert(&site.db)
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert_eq!(file_count(&site.db).await, 1);
+}

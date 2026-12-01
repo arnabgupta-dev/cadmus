@@ -64,7 +64,8 @@ cadmus generate model Product name:string photo:file
 A file field holds a file's id. On the admin form it is a file picker that shows the current
 file, a preview for PNG, JPEG, GIF, WebP and AVIF images, and "Remove the file". Lists show
 the file's name, linked to it. Anyone who may view the record may download its file. Files
-from a form that is then rejected are removed.
+from a form that is then rejected are removed, and so are those of a form cut off before it
+is saved (by the time limit, or the browser leaving), a couple of seconds later.
 
 A hand-written integer field becomes a file field with `ModelOptions::file_fields(["photo"])`.
 
