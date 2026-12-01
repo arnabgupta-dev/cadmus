@@ -616,3 +616,158 @@ async fn completions_racing_each_other_keep_the_files_bytes() {
         .expect("the bytes are kept");
     assert_eq!(&stored.bytes().await.unwrap()[..], b"world");
 }
+
+/// An in-memory store that holds every chunk write until two have arrived, so that two
+/// requests for one offset both store their chunk before either records it.
+#[derive(Debug)]
+struct Gate {
+    inner: object_store::memory::InMemory,
+    keys: std::sync::Mutex<Vec<String>>,
+    both: tokio::sync::Barrier,
+}
+
+impl std::fmt::Display for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Gate")
+    }
+}
+
+mod gate {
+    use super::Gate;
+    use async_trait::async_trait;
+    use futures_util::stream::BoxStream;
+    use object_store::path::Path;
+    use object_store::{
+        CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+        PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
+    };
+
+    #[async_trait]
+    impl ObjectStore for Gate {
+        async fn put_opts(
+            &self,
+            at: &Path,
+            data: PutPayload,
+            opts: PutOptions,
+        ) -> Result<PutResult> {
+            let result = self.inner.put_opts(at, data, opts).await;
+            if at.as_ref().starts_with("uploads/") {
+                self.keys.lock().unwrap().push(at.to_string());
+                self.both.wait().await;
+            }
+            result
+        }
+        async fn put_multipart_opts(
+            &self,
+            at: &Path,
+            opts: PutMultipartOptions,
+        ) -> Result<Box<dyn MultipartUpload>> {
+            self.inner.put_multipart_opts(at, opts).await
+        }
+        async fn get_opts(&self, at: &Path, options: GetOptions) -> Result<GetResult> {
+            self.inner.get_opts(at, options).await
+        }
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, Result<Path>>,
+        ) -> BoxStream<'static, Result<Path>> {
+            self.inner.delete_stream(locations)
+        }
+        fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+            self.inner.list(prefix)
+        }
+        async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+        async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> Result<()> {
+            self.inner.copy_opts(from, to, options).await
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn different_chunks_for_one_offset_at_once_cannot_mix() {
+    use axum::body::Bytes;
+    use cadmus::Progress;
+
+    let db = database().await;
+    let gate = std::sync::Arc::new(Gate {
+        inner: object_store::memory::InMemory::new(),
+        keys: std::sync::Mutex::new(Vec::new()),
+        both: tokio::sync::Barrier::new(2),
+    });
+    let uploads = Uploads::new(db.clone(), Storage::new(gate.clone(), ""));
+    // Only for the tables and the account.
+    let _ = router(&db, uploads.clone(), true).await;
+    let started = uploads
+        .begin("c.txt", "text/plain", 5, "root")
+        .await
+        .unwrap();
+
+    let send = |bytes: &'static [u8]| {
+        let (uploads, id) = (uploads.clone(), started.id.clone());
+        tokio::spawn(async move {
+            (
+                bytes,
+                uploads.append(&id, 0, Bytes::from_static(bytes)).await,
+            )
+        })
+    };
+    let (first, second) = (send(b"aaaaa"), send(b"bbbbb"));
+    let results = [first.await.unwrap(), second.await.unwrap()];
+
+    let keys = gate.keys.lock().unwrap().clone();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(
+        keys[0], keys[1],
+        "each request stored its chunk under a key of its own"
+    );
+    let won: Vec<_> = results
+        .iter()
+        .filter_map(|(bytes, result)| match result {
+            Ok(Progress::Complete(file)) => Some((*bytes, file.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(won.len(), 1, "one request wins");
+    let (bytes, file) = &won[0];
+    let stored = uploads.storage().get(&file.key).await.unwrap();
+    assert_eq!(
+        &stored.bytes().await.unwrap()[..],
+        *bytes,
+        "the file is the winner's bytes"
+    );
+    // The loser's chunk is not left behind.
+    for key in keys {
+        assert!(uploads.storage().get(&key).await.is_err(), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn cancelling_removes_chunks_the_upload_never_listed() {
+    use axum::body::Bytes;
+
+    let db = database().await;
+    let uploads = Uploads::new(db.clone(), Storage::memory());
+    // Only for the tables and the account.
+    let _ = router(&db, uploads.clone(), true).await;
+    let started = uploads
+        .begin("d.txt", "text/plain", 10, "root")
+        .await
+        .unwrap();
+    uploads
+        .append(&started.id, 0, Bytes::from_static(b"12345"))
+        .await
+        .unwrap();
+    // What a request cut off after storing its chunk, before recording it, leaves.
+    let stray = format!("uploads/{}/00000000000000000005.cutoff", started.id);
+    uploads
+        .storage()
+        .put(&stray, Bytes::from_static(b"67890"))
+        .await
+        .unwrap();
+
+    uploads.abort(&started.id).await.unwrap();
+    assert!(uploads.storage().get(&stray).await.is_err());
+    assert!(uploads.session(&started.id).await.is_err());
+}

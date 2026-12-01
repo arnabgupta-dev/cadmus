@@ -117,7 +117,8 @@ pub mod session {
         pub size: i64,
         /// Bytes received so far; the offset the next chunk must start at.
         pub received: i64,
-        /// Comma-separated start offsets of the stored chunks, in order.
+        /// The stored chunks, in order, comma-separated: each its start offset and, for chunks
+        /// stored since each attempt got a key of its own, `:` and that key's tag.
         #[sea_orm(column_type = "Text")]
         pub parts: String,
         /// Account that started the upload.
@@ -361,11 +362,18 @@ impl Uploads {
             ));
         }
         if length > 0 {
-            self.storage.put(&part_key(id, offset), chunk).await?;
+            // A key of its own for each attempt: two requests sending different bytes for the
+            // same offset at once cannot overwrite each other's chunk, whichever wins.
+            let part = Part {
+                offset,
+                tag: Some(random_hex()[..12].to_owned()),
+            };
+            let key = part.key(id);
+            self.storage.put(&key, chunk).await?;
             let parts = if current.parts.is_empty() {
-                offset.to_string()
+                part.entry()
             } else {
-                format!("{},{offset}", current.parts)
+                format!("{},{}", current.parts, part.entry())
             };
             // Compare-and-set on the offset: of two racing requests, exactly one advances.
             let updated = session::Entity::update_many()
@@ -379,6 +387,9 @@ impl Uploads {
                 .exec(&self.db)
                 .await?;
             if updated.rows_affected == 0 {
+                if let Err(error) = self.storage.delete(&key).await {
+                    tracing::warn!(%error, "could not remove the chunk of a request that lost a race");
+                }
                 return Err(AdminError::Conflict(
                     "another request advanced this upload; query its offset and retry".into(),
                 ));
@@ -398,18 +409,13 @@ impl Uploads {
     /// never got the answer and asks again), or racing another, returns the recorded file.
     async fn complete(&self, id: &str) -> Result<file::Model, AdminError> {
         let done = self.session(id).await?;
-        let offsets: Vec<u64> = done
-            .parts
-            .split(',')
-            .filter_map(|text| text.parse().ok())
-            .collect();
         if let Some(saved) = self.file_by_key(&done.key).await? {
-            self.discard(&done.id, &offsets).await?;
+            self.discard(&done.id).await?;
             return Ok(saved);
         }
         let mut sink = self.storage.sink(&done.key);
-        for offset in &offsets {
-            let bytes = match self.storage.get(&part_key(id, *offset)).await {
+        for part in Part::list(&done.parts) {
+            let bytes = match self.storage.get(&part.key(id)).await {
                 Ok(part) => part.bytes().await.map_err(AdminError::from),
                 Err(error) => Err(error),
             };
@@ -441,17 +447,17 @@ impl Uploads {
                 .ok_or_else(|| AdminError::Conflict("this upload was already completed".into()))?,
             Err(other) => return Err(other),
         };
-        self.discard(&done.id, &offsets).await?;
+        self.discard(&done.id).await?;
         Ok(saved)
     }
 
     /// Removes an upload's chunks, then its session. In that order, a removal cut off halfway
     /// leaves the session, so asking again finishes it, rather than chunks nothing lists.
-    async fn discard(&self, id: &str, offsets: &[u64]) -> Result<(), AdminError> {
-        for offset in offsets {
-            if let Err(error) = self.storage.delete(&part_key(id, *offset)).await {
-                tracing::warn!(%error, "could not remove upload chunk");
-            }
+    /// Everything stored under the upload goes, including chunks that requests cut off or
+    /// beaten in a race left without being listed.
+    async fn discard(&self, id: &str) -> Result<(), AdminError> {
+        if let Err(error) = self.storage.delete_all(&parts_prefix(id)).await {
+            tracing::warn!(%error, "could not remove upload chunks");
         }
         session::Entity::delete_by_id(id.to_owned())
             .exec(&self.db)
@@ -464,13 +470,8 @@ impl Uploads {
     /// # Errors
     /// Returns [`AdminError::NotFound`] if there is no such session.
     pub async fn abort(&self, id: &str) -> Result<(), AdminError> {
-        let current = self.session(id).await?;
-        let offsets: Vec<u64> = current
-            .parts
-            .split(',')
-            .filter_map(|text| text.parse().ok())
-            .collect();
-        self.discard(id, &offsets).await
+        self.session(id).await?;
+        self.discard(id).await
     }
 }
 
@@ -489,9 +490,50 @@ fn random_hex() -> String {
         .collect()
 }
 
-fn part_key(id: &str, offset: u64) -> String {
-    // Zero-padded so chunk objects list in order when inspected by hand.
-    format!("uploads/{id}/{offset:020}")
+/// One stored chunk of a resumable upload.
+struct Part {
+    offset: u64,
+    /// Tells apart chunks stored for the same offset; `None` for chunks stored before.
+    tag: Option<String>,
+}
+
+impl Part {
+    /// The chunks a session lists.
+    fn list(parts: &str) -> Vec<Self> {
+        parts
+            .split(',')
+            .filter_map(|entry| {
+                let (offset, tag) = match entry.split_once(':') {
+                    Some((offset, tag)) => (offset, Some(tag.to_owned())),
+                    None => (entry, None),
+                };
+                Some(Self {
+                    offset: offset.parse().ok()?,
+                    tag,
+                })
+            })
+            .collect()
+    }
+
+    fn entry(&self) -> String {
+        match &self.tag {
+            Some(tag) => format!("{}:{tag}", self.offset),
+            None => self.offset.to_string(),
+        }
+    }
+
+    fn key(&self, id: &str) -> String {
+        // Zero-padded so chunk objects list in order when inspected by hand.
+        match &self.tag {
+            Some(tag) => format!("{}/{:020}.{tag}", parts_prefix(id), self.offset),
+            None => format!("{}/{:020}", parts_prefix(id), self.offset),
+        }
+    }
+}
+
+/// Where an upload's chunks are stored.
+fn parts_prefix(id: &str) -> String {
+    format!("uploads/{id}")
 }
 
 /// Storage keys never contain anything the client sent except a vetted extension, so a

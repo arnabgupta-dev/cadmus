@@ -131,6 +131,24 @@ impl Storage {
         }
     }
 
+    /// Deletes every object under `prefix` (a whole path segment, such as `uploads/abc`), and
+    /// says how many.
+    ///
+    /// # Errors
+    /// Returns [`AdminError::Storage`] if the backend fails to list or delete them.
+    pub(crate) async fn delete_all(&self, prefix: &str) -> Result<u64, AdminError> {
+        use futures_util::StreamExt;
+        let mut found = self.store.list(Some(&self.path(prefix)));
+        let mut deleted = 0;
+        while let Some(meta) = found.next().await {
+            match self.store.delete(&meta?.location).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => deleted += 1,
+                Err(other) => return Err(other.into()),
+            }
+        }
+        Ok(deleted)
+    }
+
     /// Starts a streaming write to `key`.
     #[must_use]
     pub fn sink(&self, key: &str) -> Sink {
