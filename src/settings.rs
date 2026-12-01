@@ -975,6 +975,9 @@ pub struct UploadSettings {
     pub max_file_bytes: u64,
     /// Largest chunk of a resumable upload, in bytes (default 8 MiB).
     pub max_chunk_bytes: u64,
+    /// How long a resumable upload is kept after it last changed (default a day): an
+    /// unfinished one is then removed with its pieces, a finished one forgets its file.
+    pub expire_after: Duration,
 }
 
 impl Default for UploadSettings {
@@ -983,6 +986,7 @@ impl Default for UploadSettings {
             storage_url: None,
             max_file_bytes: crate::uploads::DEFAULT_MAX_FILE_BYTES,
             max_chunk_bytes: crate::uploads::DEFAULT_MAX_CHUNK_BYTES as u64,
+            expire_after: crate::uploads::DEFAULT_EXPIRE_AFTER,
         }
     }
 }

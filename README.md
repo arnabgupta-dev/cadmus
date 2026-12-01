@@ -945,7 +945,7 @@ And the `cadmus` command:
 | `api` | `path` (`/api`) |
 | `docs` | `enabled`, `username` + `password`, `title`, `version`, `description`, `swagger_js_url`, `swagger_css_url`, `redoc_js_url` |
 | `home` | `enabled`, `title`, `tagline` |
-| `uploads` | `storage_url` (off until set), `max_file_bytes` (1 GiB), `max_chunk_bytes` (8 MiB) |
+| `uploads` | `storage_url` (off until set), `max_file_bytes` (1 GiB), `max_chunk_bytes` (8 MiB), `expire_after` (a day) |
 | `mail` | `url` (SMTP, with the `smtp` feature; unset writes messages to the log), `from` |
 | `log_level` | `LogLevel::INFO`; `DEBUG` adds SQL statements |
 | `rate_limit` | `enabled` (`true`), `anonymous` (120/min per address), `logged_in` (600/min per account or key), `admin` (`None`), `rules` |
@@ -1021,6 +1021,7 @@ in `.env`.
 | `DOCS_TITLE`, `DOCS_VERSION`, `DOCS_DESCRIPTION` | Documentation heading | site title + "API", `0.1.0` |
 | `DOCS_SWAGGER_JS_URL`, `DOCS_SWAGGER_CSS_URL`, `DOCS_REDOC_JS_URL` | Where the documentation viewers load from | jsDelivr |
 | `UPLOAD_MAX_FILE_BYTES`, `UPLOAD_MAX_CHUNK_BYTES` | Upload limits | 1 GiB, 8 MiB |
+| `UPLOAD_EXPIRE_SECS` | How long a resumable upload is kept after it last changed | a day |
 | `ADMIN_SITE_TITLE`, `ADMIN_ACCENT_COLOR`, `ADMIN_LOGO_URL`, `ADMIN_THEME`, `ADMIN_CUSTOM_CSS_URL`, `ADMIN_FOOTER_TEXT`, `ADMIN_PAGE_SIZE`, `ADMIN_NAV_LINKS`, `ADMIN_TEMPLATE_DIR`, `ADMIN_WEB_FONTS` | Admin look | see `UiSettings::from_env` |
 | `HOME_PAGE_ENABLED` | Serve the status page at `/` | `true` |
 | `HOME_TITLE`, `HOME_TAGLINE` | What the status page says | site title, none |

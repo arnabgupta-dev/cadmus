@@ -99,13 +99,18 @@ Large files can be sent in pieces, and the upload continues after a dropped conn
    order. A wrong offset gets `409` with the right one.
 3. `GET /api/uploads/{id}` tells how much has arrived: that is where a client resumes.
 4. The piece that completes the file answers `201` with the file's record. If that answer
-   is lost and `GET` still shows every byte arrived, send an empty `PATCH` at the final
-   offset: the same record comes back. If `GET` answers `404`, the upload finished and was
-   tidied up; the file is the newest of yours in `GET /api/files`.
+   is lost, `GET` says `"complete": true` with the record in `file`, and an empty `PATCH`
+   at the final offset answers `201` with it again.
 5. `DELETE /api/uploads/{id}` cancels.
 
 Uploads survive server restarts and can continue on another server. Stored names are chosen
 by the server; the original file name is kept only as a label.
+
+An upload is kept for a day after it last changed (`uploads.expire_after`): an unfinished
+one is then removed with its pieces, and a finished one forgets which file it made (the file
+stays). Asking about it then answers `404`; start again. Expired uploads are removed a few at
+a time as new ones start; `Uploads::remove_expired` removes them all, for instance from a
+[command of your own](commands.md#commands-of-your-own) run on a schedule.
 
 ## In your own code
 

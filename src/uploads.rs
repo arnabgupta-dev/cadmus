@@ -28,7 +28,7 @@ use sea_orm::schema::SchemaBuilder;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, Set,
+    QueryOrder, QuerySelect, Set,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -43,6 +43,10 @@ use crate::storage::Storage;
 const OFFSET_HEADER: &str = "upload-offset";
 pub(crate) const DEFAULT_MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const DEFAULT_MAX_CHUNK_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const DEFAULT_EXPIRE_AFTER: std::time::Duration =
+    std::time::Duration::from_secs(24 * 60 * 60);
+/// How many expired uploads starting a new one removes, at most.
+const EXPIRED_PER_START: u64 = 10;
 /// Room for multipart boundaries and part headers on top of the file itself.
 const MULTIPART_OVERHEAD_BYTES: usize = 64 * 1024;
 const FILES_PER_PAGE: u64 = 25;
@@ -123,6 +127,13 @@ pub mod session {
         pub parts: String,
         /// Account that started the upload.
         pub created_by: String,
+        /// When the upload last changed: started, a piece arrived, or completed. Uploads
+        /// untouched for longer than [`crate::Uploads::expire_after`] are removed. `None` for
+        /// uploads started before this was recorded.
+        pub touched: Option<DateTimeUtc>,
+        /// The stored file, once the upload is complete. A complete upload is kept, so that a
+        /// client that lost the answer can still ask for it, until it expires too.
+        pub file_id: Option<i32>,
     }
 
     /// No relations.
@@ -151,10 +162,12 @@ pub struct Uploads {
     storage: Storage,
     max_file_bytes: u64,
     max_chunk_bytes: usize,
+    expire_after: std::time::Duration,
 }
 
 impl Uploads {
-    /// Creates the service with default limits (1 GiB per file, 8 MiB per chunk).
+    /// Creates the service with default limits (1 GiB per file, 8 MiB per chunk, resumable
+    /// uploads kept for a day after their last piece).
     #[must_use]
     pub fn new(db: DatabaseConnection, storage: Storage) -> Self {
         Self {
@@ -162,11 +175,13 @@ impl Uploads {
             storage,
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
             max_chunk_bytes: DEFAULT_MAX_CHUNK_BYTES,
+            expire_after: DEFAULT_EXPIRE_AFTER,
         }
     }
 
-    /// Reads `STORAGE_URL` (see [`Storage::from_env`]), `UPLOAD_MAX_FILE_BYTES` and
-    /// `UPLOAD_MAX_CHUNK_BYTES`. Returns `None` when `STORAGE_URL` is unset.
+    /// Reads `STORAGE_URL` (see [`Storage::from_env`]), `UPLOAD_MAX_FILE_BYTES`,
+    /// `UPLOAD_MAX_CHUNK_BYTES` and `UPLOAD_EXPIRE_SECS`. Returns `None` when `STORAGE_URL` is
+    /// unset.
     ///
     /// # Errors
     /// Returns [`AdminError::Config`] if a variable is invalid.
@@ -192,6 +207,9 @@ impl Uploads {
         if let Some(bytes) = positive("UPLOAD_MAX_CHUNK_BYTES")? {
             uploads.max_chunk_bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
         }
+        if let Some(secs) = positive("UPLOAD_EXPIRE_SECS")? {
+            uploads = uploads.expire_after(std::time::Duration::from_secs(secs));
+        }
         Ok(Some(uploads))
     }
 
@@ -206,6 +224,16 @@ impl Uploads {
     #[must_use]
     pub fn max_chunk_bytes(mut self, bytes: usize) -> Self {
         self.max_chunk_bytes = bytes.max(1);
+        self
+    }
+
+    /// How long a resumable upload is kept after it last changed (default a day): an
+    /// unfinished one with its pieces, a finished one as the record of which file it made.
+    /// Expired uploads are removed a few at a time as new ones start, and all at once by
+    /// [`Uploads::remove_expired`].
+    #[must_use]
+    pub fn expire_after(mut self, after: std::time::Duration) -> Self {
+        self.expire_after = after.max(std::time::Duration::from_secs(1));
         self
     }
 
@@ -312,14 +340,71 @@ impl Uploads {
             received: Set(0),
             parts: Set(String::new()),
             created_by: Set(owner.to_owned()),
+            touched: Set(Some(chrono::Utc::now())),
+            file_id: Set(None),
         };
-        Ok(row.insert(&self.db).await?)
+        let started = row.insert(&self.db).await?;
+        // Tidy up after uploads given up on, a few each time, without making this one wait.
+        let uploads = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = uploads.expire(Some(EXPIRED_PER_START)).await {
+                tracing::warn!(%error, "could not remove expired uploads");
+            }
+        });
+        Ok(started)
     }
 
-    /// Looks up an upload session.
+    /// Removes the resumable uploads untouched for longer than [`Uploads::expire_after`],
+    /// with their pieces, and says how many. Starting an upload removes a few each time; this
+    /// removes them all, for an app that would rather do it on a schedule of its own.
     ///
     /// # Errors
-    /// Returns [`AdminError::NotFound`] if there is no such session (including finished ones).
+    /// Returns [`AdminError::Db`] if the database fails.
+    pub async fn remove_expired(&self) -> Result<u64, AdminError> {
+        self.expire(None).await
+    }
+
+    async fn expire(&self, at_most: Option<u64>) -> Result<u64, AdminError> {
+        let now = chrono::Utc::now();
+        let Some(cutoff) = chrono::Duration::from_std(self.expire_after)
+            .ok()
+            .and_then(|after| now.checked_sub_signed(after))
+        else {
+            return Ok(0);
+        };
+        // Started before uploads recorded when they last changed: their time starts now.
+        session::Entity::update_many()
+            .col_expr(session::Column::Touched, Expr::value(now))
+            .filter(session::Column::Touched.is_null())
+            .exec(&self.db)
+            .await?;
+        let mut stale = session::Entity::find().filter(session::Column::Touched.lt(cutoff));
+        if let Some(at_most) = at_most {
+            stale = stale.limit(at_most);
+        }
+        let mut removed = 0;
+        for upload in stale.all(&self.db).await? {
+            // Only if still untouched: a piece may have arrived meanwhile. The session first,
+            // so that such a piece is refused rather than recorded against removed chunks.
+            let gone = session::Entity::delete_many()
+                .filter(session::Column::Id.eq(upload.id.as_str()))
+                .filter(session::Column::Touched.lt(cutoff))
+                .exec(&self.db)
+                .await?;
+            if gone.rows_affected == 1 {
+                if let Err(error) = self.storage.delete_all(&parts_prefix(&upload.id)).await {
+                    tracing::warn!(%error, "could not remove the pieces of an expired upload");
+                }
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Looks up an upload session. A complete one has its file in `file_id`.
+    ///
+    /// # Errors
+    /// Returns [`AdminError::NotFound`] if there is no such session (including expired ones).
     pub async fn session(&self, id: &str) -> Result<session::Model, AdminError> {
         session::Entity::find_by_id(id.to_owned())
             .one(&self.db)
@@ -346,6 +431,13 @@ impl Uploads {
         let current = self.session(id).await?;
         let received = to_u64(current.received);
         let size = to_u64(current.size);
+        if let Some(file_id) = current.file_id {
+            // Complete: an empty piece at the end asks for the answer again.
+            if offset == size && chunk.is_empty() {
+                return self.file(file_id).await.map(Progress::Complete);
+            }
+            return Err(AdminError::Conflict("this upload is complete".into()));
+        }
         if offset != received {
             return Err(AdminError::Conflict(format!("expected offset {received}")));
         }
@@ -382,6 +474,7 @@ impl Uploads {
                     Expr::value(to_i64(received + length)?),
                 )
                 .col_expr(session::Column::Parts, Expr::value(parts))
+                .col_expr(session::Column::Touched, Expr::value(chrono::Utc::now()))
                 .filter(session::Column::Id.eq(id))
                 .filter(session::Column::Received.eq(current.received))
                 .exec(&self.db)
@@ -409,8 +502,11 @@ impl Uploads {
     /// never got the answer and asks again), or racing another, returns the recorded file.
     async fn complete(&self, id: &str) -> Result<file::Model, AdminError> {
         let done = self.session(id).await?;
+        if let Some(file_id) = done.file_id {
+            return self.file(file_id).await;
+        }
         if let Some(saved) = self.file_by_key(&done.key).await? {
-            self.discard(&done.id).await?;
+            self.finished(&done, &saved).await?;
             return Ok(saved);
         }
         let mut sink = self.storage.sink(&done.key);
@@ -447,8 +543,26 @@ impl Uploads {
                 .ok_or_else(|| AdminError::Conflict("this upload was already completed".into()))?,
             Err(other) => return Err(other),
         };
-        self.discard(&done.id).await?;
+        self.finished(&done, &saved).await?;
         Ok(saved)
+    }
+
+    /// Tidies up after a completion: removes the pieces, and keeps the session as the record
+    /// of the file it made. In that order, a tidy-up cut off halfway leaves the session as it
+    /// was, so asking again finishes it.
+    async fn finished(&self, done: &session::Model, saved: &file::Model) -> Result<(), AdminError> {
+        if let Err(error) = self.storage.delete_all(&parts_prefix(&done.id)).await {
+            tracing::warn!(%error, "could not remove upload chunks");
+        }
+        session::Entity::update_many()
+            .col_expr(session::Column::FileId, Expr::value(saved.id))
+            .col_expr(session::Column::Parts, Expr::value(""))
+            .col_expr(session::Column::Received, Expr::value(done.size))
+            .col_expr(session::Column::Touched, Expr::value(chrono::Utc::now()))
+            .filter(session::Column::Id.eq(done.id.as_str()))
+            .exec(&self.db)
+            .await?;
+        Ok(())
     }
 
     /// Removes an upload's chunks, then its session. In that order, a removal cut off halfway
@@ -965,6 +1079,7 @@ fn session_response(
     uploads: &Uploads,
     status: StatusCode,
     upload: &session::Model,
+    file: Option<&file::Model>,
 ) -> Response {
     let body = Json(json!({
         "id": upload.id,
@@ -972,7 +1087,8 @@ fn session_response(
         "size": upload.size,
         "received": upload.received,
         "max_chunk_bytes": uploads.max_chunk_bytes,
-        "complete": false,
+        "complete": upload.file_id.is_some(),
+        "file": file.map(|file| file_json(state, file)),
         "url": format!("{}/uploads/{}", state.api_base, upload.id),
     }));
     let mut response = (status, body).into_response();
@@ -1001,6 +1117,7 @@ async fn begin_upload(State(state): Shared, session: Session, body: Bytes) -> Ap
         uploads,
         StatusCode::CREATED,
         &started,
+        None,
     ))
 }
 
@@ -1013,7 +1130,22 @@ async fn upload_status(
     session.require(FILES, Action::Add)?;
     let uploads = service(&state)?;
     let current = own_upload(uploads, &id, &session).await?;
-    Ok(session_response(&state, uploads, StatusCode::OK, &current))
+    // A complete upload names its file, unless the file was deleted since.
+    let file = match current.file_id {
+        Some(file_id) => match uploads.file(file_id).await {
+            Ok(file) => Some(file),
+            Err(AdminError::NotFound(_)) => None,
+            Err(other) => return Err(other.into()),
+        },
+        None => None,
+    };
+    Ok(session_response(
+        &state,
+        uploads,
+        StatusCode::OK,
+        &current,
+        file.as_ref(),
+    ))
 }
 
 /// The upload `id`, if the account sent it: one account cannot continue, inspect or cancel
@@ -1065,7 +1197,13 @@ async fn append_chunk(
     match uploads.append(&id, offset, body).await? {
         Progress::Incomplete { .. } => {
             let current = uploads.session(&id).await?;
-            Ok(session_response(&state, uploads, StatusCode::OK, &current))
+            Ok(session_response(
+                &state,
+                uploads,
+                StatusCode::OK,
+                &current,
+                None,
+            ))
         }
         Progress::Complete(saved) => Ok(created(&state, &saved)),
     }

@@ -210,6 +210,16 @@ pub(crate) fn uploads() -> Vec<Migration> {
                     .column(Column::new("parts", Type::Text))
                     .column(Column::new("created_by", Type::String(None))),
             ),
+        // Resumable uploads expire, and a complete one names its file.
+        Migration::new("0002_upload_expiry")
+            .add_column(
+                crate::tables::name("storage_upload"),
+                Column::new("touched", Type::TimestampTz).null(),
+            )
+            .add_column(
+                crate::tables::name("storage_upload"),
+                Column::new("file_id", Type::Integer).null(),
+            ),
     ]
 }
 

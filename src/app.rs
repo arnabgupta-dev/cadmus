@@ -308,9 +308,8 @@ impl App {
             app.uploads = Some(
                 Uploads::new(app.db.clone(), storage)
                     .max_file_bytes(uploads.max_file_bytes)
-                    .max_chunk_bytes(
-                        usize::try_from(uploads.max_chunk_bytes).unwrap_or(usize::MAX),
-                    ),
+                    .max_chunk_bytes(usize::try_from(uploads.max_chunk_bytes).unwrap_or(usize::MAX))
+                    .expire_after(uploads.expire_after),
             );
         }
         if let Some(url) = mail.url.filter(|url| !url.trim().is_empty()) {
@@ -357,6 +356,7 @@ impl App {
     /// | `DB_ACQUIRE_TIMEOUT_SECS` | How long a request waits for a pooled connection |
     /// | `STORAGE_URL` | Enables file uploads; see [`Storage::from_url`] |
     /// | `UPLOAD_MAX_FILE_BYTES`, `UPLOAD_MAX_CHUNK_BYTES` | Upload limits |
+    /// | `UPLOAD_EXPIRE_SECS` | How long a resumable upload is kept after it last changed (default a day) |
     /// | `REQUEST_TIMEOUT_SECS` | Longest a request may take; `0` for no limit (default 30) |
     /// | `HEADER_TIMEOUT_SECS` | Longest a new connection may take to send its first request's headers; `0` for no limit (default 30) |
     /// | `IDLE_TIMEOUT_SECS` | Longest a kept-alive connection may wait for its next request; `0` for no limit (default 620) |

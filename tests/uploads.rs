@@ -3,7 +3,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, Response, StatusCode, header};
-use cadmus::{App, AuthConfig, Storage, Uploads, create_superuser};
+use cadmus::{AdminError, App, AuthConfig, Storage, Uploads, create_superuser};
 use http_body_util::BodyExt;
 use sea_orm::DatabaseConnection;
 use tower::ServiceExt;
@@ -347,18 +347,29 @@ async fn resumable_upload_survives_a_restart_and_rejects_wrong_offsets() {
     .await;
     assert!(body == data, "assembled file differs from the upload");
 
-    // The session is gone once the file exists.
-    let (response, _) = send(
+    // The upload now names its file, for a client that lost the answer.
+    let (response, body) = send(
         &app,
         authed("GET", &format!("/api/uploads/{id}"), &token)
             .body(Body::empty())
             .unwrap(),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
+    let status = json(&body);
+    assert_eq!(status["complete"], true);
+    assert_eq!(status["received"], 2500);
+    assert_eq!(status["file"]["id"], file["id"]);
+    // An empty piece at the end gives the same file again; anything else is refused.
+    let (response, again) = chunk(&app, &token, &id, 2500, &[]).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(again["id"], file["id"]);
     assert_eq!(
-        chunk(&app, &token, &id, 2500, &[]).await.0.status(),
-        StatusCode::NOT_FOUND
+        chunk(&app, &token, &id, 2000, &data[2000..])
+            .await
+            .0
+            .status(),
+        StatusCode::CONFLICT
     );
     assert_eq!(total_files(&app, &token).await, 1);
 }
@@ -516,7 +527,7 @@ async fn uploads_require_authentication_and_configuration() {
 async fn completing_again_after_a_lost_answer_returns_the_file_and_keeps_its_bytes() {
     use axum::body::Bytes;
     use cadmus::Progress;
-    use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel};
+    use sea_orm::{ActiveModelTrait, IntoActiveModel};
 
     let db = database().await;
     let uploads = Uploads::new(db.clone(), Storage::memory());
@@ -534,11 +545,13 @@ async fn completing_again_after_a_lost_answer_returns_the_file_and_keeps_its_byt
     else {
         panic!("one chunk completes it");
     };
-    // Put back what the tidying-up removes: the session, all received, and its chunk.
+    // Put back what the tidying-up changes: the session as it was, all received, and its
+    // chunk.
     let mut left = started.clone().into_active_model();
     left.received = sea_orm::Set(5);
     left.parts = sea_orm::Set("0".into());
-    left.insert(&db).await.unwrap();
+    left.file_id = sea_orm::Set(None);
+    left.update(&db).await.unwrap();
     let chunk = format!("uploads/{}/{:020}", started.id, 0);
     uploads
         .storage()
@@ -557,14 +570,9 @@ async fn completing_again_after_a_lost_answer_returns_the_file_and_keeps_its_byt
         .await
         .expect("the bytes are kept");
     assert_eq!(&stored.bytes().await.unwrap()[..], b"hello");
-    // Tidied up this time.
-    assert!(
-        cadmus::session::Entity::find_by_id(started.id.clone())
-            .one(&db)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    // Tidied up this time: the chunk gone, the upload naming its file.
+    let after = uploads.session(&started.id).await.unwrap();
+    assert_eq!(after.file_id, Some(file.id));
     assert!(uploads.storage().get(&chunk).await.is_err());
 }
 
@@ -770,4 +778,183 @@ async fn cancelling_removes_chunks_the_upload_never_listed() {
     uploads.abort(&started.id).await.unwrap();
     assert!(uploads.storage().get(&stray).await.is_err());
     assert!(uploads.session(&started.id).await.is_err());
+}
+
+/// Makes an upload look last changed `hours` ago (`None`: before this was recorded).
+async fn last_changed(db: &DatabaseConnection, id: &str, hours: Option<i64>) {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
+    let when = hours.map(|h| chrono::Utc::now() - chrono::Duration::hours(h));
+    cadmus::session::Entity::update_many()
+        .col_expr(cadmus::session::Column::Touched, Expr::value(when))
+        .filter(cadmus::session::Column::Id.eq(id))
+        .exec(db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn uploads_untouched_for_a_day_are_removed_with_their_pieces() {
+    use axum::body::Bytes;
+    use cadmus::Progress;
+
+    let db = database().await;
+    let uploads = Uploads::new(db.clone(), Storage::memory());
+    // Only for the tables and the account.
+    let _ = router(&db, uploads.clone(), true).await;
+    let pieces = |id: &str| format!("uploads/{id}");
+
+    let given_up = uploads
+        .begin("a.txt", "text/plain", 10, "root")
+        .await
+        .unwrap();
+    uploads
+        .append(&given_up.id, 0, Bytes::from_static(b"12345"))
+        .await
+        .unwrap();
+    let finished = uploads
+        .begin("b.txt", "text/plain", 2, "root")
+        .await
+        .unwrap();
+    let Progress::Complete(file) = uploads
+        .append(&finished.id, 0, Bytes::from_static(b"ok"))
+        .await
+        .unwrap()
+    else {
+        panic!("complete");
+    };
+    let fresh = uploads
+        .begin("c.txt", "text/plain", 10, "root")
+        .await
+        .unwrap();
+    let older = uploads
+        .begin("d.txt", "text/plain", 10, "root")
+        .await
+        .unwrap();
+    // Let the tidy-ups that starting uploads sets off finish first, so that only the one
+    // below removes anything.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // Something to find out whether the upload's pieces are removed.
+    let marker = format!("{}/00000000000000000005.marker", pieces(&given_up.id));
+    uploads
+        .storage()
+        .put(&marker, Bytes::from_static(b"x"))
+        .await
+        .unwrap();
+    last_changed(&db, &given_up.id, Some(25)).await;
+    last_changed(&db, &finished.id, Some(25)).await;
+    last_changed(&db, &fresh.id, Some(23)).await;
+    last_changed(&db, &older.id, None).await;
+
+    assert_eq!(uploads.remove_expired().await.unwrap(), 2);
+    assert!(uploads.session(&given_up.id).await.is_err());
+    assert!(
+        uploads.storage().get(&marker).await.is_err(),
+        "its pieces are removed"
+    );
+    // A finished upload forgets its file, but the file stays.
+    assert!(uploads.session(&finished.id).await.is_err());
+    assert!(uploads.file(file.id).await.is_ok());
+    assert!(uploads.session(&fresh.id).await.is_ok());
+    // One from before uploads recorded when they changed gets a day from now.
+    assert!(uploads.session(&older.id).await.unwrap().touched.is_some());
+
+    // An expired upload cannot be continued.
+    assert!(matches!(
+        uploads
+            .append(&given_up.id, 5, Bytes::from_static(b"67890"))
+            .await,
+        Err(AdminError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn starting_an_upload_removes_expired_ones_as_the_settings_say() {
+    use cadmus::settings::{Settings, UploadSettings};
+
+    let folder = std::env::temp_dir().join(format!(
+        "cadmus-expiry-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = database().await;
+    let settings = Settings {
+        secret_key: SECRET.into(),
+        uploads: UploadSettings {
+            storage_url: Some(format!("file://{}", folder.display())),
+            expire_after: std::time::Duration::from_secs(1),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let app = App::with_settings(db.clone(), settings).unwrap();
+    app.migrate().await.unwrap();
+    create_superuser(&db, "root", PASSWORD).await.unwrap();
+    let app = app.router().unwrap();
+    let token = token(&app).await;
+    let start = || {
+        authed("POST", "/api/uploads", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"filename": "a.txt", "size": 10}"#))
+            .unwrap()
+    };
+    let (response, body) = send(&app, start()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let first = json(&body)["id"].as_str().unwrap().to_owned();
+
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    send(&app, start()).await;
+    let mut status = StatusCode::OK;
+    for _ in 0..50 {
+        let (response, _) = send(
+            &app,
+            authed("GET", &format!("/api/uploads/{first}"), &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, StatusCode::NOT_FOUND, "the first upload expired");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[tokio::test]
+async fn a_database_from_before_expiry_gains_the_new_columns() {
+    use sea_orm::ConnectionTrait;
+
+    let db = database().await;
+    let uploads = Uploads::new(db.clone(), Storage::memory());
+    let app = App::new(db.clone(), AuthConfig::new(SECRET).unwrap()).uploads(uploads.clone());
+    app.migrate().await.unwrap();
+    // As a database migrated by an earlier version left it.
+    for column in ["touched", "file_id"] {
+        db.execute_unprepared(&format!("ALTER TABLE storage_upload DROP COLUMN {column}"))
+            .await
+            .unwrap();
+    }
+    db.execute_unprepared(
+        "DELETE FROM cadmus_migration WHERE app = 'uploads' AND name = '0002_upload_expiry'",
+    )
+    .await
+    .unwrap();
+
+    app.migrate().await.unwrap();
+    let started = uploads
+        .begin("e.txt", "text/plain", 3, "root")
+        .await
+        .unwrap();
+    assert!(started.touched.is_some());
+    assert!(
+        uploads
+            .session(&started.id)
+            .await
+            .unwrap()
+            .file_id
+            .is_none()
+    );
 }

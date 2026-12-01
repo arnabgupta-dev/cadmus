@@ -47,6 +47,11 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   and `LOG_FORMAT=json`; see [Logging](custom-code.md#logging).
 - New: `inspectdb` writes models for the tables of an existing database; see
   [Taking over an existing database](migrations.md#taking-over-an-existing-database).
+- **Resumable uploads expire** a day after they last change (`uploads.expire_after`), and a
+  finished one is kept until then, answering `GET /api/uploads/{id}` with
+  `"complete": true` and its file rather than `404`. Run `migrate`: it adds two columns to
+  `storage_upload` (migration `uploads.0002_upload_expiry`). `UploadSettings` and
+  `cadmus::session::Model` have new fields.
 
 ## 0.2.2
 
