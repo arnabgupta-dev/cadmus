@@ -36,6 +36,7 @@ Every project is also its own command line. Run them as `cargo run -- <command>`
 | `makemigrations [--name N] [--empty] [--check] [--no-input]` | write a migration for the model changes into `src/migrations` |
 | `migrate [target] [--fake]` | apply new migrations, or roll back to `target` (a name, a number such as `0002`, or `zero`) |
 | `showmigrations` | list migrations and whether this database has had each |
+| `inspectdb [TABLE...] [--dry-run]` | write models for tables the database already has into `src/models` (see [Taking over an existing database](migrations.md#taking-over-an-existing-database)) |
 | `sqlmigrate NAME [--backwards]` | print the SQL a migration runs on this database |
 | `createsuperuser --username U [--email E] [--password-stdin]` | create a superuser |
 | `changepassword --username U [--password-stdin]` | change a password |

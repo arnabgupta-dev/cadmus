@@ -43,6 +43,7 @@ mod error;
 mod handlers;
 mod home;
 mod html;
+mod inspect;
 mod limit;
 mod login;
 mod login_api;

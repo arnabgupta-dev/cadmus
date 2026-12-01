@@ -751,6 +751,134 @@ impl App {
         apps
     }
 
+    /// Writes a model file into `models_dir` for each table of the database that has no
+    /// model (or for the tables named in `only`), and registers it in `models_dir/mod.rs` at
+    /// its `// cadmus:` markers, as `cadmus generate model` does. Existing files are left
+    /// alone. Returns the tables it wrote models for. This is the `inspectdb` command.
+    ///
+    /// # Errors
+    /// [`AdminError::NotFound`] for a table in `only` that does not exist,
+    /// [`AdminError::Config`] if `mod.rs` is missing or has lost its markers, and
+    /// [`AdminError::Db`] or [`AdminError::Io`] if reading the schema or writing fails.
+    pub async fn inspect_tables(
+        &self,
+        models_dir: &std::path::Path,
+        only: &[String],
+    ) -> Result<Vec<String>, AdminError> {
+        self.inspectdb(Some(models_dir), only).await
+    }
+
+    /// `inspectdb`: with no `dir`, prints the models instead of writing them.
+    async fn inspectdb(
+        &self,
+        dir: Option<&std::path::Path>,
+        only: &[String],
+    ) -> Result<Vec<String>, AdminError> {
+        let mut known: Vec<String> = crate::tables::BUILT_IN
+            .iter()
+            .map(|base| crate::tables::name(base).to_owned())
+            .collect();
+        known.push(crate::migrations::runner::HISTORY.to_owned());
+        let modelled: Vec<String> = self
+            .model_tables()?
+            .into_iter()
+            .map(|t| t.table.name)
+            .collect();
+        let all = crate::inspect::tables(&self.db).await?;
+        for name in only {
+            if !all.iter().any(|t| &t.name == name) {
+                return Err(AdminError::NotFound(format!("table `{name}`")));
+            }
+        }
+        let chosen: Vec<_> = all
+            .into_iter()
+            .filter(|t| {
+                if only.is_empty() {
+                    !known.contains(&t.name) && !modelled.contains(&t.name)
+                } else {
+                    only.contains(&t.name)
+                }
+            })
+            .collect();
+        if chosen.is_empty() {
+            println!("no tables without a model");
+            return Ok(Vec::new());
+        }
+        let mut models = modelled.clone();
+        models.extend(chosen.iter().map(|t| t.name.clone()));
+
+        let index = dir.map(|dir| dir.join("mod.rs"));
+        let mut registry = match &index {
+            None => None,
+            Some(index) => Some(std::fs::read_to_string(index).map_err(|_| {
+                AdminError::Config(format!(
+                    "{} not found: run this in a project made by `cadmus new`, or use --dry-run",
+                    index.display()
+                ))
+            })?),
+        };
+        if let (Some(text), Some(index)) = (&registry, &index)
+            && (!text.contains(MODULES_MARKER) || !text.contains(MODELS_MARKER))
+        {
+            return Err(AdminError::Config(format!(
+                "{} has lost its `// cadmus:` marker comments",
+                index.display()
+            )));
+        }
+        let mut written = Vec::new();
+        for table in &chosen {
+            let valid_module = table
+                .name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_lowercase())
+                && table
+                    .name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !valid_module {
+                println!("skipped `{}`: not a valid module name", table.name);
+                continue;
+            }
+            let (code, notes) = crate::inspect::render(table, &models);
+            let (Some(text), Some(dir)) = (registry.as_mut(), dir) else {
+                println!("// ---- src/models/{}.rs\n{code}", table.name);
+                continue;
+            };
+            let path = dir.join(format!("{}.rs", table.name));
+            if path.exists() {
+                println!("skipped `{}`: {} exists", table.name, path.display());
+                continue;
+            }
+            std::fs::write(&path, code)?;
+            *text = text.replacen(
+                MODULES_MARKER,
+                &format!("pub mod {};\n{MODULES_MARKER}", table.name),
+                1,
+            );
+            *text = text.replacen(
+                MODELS_MARKER,
+                &format!(
+                    ".model::<{}::Entity>(cadmus::ModelOptions::new().label({:?}))\n    {MODELS_MARKER}",
+                    table.name,
+                    crate::inspect::label(&table.name)
+                ),
+                1,
+            );
+            println!("wrote {}", path.display());
+            for note in notes {
+                println!("  check: {note}");
+            }
+            written.push(table.name.clone());
+        }
+        if let (Some(text), Some(index)) = (registry, index)
+            && !written.is_empty()
+        {
+            std::fs::write(index, text)?;
+        }
+        Ok(written)
+    }
+
     /// The registered models' tables, leaving out the built-in ones.
     fn model_tables(&self) -> Result<Vec<EntityTable>, AdminError> {
         let mut builtin_names: Vec<String> = Vec::new();
@@ -1027,7 +1155,7 @@ impl App {
     }
 
     /// Runs the management command given on the command line
-    /// (`serve`, `makemigrations`, `migrate`, `showmigrations`, `sqlmigrate`, `createsuperuser`,
+    /// (`serve`, `makemigrations`, `migrate`, `showmigrations`, `inspectdb`, `sqlmigrate`, `createsuperuser`,
     /// `changepassword`, `promote`, `totp`, `apikey`, `openapi`, `routes`, `check`).
     ///
     /// # Errors
@@ -1060,6 +1188,27 @@ impl App {
                 }
                 if quiet {
                     println!("no migrations to apply");
+                }
+                Ok(())
+            }
+            Command::Inspectdb { tables, dry_run } => {
+                let dir = (!dry_run).then(|| {
+                    migrations_dir()
+                        .parent()
+                        .map_or_else(
+                            || std::path::PathBuf::from("src"),
+                            std::path::Path::to_path_buf,
+                        )
+                        .join("models")
+                });
+                let written = self.inspectdb(dir.as_deref(), &tables).await?;
+                if !written.is_empty() {
+                    println!();
+                    println!(
+                        "Next, describe the tables in a first migration without changing them:"
+                    );
+                    println!("  cargo run -- makemigrations --name initial");
+                    println!("  cargo run -- migrate 0001 --fake");
                 }
                 Ok(())
             }
@@ -1353,6 +1502,11 @@ async fn shutdown_signal() {
 }
 
 /// Where `makemigrations` writes: `src/migrations` of the crate being run.
+/// Where `inspectdb` adds model modules and registrations in src/models/mod.rs, as
+/// `cadmus generate model` does.
+const MODULES_MARKER: &str = "// cadmus:modules";
+const MODELS_MARKER: &str = "// cadmus:models";
+
 fn migrations_dir() -> std::path::PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR")
         .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from)
@@ -1628,6 +1782,14 @@ enum Command {
         /// Ask nothing: assume nothing was renamed.
         #[arg(long)]
         no_input: bool,
+    },
+    /// Write models for tables the database already has, into src/models.
+    Inspectdb {
+        /// Only these tables (default: every table without a model).
+        tables: Vec<String>,
+        /// Print the models instead of writing them.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// List the migrations and whether the database has had each.
     Showmigrations,

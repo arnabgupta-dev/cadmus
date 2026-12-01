@@ -110,6 +110,30 @@ created anew, rows copied, the old one dropped. Links between tables are checked
 `cargo run -- makemigrations --check` fails if a model changed without a migration, so a
 forgotten migration is caught before it is merged.
 
+## Taking over an existing database
+
+A project can start from a database whose tables already exist, made by another program:
+
+1. Point `DATABASE_URL` at it. If it already has tables named like Cadmus's own
+   (`auth_user`, `auth_group`, ...), set a
+   [table prefix](databases.md#a-database-with-tables-of-its-own) first.
+2. `cargo run -- migrate` makes Cadmus's own tables and nothing else.
+3. `cargo run -- inspectdb` writes a model into `src/models` for every table without one,
+   and registers it in `src/models/mod.rs`. Name tables to take only those
+   (`inspectdb customer invoice`), or add `--dry-run` to print the models instead. Columns
+   it cannot carry over (a type models do not hold, a name that is not a valid field) are
+   listed at the top of the file and with `check:` in the output; so are tables without
+   exactly one primary key column, which the admin and the API need.
+4. Read the models, then `cargo run -- makemigrations --name initial`. The migration it writes
+   describes the tables as they are.
+5. `cargo run -- migrate 0001 --fake` records that migration as applied without running it,
+   since the tables are already there.
+
+From then on, change the models and run `makemigrations` and `migrate` as usual. Migrations
+only ever touch the tables of registered models: tables without a model are left alone,
+whatever they hold. Checks, partial indexes and other details the models do not describe
+stay in the database as they were; they are not added to the migration.
+
 ## Not handled
 
 Database enums and array columns, changing a primary key, and changing a column's type on

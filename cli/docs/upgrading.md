@@ -24,6 +24,8 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - New: `database.table_prefix` (or `App::table_prefix`) renames the built-in tables for a
   database that already has an `auth_user` or `auth_group`; see
   [A database with tables of its own](databases.md#a-database-with-tables-of-its-own).
+- New: `inspectdb` writes models for the tables of an existing database; see
+  [Taking over an existing database](migrations.md#taking-over-an-existing-database).
 
 ## 0.2.2
 
