@@ -29,7 +29,8 @@ export SECRET_KEY=...
 - **Time limit:** a request that takes longer than 30 seconds gets `503` and is stopped
   (`server.request_timeout`; `None` for no limit). Uploads and downloads through the API
   are exempt; a file sent on an admin form is not (see
-  [File uploads](file-uploads.md#limits)).
+  [File uploads](file-uploads.md#limits)). Paths can have limits of their own; see
+  [Limits per path](#limits-per-path).
 - **Request log:** one line per request with method, address, status and duration (the
   query string is left out).
 - **Protective headers** on every admin and API response: no embedding in other sites, no
@@ -109,11 +110,28 @@ several, take `blog migrate &&` out and run it once per deployment (see
 The generated settings read the address to listen on from `APP_BIND`; inside a container it
 must be `0.0.0.0:3000` to be reachable from outside.
 
+## Limits per path
+
+Some routes need more time than the rest, or none at all. Give a path prefix its own limit in
+`main.rs`; the longest matching prefix wins, and prefixes match whole segments:
+
+```rust
+app.path_timeout("/api/v1", Some(Duration::from_secs(60))) // a slow upstream
+    .path_timeout("/api/v1/ws", None)                    // no limit
+```
+
+The limit covers producing the response, not sending it: a Server-Sent Events stream, a
+download or an accepted WebSocket is not cut off by it. The largest request body axum accepts
+is 2 MB by default; for bigger uploads to your own routes, add
+`axum::extract::DefaultBodyLimit::max(25 * 1024 * 1024)` as a layer on those routes.
+
 ## Compression
 
 REST API responses are compressed with gzip or Brotli when the client accepts it
-(`Accept-Encoding`); `server.compress_api: false` turns that off. File downloads, images and
-tiny responses are left as they are.
+(`Accept-Encoding`); `server.compress_api: false` turns that off. File downloads, images,
+event streams and tiny responses are left as they are. `app.path_compression("/api/v1/stream",
+false)` turns it off for a path prefix (for responses that stream in small pieces), and
+`app.path_compression("/v1", true)` on for routes of yours outside the API path.
 
 Admin pages are not compressed, on purpose: they contain a security token next to text the
 visitor controls (the search box), which is what the BREACH attack on compressed HTTPS needs.

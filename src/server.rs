@@ -27,11 +27,14 @@ use crate::error::AdminError;
 /// Only the handler is timed, not the sending of the response body, so downloads and other
 /// streamed responses are not cut short.
 pub(crate) async fn timeout(
-    State(limit): State<Duration>,
+    State(limits): State<Arc<PathRules<Option<Duration>>>>,
     request: Request,
     next: Next,
 ) -> Response {
     let (method, path) = (request.method().clone(), request.uri().path().to_owned());
+    let Some(limit) = *limits.for_path(&path) else {
+        return next.run(request).await;
+    };
     match tokio::time::timeout(limit, next.run(request)).await {
         Ok(response) => response,
         Err(_) => {
@@ -43,6 +46,27 @@ pub(crate) async fn timeout(
             )
             .into_response()
         }
+    }
+}
+
+/// A value per path prefix, with a default: the longest prefix that matches the path wins,
+/// matching whole segments (`/api/v1` covers `/api/v1/x` but not `/api/v10`).
+pub(crate) struct PathRules<T> {
+    pub(crate) default: T,
+    pub(crate) rules: Vec<(String, T)>,
+}
+
+impl<T> PathRules<T> {
+    pub(crate) fn for_path(&self, path: &str) -> &T {
+        self.rules
+            .iter()
+            .filter(|(prefix, _)| {
+                let prefix = prefix.trim_end_matches('/');
+                path.strip_prefix(prefix)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+            .max_by_key(|(prefix, _)| prefix.trim_end_matches('/').len())
+            .map_or(&self.default, |(_, value)| value)
     }
 }
 
@@ -219,19 +243,33 @@ pub(crate) struct Compressible;
 /// Marks the REST API's responses [`Compressible`], except file downloads: those are often
 /// compressed already, and may be large.
 pub(crate) async fn mark_api(
-    State(api_base): State<Arc<str>>,
+    State(rules): State<Arc<CompressionRules>>,
     request: Request,
     next: Next,
 ) -> Response {
     let path = request.uri().path();
-    let api = path
-        .strip_prefix(&*api_base)
+    let in_api = path
+        .strip_prefix(&*rules.api_base)
         .is_some_and(|rest| rest.starts_with('/') && !rest.ends_with("/content"));
+    let in_admin = path
+        .strip_prefix(&*rules.admin_base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    // Admin pages never: see `App::compress_api`.
+    let compress = !in_admin && rules.paths.for_path(path).unwrap_or(in_api && rules.api);
     let mut response = next.run(request).await;
-    if api {
+    if compress {
         response.extensions_mut().insert(Compressible);
     }
     response
+}
+
+/// Which responses are compressed: the API's (unless turned off), and paths given their
+/// own rule, where `None` keeps the API default.
+pub(crate) struct CompressionRules {
+    pub(crate) api_base: String,
+    pub(crate) admin_base: String,
+    pub(crate) api: bool,
+    pub(crate) paths: PathRules<Option<bool>>,
 }
 
 /// Compresses responses marked [`Compressible`] with gzip or Brotli, as the client accepts.

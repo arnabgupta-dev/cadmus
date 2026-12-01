@@ -75,6 +75,10 @@ pub struct App {
     hsts: Option<Duration>,
     compress_api: bool,
     browser_redirect: bool,
+    /// Time limits of their own for path prefixes; `None` for no limit.
+    path_timeouts: Vec<(String, Option<Duration>)>,
+    /// Compression switched on or off for path prefixes.
+    path_compression: Vec<(String, Option<bool>)>,
     docs: DocsConfig,
     home: HomeConfig,
     /// `None` reads `LOG_LEVEL` when the server starts.
@@ -109,6 +113,8 @@ impl App {
             hsts: Some(crate::settings::HSTS_DEFAULT),
             compress_api: true,
             browser_redirect: true,
+            path_timeouts: Vec::new(),
+            path_compression: Vec::new(),
             docs: DocsConfig::new(),
             home: HomeConfig::new(),
             log_level: None,
@@ -526,6 +532,39 @@ impl App {
         format: impl Fn(&crate::ErrorReply<'_>) -> serde_json::Value + Send + Sync + 'static,
     ) -> Self {
         self.error_format = Some(Arc::new(format));
+        self
+    }
+
+    /// A time limit of its own for requests whose path starts with `prefix` (whole segments:
+    /// `/api/v1` covers `/api/v1/run` but not `/api/v10`), in place of the app-wide one;
+    /// `None` for no limit. The longest matching prefix wins.
+    ///
+    /// The limit covers producing the response, not sending its body, so a streamed response
+    /// (Server-Sent Events, a download) or a WebSocket that has been accepted is not cut short
+    /// by it.
+    ///
+    /// ```
+    /// # use cadmus::App;
+    /// # use std::time::Duration;
+    /// # fn configure(app: App) -> App {
+    /// app.path_timeout("/api/v1", Some(Duration::from_secs(60)))
+    ///     .path_timeout("/api/v1/ws", None)
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn path_timeout(mut self, prefix: impl Into<String>, limit: Option<Duration>) -> Self {
+        self.path_timeouts
+            .push((prefix.into(), limit.filter(|l| !l.is_zero())));
+        self
+    }
+
+    /// Turns compression on or off for responses whose path starts with `prefix`, whatever
+    /// [`App::compress_api`] says; the longest matching prefix wins. Turn it off for paths
+    /// that stream, so that nothing waits for a full compressed block before being sent.
+    /// Admin pages are never compressed.
+    #[must_use]
+    pub fn path_compression(mut self, prefix: impl Into<String>, enabled: bool) -> Self {
+        self.path_compression.push((prefix.into(), Some(enabled)));
         self
     }
 
@@ -1121,8 +1160,12 @@ impl App {
             router = router.fallback(move |request| home::fallback(Arc::clone(&home), request));
         }
         let mut router = router.merge(admin.identify(self.routes.clone()));
-        if let Some(limit) = self.request_timeout {
-            router = router.layer(middleware::from_fn_with_state(limit, server::timeout));
+        if self.request_timeout.is_some() || !self.path_timeouts.is_empty() {
+            let limits = Arc::new(server::PathRules {
+                default: self.request_timeout,
+                rules: self.path_timeouts.clone(),
+            });
+            router = router.layer(middleware::from_fn_with_state(limits, server::timeout));
         }
         if let Some(uploads) = admin.upload_routes() {
             router = router.merge(uploads);
@@ -1136,10 +1179,23 @@ impl App {
             rate_limit::middleware,
         ));
         // Outside that, so that what is compressed is what is sent.
-        if self.compress_api {
-            let api: Arc<str> = base_path(self.api_base.clone(), "/api")?.into();
+        let compressing = self.compress_api
+            || self
+                .path_compression
+                .iter()
+                .any(|(_, on)| *on == Some(true));
+        if compressing {
+            let rules = Arc::new(server::CompressionRules {
+                api_base: base_path(self.api_base.clone(), "/api")?,
+                admin_base: admin.state.base.clone(),
+                api: self.compress_api,
+                paths: server::PathRules {
+                    default: None,
+                    rules: self.path_compression.clone(),
+                },
+            });
             router = router
-                .layer(middleware::from_fn_with_state(api, server::mark_api))
+                .layer(middleware::from_fn_with_state(rules, server::mark_api))
                 .layer(server::compression());
         }
         if let Some(max_age) = self.hsts {

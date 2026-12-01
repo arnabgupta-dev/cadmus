@@ -31,6 +31,8 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - New: `ModelOptions::api(false)` keeps a model out of the REST API, and
   `api.browser_redirect: false` (or `App::browser_redirect(false)`) stops sending browsers
   that open an API address to the home page. `ApiSettings` has a new field.
+- New: `App::path_timeout` and `App::path_compression` set the time limit and compression
+  per path prefix; see [Limits per path](deploying.md#limits-per-path).
 - New: `inspectdb` writes models for the tables of an existing database; see
   [Taking over an existing database](migrations.md#taking-over-an-existing-database).
 
