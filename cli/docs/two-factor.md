@@ -68,3 +68,8 @@ Change the numbers with `auth.login_max_attempts` (`0` turns the limit off) and
   `limit_req`, Caddy's `rate_limit`, or your platform's), which all copies share.
 - Someone who knows a username can keep that account locked by guessing. That is the usual
   trade-off of per-account limits; shorten `auth.login_lockout` if it becomes a problem.
+- Checking a password takes about 19 MiB of memory while it runs, so at most as many are
+  checked (or set) at once as the machine has processors; the others wait their turn. A
+  flood of logins from many addresses therefore slows logins down rather than running the
+  server out of memory. A login that has waited 10 seconds without a turn gets
+  `503 Service Unavailable` (`busy`).

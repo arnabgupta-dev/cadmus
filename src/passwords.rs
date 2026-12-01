@@ -5,10 +5,66 @@
 use argon2::Argon2;
 use argon2::password_hash::PasswordVerifier;
 use argon2::password_hash::phc::PasswordHash;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use axum::http::StatusCode;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use tokio::sync::Semaphore;
 
 use crate::auth::constant_time_eq;
+use crate::error::AdminError;
+
+/// How long hashing or checking a password may wait for its turn before the request is
+/// refused with `503`.
+const TURN_WAIT: Duration = Duration::from_secs(10);
+
+/// Runs `work`, hashing or checking a password, on the blocking thread pool, at most as many
+/// at once as the machine has processors.
+///
+/// An Argon2 hash takes about 19 MiB of memory while it runs, and the blocking pool has up to
+/// 512 threads, so a flood of logins from many addresses (which the per-address login limit
+/// does not stop) could otherwise take gigabytes. Waiting costs next to nothing; a password
+/// that has waited `TURN_WAIT` without a turn is refused with `503`.
+///
+/// # Errors
+/// [`AdminError::Custom`] `503` (`busy`) when no turn came in time; [`AdminError::Config`] if
+/// the work panicked.
+pub(crate) async fn in_turn<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, AdminError> {
+    static TURNS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    let turns = TURNS.get_or_init(|| {
+        let processors = std::thread::available_parallelism().map_or(4, NonZeroUsize::get);
+        Arc::new(Semaphore::new(processors))
+    });
+    in_turn_of(turns, TURN_WAIT, work).await
+}
+
+async fn in_turn_of<T: Send + 'static>(
+    turns: &Arc<Semaphore>,
+    wait: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, AdminError> {
+    let Ok(Ok(turn)) = tokio::time::timeout(wait, Arc::clone(turns).acquire_owned()).await else {
+        tracing::warn!("too many passwords being checked at once: request refused");
+        return Err(AdminError::custom(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "too many logins at once; try again in a moment",
+        ));
+    };
+    // The turn goes with the work, not with this future: if the request is abandoned (its
+    // time limit, or the client leaving), the work still runs to the end, and still counts.
+    tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        work()
+    })
+    .await
+    .map_err(|e| AdminError::Config(format!("password task failed: {e}")))
+}
 
 /// Whether a password matches a stored hash.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -104,6 +160,77 @@ fn pbkdf2_matches<D: pbkdf2::hmac::EagerHash>(password: &str, rest: &str) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn no_more_passwords_are_checked_at_once_than_there_are_turns() {
+        let turns = Arc::new(Semaphore::new(2));
+        let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let checks: Vec<_> = (0..8)
+            .map(|_| {
+                let (turns, running, most) = (turns.clone(), running.clone(), most.clone());
+                tokio::spawn(async move {
+                    in_turn_of(&turns, Duration::from_secs(10), move || {
+                        let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(now, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(30));
+                        running.fetch_sub(1, Ordering::SeqCst);
+                    })
+                    .await
+                })
+            })
+            .collect();
+        for check in checks {
+            check.await.unwrap().unwrap();
+        }
+        assert_eq!(most.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_password_that_waits_too_long_is_refused_as_busy() {
+        let turns = Arc::new(Semaphore::new(1));
+        let busy = tokio::spawn({
+            let turns = turns.clone();
+            async move {
+                in_turn_of(&turns, Duration::from_secs(10), || {
+                    std::thread::sleep(Duration::from_millis(500));
+                })
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let refused = in_turn_of(&turns, Duration::from_millis(50), || ())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            refused,
+            AdminError::Custom { status: StatusCode::SERVICE_UNAVAILABLE, ref code, .. } if code == "busy"
+        ));
+        busy.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_request_keeps_its_turn_until_the_work_is_done() {
+        let turns = Arc::new(Semaphore::new(1));
+        let abandoned = tokio::spawn({
+            let turns = turns.clone();
+            async move {
+                in_turn_of(&turns, Duration::from_secs(10), || {
+                    std::thread::sleep(Duration::from_millis(300));
+                })
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        abandoned.abort();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // The work is still running, so the turn is still taken.
+        assert_eq!(turns.available_permits(), 0);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(turns.available_permits(), 1);
+    }
 
     // Computed independently with Python's `hashlib.pbkdf2_hmac`, in the
     // `algorithm$rounds$salt$base64` layout.

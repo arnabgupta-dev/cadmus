@@ -523,15 +523,16 @@ impl UserStore for EnvUserStore {
     }
 }
 
-/// [`hash_password`] on the blocking thread pool, for use from async code.
+/// [`hash_password`] on the blocking thread pool, for use from async code. At most as many
+/// passwords are hashed or checked at once as the machine has processors, since each takes
+/// about 19 MiB while it runs; the others wait their turn.
 ///
 /// # Errors
-/// Returns [`AdminError::Config`] if hashing fails.
+/// Returns [`AdminError::Config`] if hashing fails, and a `503` [`AdminError::Custom`]
+/// (`busy`) if no turn came within 10 seconds.
 pub async fn hash_password_async(password: &str) -> Result<String, AdminError> {
     let password = password.to_owned();
-    tokio::task::spawn_blocking(move || hash_password(&password))
-        .await
-        .map_err(|e| AdminError::Config(format!("password hash task failed: {e}")))?
+    crate::passwords::in_turn(move || hash_password(&password)).await?
 }
 
 /// Hashes a password with Argon2id for storage in `ADMIN_PASSWORD_HASH` or your users table.
@@ -589,14 +590,15 @@ pub(crate) async fn check_password(
             AdminError::RateLimited { retry_after_secs }
         })?;
 
-    // Argon2 is deliberately slow; run it on the blocking pool so it cannot stall other requests.
+    // Argon2 is deliberately slow; run it on the blocking pool so it cannot stall other
+    // requests. The decoy hash too: the first use makes it.
     let candidate = credentials.password.clone();
-    let hash = user
-        .as_ref()
-        .map_or_else(|| decoy_hash().to_owned(), |u| u.password_hash.clone());
-    let verdict = tokio::task::spawn_blocking(move || crate::passwords::verify(&candidate, &hash))
-        .await
-        .map_err(|e| AdminError::Config(format!("password check task failed: {e}")))?;
+    let stored = user.as_ref().map(|u| u.password_hash.clone());
+    let verdict = crate::passwords::in_turn(move || match &stored {
+        Some(hash) => crate::passwords::verify(&candidate, hash),
+        None => crate::passwords::verify(&candidate, decoy_hash()),
+    })
+    .await?;
     let Some(mut user) = user.filter(|_| verdict.matches()) else {
         return Err(AdminError::Unauthorized);
     };
@@ -724,9 +726,8 @@ pub(crate) async fn confirm_password(
     };
     let (candidate, hash) = (password.to_owned(), user.password_hash);
     let matches =
-        tokio::task::spawn_blocking(move || crate::passwords::verify(&candidate, &hash).matches())
-            .await
-            .map_err(|e| AdminError::Config(format!("password check task failed: {e}")))?;
+        crate::passwords::in_turn(move || crate::passwords::verify(&candidate, &hash).matches())
+            .await?;
     if matches {
         state.limiter.succeeded(username, None);
     }
