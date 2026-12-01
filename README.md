@@ -66,8 +66,8 @@ databases, but details may still change between versions.
 
 ## Your first project, step by step
 
-You need [Rust](https://www.rust-lang.org/tools/install) (a recent stable version, installed
-with `rustup`). Nothing else: the first project uses SQLite, a database kept in a single
+You need [Rust](https://www.rust-lang.org/tools/install) (1.94 or later, installed with
+`rustup`). Nothing else: the first project uses SQLite, a database kept in a single
 file.
 
 **1. Install the `cadmus` command**, which creates projects and models:

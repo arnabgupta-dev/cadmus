@@ -457,6 +457,9 @@ fn settings_source(name: &str) -> String {
 //! Every field is documented: hover over it in your editor, or see the `Settings` type in
 //! the cadmus documentation. Anything left out keeps its default.
 
+// No `unsafe` anywhere, and none may creep in.
+#![forbid(unsafe_code)]
+
 use cadmus::AdminError;
 use cadmus::settings::*;
 

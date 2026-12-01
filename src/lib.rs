@@ -31,6 +31,9 @@
 //! | `magic-link` | login links by e-mail |
 //! | `smtp` | sending e-mail over SMTP (otherwise messages go to the log) |
 
+// No `unsafe` anywhere, and none may creep in.
+#![forbid(unsafe_code)]
+
 mod access;
 mod account_api;
 mod accounts;

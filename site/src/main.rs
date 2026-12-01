@@ -8,6 +8,9 @@
 //! Every link is relative, so the site works at any address, such as a GitHub Pages project
 //! page under `/cadmus/`.
 
+// No `unsafe` anywhere, and none may creep in.
+#![forbid(unsafe_code)]
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 

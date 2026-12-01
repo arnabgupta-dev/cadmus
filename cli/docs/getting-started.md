@@ -10,8 +10,8 @@ minutes (most of it the first compile).
 
 ## What you need
 
-[Rust](https://www.rust-lang.org/tools/install), a recent stable version installed with
-`rustup`. Nothing else: the first project uses SQLite, a database kept in a single file.
+[Rust](https://www.rust-lang.org/tools/install) 1.94 or later, installed with `rustup`.
+Nothing else: the first project uses SQLite, a database kept in a single file.
 
 ## 1. Install the cadmus command
 
