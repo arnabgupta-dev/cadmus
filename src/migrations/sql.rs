@@ -4,9 +4,10 @@ use std::fmt::Write as _;
 
 use sea_orm::DbBackend;
 use sea_orm::sea_query::{
-    Alias, ColumnDef, ColumnType, Expr, ForeignKey as SqlForeignKey, ForeignKeyAction,
-    ForeignKeyCreateStatement, Index as SqlIndex, MysqlQueryBuilder, PostgresQueryBuilder,
-    SchemaStatementBuilder, SqliteQueryBuilder, StringLen, Table as SqlTable,
+    Alias, Check as SqlCheck, ColumnDef, ColumnType, ConditionalStatement, Expr,
+    ForeignKey as SqlForeignKey, ForeignKeyAction, ForeignKeyCreateStatement, Index as SqlIndex,
+    MysqlQueryBuilder, PostgresQueryBuilder, SchemaStatementBuilder, SqliteQueryBuilder, StringLen,
+    Table as SqlTable,
 };
 
 use super::{Action, Column, ForeignKey, Index, Operation, RunFn, State, Table, Type, Value};
@@ -38,6 +39,19 @@ pub(crate) fn plan(
             .ok_or_else(|| format!("there is no table `{name}`"))
     };
     let sqlite = backend == DbBackend::Sqlite;
+    if backend == DbBackend::MySql {
+        let partial = match operation {
+            Operation::CreateTable(table) => table.indexes.iter().find(|i| i.condition.is_some()),
+            Operation::AddIndex { index, .. } => index.condition.as_ref().map(|_| index),
+            _ => None,
+        };
+        if let Some(index) = partial {
+            return Err(format!(
+                "index `{}` has a condition, and MySQL has no partial indexes",
+                index.name
+            ));
+        }
+    }
     let rebuild_of = |name: &str, fill: Option<(&str, &Value)>| -> Result<Vec<String>, String> {
         Ok(rebuild(table_before(name)?, table_after(name)?, fill))
     };
@@ -132,6 +146,34 @@ pub(crate) fn plan(
                 let mut statement = SqlForeignKey::drop();
                 statement.name(&key.name).table(Alias::new(table));
                 vec![render(backend, &statement)]
+            }
+        }
+        Operation::AddCheck { table, check } => {
+            if sqlite {
+                rebuild_of(table, None)?
+            } else {
+                vec![format!(
+                    "ALTER TABLE {} ADD CONSTRAINT {} CHECK ({})",
+                    quote(backend, table),
+                    quote(backend, &check.name),
+                    check.expression
+                )]
+            }
+        }
+        Operation::DropCheck { table, check } => {
+            if sqlite {
+                rebuild_of(table, None)?
+            } else {
+                let what = if backend == DbBackend::MySql {
+                    "CHECK"
+                } else {
+                    "CONSTRAINT"
+                };
+                vec![format!(
+                    "ALTER TABLE {} DROP {what} {}",
+                    quote(backend, table),
+                    quote(backend, &check.name)
+                )]
             }
         }
         Operation::Sql { forward, .. } => vec![forward.clone()],
@@ -295,6 +337,9 @@ fn create_index(backend: DbBackend, table: &str, index: &Index) -> String {
     if index.unique {
         statement.unique();
     }
+    if let Some(condition) = &index.condition {
+        statement.and_where(Expr::cust(condition.clone()));
+    }
     render(backend, &statement)
 }
 
@@ -315,6 +360,12 @@ fn create_table_only(backend: DbBackend, table: &Table, name: &str) -> String {
     }
     for key in &table.foreign_keys {
         statement.foreign_key(&mut foreign_key(&table.name, key));
+    }
+    for check in &table.checks {
+        statement.check(SqlCheck::named(
+            Alias::new(&check.name),
+            Expr::cust(check.expression.clone()),
+        ));
     }
     render(backend, &statement)
 }

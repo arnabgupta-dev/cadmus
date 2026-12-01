@@ -136,7 +136,7 @@ stay in the database as they were; they are not added to the migration.
 
 ## Not handled
 
-Database enums and array columns, changing a primary key, and changing a column's type on
+Renaming a column used in a check or a condition (rewrite the rule too), database enums and array columns, changing a primary key, and changing a column's type on
 PostgreSQL when the values cannot be converted. Write those steps with `.sql(...)`.
 
 ## Projects without migrations

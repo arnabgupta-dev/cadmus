@@ -93,6 +93,7 @@ pub(crate) fn table_of<E: EntityTrait + Default>() -> Result<EntityTable, String
             ),
             columns,
             unique: statement.is_unique_key(),
+            condition: None,
         });
     }
 

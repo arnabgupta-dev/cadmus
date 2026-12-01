@@ -153,6 +153,10 @@ pub struct ModelOptions {
     pub(crate) read_only: bool,
     /// Rows for which this holds can no longer be changed or deleted.
     pub(crate) locked: Option<Lock>,
+    /// Check constraints: name and SQL condition.
+    pub(crate) checks: Vec<(String, String)>,
+    /// Unique constraints over some rows only: name, columns and SQL condition.
+    pub(crate) unique_where: Vec<(String, Vec<String>, String)>,
 }
 
 /// A test for rows that can no longer be changed, set with [`ModelOptions::locked_when`].
@@ -401,6 +405,41 @@ impl ModelOptions {
     #[must_use]
     pub fn locked_when(mut self, locked: impl Fn(&Row) -> bool + Send + Sync + 'static) -> Self {
         self.locked = Some(Lock(Arc::new(locked)));
+        self
+    }
+
+    /// A rule every row must meet, kept by the database as a check constraint: `condition`
+    /// is SQL, such as `(user_id IS NULL) <> (org_id IS NULL)`. `makemigrations` adds it under
+    /// `name`, which MySQL wants unique in the whole database, so a name such as
+    /// `subscription_owner_xor` is safest. A save that breaks it is refused with `409`. It needs
+    /// [versioned migrations](crate::App::migrations).
+    #[must_use]
+    pub fn check(mut self, name: impl Into<String>, condition: impl Into<String>) -> Self {
+        self.checks.push((name.into(), condition.into()));
+        self
+    }
+
+    /// Values of `columns` that must differ only among the rows for which `condition` (SQL)
+    /// holds, such as one live subscription per owner:
+    /// `unique_where("one_live", ["owner_id"], "status = 'live'")`. `makemigrations` adds it
+    /// as the partial unique index `name`, which must be unique in the database. PostgreSQL and SQLite; MySQL has no
+    /// partial indexes. It needs [versioned migrations](crate::App::migrations).
+    #[must_use]
+    pub fn unique_where<I, S>(
+        mut self,
+        name: impl Into<String>,
+        columns: I,
+        condition: impl Into<String>,
+    ) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.unique_where.push((
+            name.into(),
+            columns.into_iter().map(Into::into).collect(),
+            condition.into(),
+        ));
         self
     }
 

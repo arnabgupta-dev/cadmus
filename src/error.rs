@@ -195,6 +195,12 @@ impl AdminError {
                         .to_owned(),
                 )
             }
+            // A check constraint, recognised by the wording each database uses.
+            Self::Db(db) if is_check_violation(&db.to_string()) => (
+                StatusCode::CONFLICT,
+                "conflict",
+                "the change breaks a rule of this table (a check constraint)".to_owned(),
+            ),
             Self::Config(_)
             | Self::Db(_)
             | Self::Migration(_)
@@ -436,6 +442,14 @@ enum Area {
     Api,
     Admin,
     Other,
+}
+
+/// Whether a database error says a check constraint failed: SQLite, PostgreSQL and MySQL
+/// each word it their own way.
+fn is_check_violation(message: &str) -> bool {
+    message.contains("CHECK constraint failed")
+        || message.contains("violates check constraint")
+        || (message.contains("Check constraint") && message.contains("is violated"))
 }
 
 fn under(path: &str, base: &str) -> bool {

@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use super::{Action, Column, ForeignKey, Index, Operation, Table, Type, Value};
+use super::{Action, Check, Column, ForeignKey, Index, Operation, Table, Type, Value};
 
 /// A migration file: `pub fn migration() -> Migration` building these operations.
 pub(crate) fn render_migration(name: &str, operations: &[Operation]) -> String {
@@ -106,6 +106,12 @@ fn call(operation: &Operation) -> String {
         Operation::DropForeignKey { table, key } => {
             format!(".drop_foreign_key({}, {})", string(table), foreign_key(key))
         }
+        Operation::AddCheck { table, check: c } => {
+            format!(".add_check({}, {})", string(table), check(c))
+        }
+        Operation::DropCheck { table, check: c } => {
+            format!(".drop_check({}, {})", string(table), check(c))
+        }
         Operation::Sql {
             forward,
             backward: None,
@@ -134,6 +140,9 @@ fn table(t: &Table, indent: usize) -> String {
     }
     for k in &t.foreign_keys {
         let _ = write!(out, "\n{inner}.foreign_key({})", foreign_key(k));
+    }
+    for c in &t.checks {
+        let _ = write!(out, "\n{inner}.check({})", check(c));
     }
     let _ = write!(out, ",\n{}", " ".repeat(indent - 4));
     out
@@ -164,7 +173,14 @@ fn index(i: &Index) -> String {
     if i.unique {
         out.push_str(".unique()");
     }
+    if let Some(condition) = &i.condition {
+        let _ = write!(out, ".condition({})", string(condition));
+    }
     out
+}
+
+fn check(c: &Check) -> String {
+    format!("Check::new({}, {})", string(&c.name), string(&c.expression))
 }
 
 fn foreign_key(k: &ForeignKey) -> String {

@@ -595,11 +595,36 @@ impl App {
             .iter()
             .map(|m| m.link.clone())
             .collect();
+        let checks = options.checks.clone();
+        let unique_where = options.unique_where.clone();
         let resource = SeaOrmResource::<E>::new(self.db.clone()).options(options);
         self.resources.push(Arc::new(resource));
         self.schema
             .push(Box::new(|builder| builder.register(E::default())));
-        self.tables.push(Box::new(table_of::<E>));
+        self.tables.push(Box::new(move || {
+            let mut entity = table_of::<E>()?;
+            let table = &mut entity.table;
+            for (name, condition) in &checks {
+                table.checks.push(crate::migrations::Check::new(
+                    name.clone(),
+                    condition.clone(),
+                ));
+            }
+            for (name, columns, condition) in &unique_where {
+                if let Some(missing) = columns.iter().find(|c| table.find(c).is_none()) {
+                    return Err(format!(
+                        "unique_where `{name}` on `{}`: there is no column `{missing}`",
+                        table.name
+                    ));
+                }
+                table.indexes.push(
+                    crate::migrations::Index::new(name.clone(), columns.clone())
+                        .unique()
+                        .condition(condition.clone()),
+                );
+            }
+            Ok(entity)
+        }));
         for link in links {
             let schema_link = link.clone();
             self.schema

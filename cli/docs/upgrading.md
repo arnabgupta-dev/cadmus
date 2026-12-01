@@ -24,6 +24,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - New: `database.table_prefix` (or `App::table_prefix`) renames the built-in tables for a
   database that already has an `auth_user` or `auth_group`; see
   [A database with tables of its own](databases.md#a-database-with-tables-of-its-own).
+- New: `ModelOptions::check` and `ModelOptions::unique_where` keep rules in the database as
+  check constraints and partial unique indexes, written by `makemigrations`; see
+  [Rules the database keeps](models.md#rules-the-database-keeps). Migrations have
+  `add_check`, `drop_check`, `Table::check` and `Index::condition`.
 - New: `inspectdb` writes models for the tables of an existing database; see
   [Taking over an existing database](migrations.md#taking-over-an-existing-database).
 

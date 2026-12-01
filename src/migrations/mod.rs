@@ -208,6 +208,24 @@ impl Migration {
         })
     }
 
+    /// Adds a check constraint to an existing table.
+    #[must_use]
+    pub fn add_check(self, table: impl Into<String>, check: Check) -> Self {
+        self.push(Operation::AddCheck {
+            table: table.into(),
+            check,
+        })
+    }
+
+    /// Drops a check constraint.
+    #[must_use]
+    pub fn drop_check(self, table: impl Into<String>, check: Check) -> Self {
+        self.push(Operation::DropCheck {
+            table: table.into(),
+            check,
+        })
+    }
+
     /// Runs SQL as written. A migration with SQL that has no reverse cannot be rolled back.
     /// The SQL is the same on every database, so keep to what they all accept, or use
     /// [`run`](Self::run) and check the backend.
@@ -346,6 +364,14 @@ pub(crate) enum Operation {
         table: String,
         key: ForeignKey,
     },
+    AddCheck {
+        table: String,
+        check: Check,
+    },
+    DropCheck {
+        table: String,
+        check: Check,
+    },
     Sql {
         forward: String,
         backward: Option<String>,
@@ -378,6 +404,8 @@ impl fmt::Debug for Operation {
             Self::DropIndex { table, index } => write!(f, "DropIndex({table}, {index:?})"),
             Self::AddForeignKey { table, key } => write!(f, "AddForeignKey({table}, {key:?})"),
             Self::DropForeignKey { table, key } => write!(f, "DropForeignKey({table}, {key:?})"),
+            Self::AddCheck { table, check } => write!(f, "AddCheck({table}, {check:?})"),
+            Self::DropCheck { table, check } => write!(f, "DropCheck({table}, {check:?})"),
             Self::Sql { forward, backward } => write!(f, "Sql({forward:?}, {backward:?})"),
             Self::Run { backward, .. } => write!(f, "Run(reversible: {})", backward.is_some()),
         }
@@ -447,6 +475,10 @@ impl PartialEq for Operation {
             | (O::DropForeignKey { table: a, key: b }, O::DropForeignKey { table: c, key: d }) => {
                 a == c && b == d
             }
+            (O::AddCheck { table: a, check: b }, O::AddCheck { table: c, check: d })
+            | (O::DropCheck { table: a, check: b }, O::DropCheck { table: c, check: d }) => {
+                a == c && b == d
+            }
             (
                 O::Sql {
                     forward: a,
@@ -511,6 +543,8 @@ impl Operation {
             Self::DropIndex { table, index } => Self::AddIndex { table, index },
             Self::AddForeignKey { table, key } => Self::DropForeignKey { table, key },
             Self::DropForeignKey { table, key } => Self::AddForeignKey { table, key },
+            Self::AddCheck { table, check } => Self::DropCheck { table, check },
+            Self::DropCheck { table, check } => Self::AddCheck { table, check },
             Self::Sql { forward, backward } => Self::Sql {
                 forward: backward?,
                 backward: Some(forward),
@@ -533,6 +567,7 @@ pub struct Table {
     pub(crate) primary_key: Vec<String>,
     pub(crate) indexes: Vec<Index>,
     pub(crate) foreign_keys: Vec<ForeignKey>,
+    pub(crate) checks: Vec<Check>,
 }
 
 impl Table {
@@ -545,6 +580,7 @@ impl Table {
             primary_key: Vec::new(),
             indexes: Vec::new(),
             foreign_keys: Vec::new(),
+            checks: Vec::new(),
         }
     }
 
@@ -577,6 +613,13 @@ impl Table {
     #[must_use]
     pub fn foreign_key(mut self, key: ForeignKey) -> Self {
         self.foreign_keys.push(key);
+        self
+    }
+
+    /// Adds a check constraint.
+    #[must_use]
+    pub fn check(mut self, check: Check) -> Self {
+        self.checks.push(check);
         self
     }
 
@@ -827,6 +870,8 @@ pub struct Index {
     pub(crate) name: String,
     pub(crate) columns: Vec<String>,
     pub(crate) unique: bool,
+    /// Only rows for which this SQL condition holds are indexed (a partial index).
+    pub(crate) condition: Option<String>,
 }
 
 impl Index {
@@ -841,6 +886,7 @@ impl Index {
             name: name.into(),
             columns: columns.into_iter().map(Into::into).collect(),
             unique: false,
+            condition: None,
         }
     }
 
@@ -849,6 +895,35 @@ impl Index {
     pub fn unique(mut self) -> Self {
         self.unique = true;
         self
+    }
+
+    /// Indexes only the rows for which `condition`, an SQL expression, holds: with
+    /// [`unique`](Self::unique), the values must differ only among those rows, such as
+    /// one live subscription per owner (`status = 'live'`). PostgreSQL and SQLite; MySQL
+    /// has no partial indexes, and a migration with one fails there.
+    #[must_use]
+    pub fn condition(mut self, condition: impl Into<String>) -> Self {
+        self.condition = Some(condition.into());
+        self
+    }
+}
+
+/// A check constraint: an SQL condition every row must meet, such as
+/// `(user_id IS NULL) <> (org_id IS NULL)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    pub(crate) name: String,
+    pub(crate) expression: String,
+}
+
+impl Check {
+    /// A constraint called `name` (unique in the database on MySQL), requiring `expression`.
+    #[must_use]
+    pub fn new(name: impl Into<String>, expression: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            expression: expression.into(),
+        }
     }
 }
 
@@ -1079,6 +1154,21 @@ impl State {
                 t.foreign_keys.retain(|k| k.name != key.name);
                 if t.foreign_keys.len() == before {
                     return Err(format!("there is no foreign key `{}` to drop", key.name));
+                }
+            }
+            Operation::AddCheck { table, check } => {
+                let t = self.table_mut(table)?;
+                if t.checks.iter().any(|c| c.name == check.name) {
+                    return Err(format!("check `{}` already exists", check.name));
+                }
+                t.checks.push(check.clone());
+            }
+            Operation::DropCheck { table, check } => {
+                let t = self.table_mut(table)?;
+                let before = t.checks.len();
+                t.checks.retain(|c| c.name != check.name);
+                if t.checks.len() == before {
+                    return Err(format!("there is no check `{}` to drop", check.name));
                 }
             }
             Operation::Sql { .. } | Operation::Run { .. } => {}

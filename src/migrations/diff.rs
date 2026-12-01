@@ -260,6 +260,23 @@ pub(crate) fn diff(
                 });
             }
         }
+        // A changed check is dropped and added again, as indexes are.
+        for check in &current.checks {
+            if !want.checks.contains(check) {
+                drop_indexes.push(Operation::DropCheck {
+                    table: table.clone(),
+                    check: check.clone(),
+                });
+            }
+        }
+        for check in &want.checks {
+            if !current.checks.contains(check) {
+                add_indexes.push(Operation::AddCheck {
+                    table: table.clone(),
+                    check: check.clone(),
+                });
+            }
+        }
         for column in &want.columns {
             match current.find(&column.name) {
                 Some(existing) if existing == column => {}
@@ -411,6 +428,8 @@ pub(crate) fn describe(operations: &[Operation]) -> Vec<String> {
             Operation::DropIndex { index, .. } => format!("- index {}", index.name),
             Operation::AddForeignKey { key, .. } => format!("+ foreign key {}", key.name),
             Operation::DropForeignKey { key, .. } => format!("- foreign key {}", key.name),
+            Operation::AddCheck { check, .. } => format!("+ check {}", check.name),
+            Operation::DropCheck { check, .. } => format!("- check {}", check.name),
             Operation::Sql { .. } => "! SQL".to_owned(),
             Operation::Run { .. } => "! Rust code".to_owned(),
         })

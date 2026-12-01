@@ -203,6 +203,33 @@ app.model::<post::Entity>(
 | `action(name, label, \|ids\| async move { ... })` | a bulk action running your own code with the selected ids |
 | `read_only()` | nobody may add, change or delete rows through the admin or the API, superusers included; see [Read-only models and locked rows](#read-only-models-and-locked-rows) |
 | `locked_when(\|row\| ...)` | rows for which the test holds can no longer be changed or deleted, by anyone |
+| `check(name, condition)` | a check constraint the database keeps; see [Rules the database keeps](#rules-the-database-keeps) |
+| `unique_where(name, columns, condition)` | values unique among the rows `condition` holds for (PostgreSQL, SQLite) |
+
+### Rules the database keeps
+
+Some rules belong in the database itself, so that no code path can break them:
+
+```rust
+ModelOptions::new()
+    // Owned by a user or by an organisation, never both or neither.
+    .check("subscription_owner", "(user_id IS NULL) <> (org_id IS NULL)")
+    // At most one live subscription per user; ended ones do not count.
+    .unique_where("subscription_one_live", ["user_id"], "status = 'live'")
+```
+
+`check(name, condition)` is a check constraint and `unique_where(name, columns, condition)`
+a unique index over the rows the condition holds for; both conditions are SQL.
+`makemigrations` writes them (and drops or replaces them when they change), and a save that
+breaks one is refused with `409`, in the admin and the API. They need
+[versioned migrations](migrations.md). The names are used as given: MySQL wants them unique
+in the whole database, so put the table in them. MySQL has no partial indexes, so
+`unique_where` works on PostgreSQL and SQLite only.
+
+Defaults the database fills in, so that rows inserted by other programs (or by an older
+version of yours during a rolling deploy) get them too, are set on the field:
+`#[sea_orm(default_value = "draft")]` for a value and `#[sea_orm(default_expr = "...")]` for
+SQL. `makemigrations` writes them into the table.
 
 ### Read-only models and locked rows
 
