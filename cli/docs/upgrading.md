@@ -47,6 +47,28 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   and `LOG_FORMAT=json`; see [Logging](custom-code.md#logging).
 - New: `inspectdb` writes models for the tables of an existing database; see
   [Taking over an existing database](migrations.md#taking-over-an-existing-database).
+- **Connections have limits:** a new connection has 30 seconds to send its first request's
+  headers (`server.header_timeout`), one kept open between requests is closed after 620
+  idle seconds (`server.idle_timeout`), and at most 1000 are open at once
+  (`server.max_connections`); see [Deploying](deploying.md). Behind a load balancer, keep
+  `idle_timeout` longer than the balancer's own. `ServerSettings` has new fields.
+- **Behind more than one proxy** (a CDN, then a load balancer), set
+  `server.client_ip_proxies` (or `AuthConfig::client_ip_proxies`) to how many there are, or
+  every client is counted as your CDN; see
+  [Login attempt limits](two-factor.md#login-attempt-limits).
+- **IPv6 clients are counted by their /64 network** by the login and rate limits. A
+  `RateLimitStore` of your own sees keys such as `ip:2001:db8::/64` for them.
+- **A login link for an account with two-factor login is used up when its button is
+  pressed**, before the code; see [E-mail](email.md).
+- **A password check that waits more than 10 seconds for its turn answers `503`** (`busy`):
+  at most as many run at once as the machine has processors.
+- Fixed: login links, sign-up links, password reset links and invitations each work once,
+  even when sent many times at once; a sign-up link could be used again for 15 minutes.
+- Fixed: tokens in paths, such as those of password reset links, are no longer written to
+  the log.
+- Fixed: completing a resumable upload a second time (a client asking again, or two at once)
+  could delete the file's bytes; cut-off uploads to S3, Azure and Google Cloud no longer
+  leave their parts behind; and files of admin forms cut off before saving are removed.
 - **Resumable uploads expire** a day after they last change (`uploads.expire_after`), and a
   finished one is kept until then, answering `GET /api/uploads/{id}` with
   `"complete": true` and its file rather than `404`. Run `migrate`: it adds two columns to
