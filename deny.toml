@@ -1,0 +1,48 @@
+# `cargo deny check`: known vulnerabilities, licences, and where dependencies come from.
+# CI runs it on every pull request.
+
+[graph]
+# Every optional backend and login method, as `cargo test --all-features` builds them.
+all-features = true
+
+[advisories]
+# Vulnerabilities and unmaintained crates from the RustSec database fail the check, and so
+# do yanked versions. An exception goes in `ignore`, with the reason it does not apply.
+yanked = "deny"
+ignore = [
+    # chrono is unmaintained, not vulnerable, and has no successor release. SeaORM, SQLx and
+    # object_store are built on it, and Cadmus's models use their chrono types; it goes when
+    # they move.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, not vulnerable; SeaORM, SQLx and object_store use it" },
+]
+
+[licenses]
+# Licences compatible with shipping Cadmus under MIT.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+# The CSS parser under ammonia, which cleans rich text. MPL-2.0 binds changes to its own files
+# only, so using it unmodified is fine for an MIT crate.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "cssparser" },
+    { allow = ["MPL-2.0"], crate = "dtoa-short" },
+]
+
+[bans]
+# Two versions of one crate cost compile time, not safety: shown, not refused.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

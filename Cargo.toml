@@ -13,7 +13,7 @@ readme = "README.md"
 keywords = ["web", "framework", "admin", "rest", "axum"]
 categories = ["web-programming", "web-programming::http-server", "database"]
 # CI settings are for this repository only.
-exclude = [".github/", "mcp/", "tests/fixtures/"]
+exclude = [".github/", "mcp/", "tests/fixtures/", "deny.toml"]
 
 [package.metadata.docs.rs]
 # Document the S3, Azure and Google Cloud storage support too.
@@ -97,6 +97,8 @@ url = "2.5.9"
 cookie = "0.18.3"
 # SQLite itself, under the `sqlite` driver: 0.39.1 fixes CVE-2026-119375.
 libsqlite3-sys = { version = "0.39.1", optional = true }
+# Under jsonwebtoken, for EdDSA ID tokens: 5.1.0 fixes RUSTSEC-2026-0620.
+curve25519-dalek = "5.1.0"
 
 [dev-dependencies]
 http-body-util = "0.1.5"

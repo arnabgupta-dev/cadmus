@@ -46,6 +46,16 @@ jobs:
       - name: Docs
         run: cargo doc --workspace --no-deps --all-features --locked
 
+  deny:
+    name: Dependencies (advisories, licences, sources)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Settings and exceptions, each with its reason, are in deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
   msrv:
     name: Oldest supported Rust
     runs-on: ubuntu-latest
