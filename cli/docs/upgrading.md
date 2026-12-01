@@ -33,6 +33,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   that open an API address to the home page. `ApiSettings` has a new field.
 - New: `App::path_timeout` and `App::path_compression` set the time limit and compression
   per path prefix; see [Limits per path](deploying.md#limits-per-path).
+- New: `App::rate_limit_by` counts requests against keys of your own, with allowances of
+  their own; `App::rate_limit_headers` renames the `RateLimit-*` headers; and
+  `App::rate_limit_store_down` says what happens while the store fails; see
+  [Rate limits](rate-limits.md#callers-of-your-own).
 - New: `inspectdb` writes models for the tables of an existing database; see
   [Taking over an existing database](migrations.md#taking-over-an-existing-database).
 

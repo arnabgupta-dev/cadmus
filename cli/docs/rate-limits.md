@@ -30,7 +30,32 @@ RateLimit-Reset: 2
 ```
 
 `RateLimit-Reset` is the seconds until the whole allowance is back. Browsers on other origins
-can read these headers (see `server.cors_origins`).
+can read these headers (see `server.cors_origins`). For clients that expect other names, such
+as `X-RateLimit-Limit`, rename them in `main.rs`:
+`app.rate_limit_headers("X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset")?`.
+
+### Callers of your own
+
+If your app has callers Cadmus does not know, such as API keys of its own, tell it whom each
+request counts against with `rate_limit_by`. Return a `RateKey` to count the request under
+that key, with an allowance of its own if you like, or `None` to count it as usual:
+
+```rust
+use cadmus::{Rate, RateKey};
+
+app.rate_limit_by(move |request| {
+    let plans = plans.clone(); // your own lookup, with a cache
+    async move {
+        let key = request.headers.get("x-api-key")?.to_str().ok()?.to_owned();
+        let customer = plans.customer_of(&key).await?;
+        // Every key of a customer shares the allowance of its plan.
+        Some(RateKey::new(format!("customer:{}", customer.id)).rate(customer.plan.rate))
+    }
+})
+```
+
+The function sees the method, path, headers and client address (`request.address`), and runs
+for every counted request, so keep it quick. Path rules and model limits still come first.
 
 **Behind a reverse proxy**, every request seems to come from the proxy, so all visitors
 share one allowance. Set `server.client_ip_header` (e.g. `X-Forwarded-For`), as for
@@ -161,7 +186,9 @@ impl RateLimitStore for RedisStore {
 ```
 
 If the store fails, the request is let through and the error logged, so an unreachable
-Redis does not take the site down.
+Redis does not take the site down. `app.rate_limit_store_down(StoreDown::Memory)` counts in
+each instance's memory meanwhile instead, and `StoreDown::Refuse` refuses requests with `429`
+until the store answers again.
 
 ## Related
 

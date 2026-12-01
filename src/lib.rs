@@ -80,8 +80,8 @@ pub use login_api::{LoginOutcome, Logins, TokenPair};
 pub use mail::SmtpMailer;
 pub use mail::{Email, LogMailer, Mailer};
 pub use rate_limit::{
-    Decision, MemoryStore, ParseRateError, Rate, RateLimit, RateLimitService, RateLimitStore,
-    RateRule,
+    Decision, MemoryStore, ParseRateError, Rate, RateKey, RateLimit, RateLimitService,
+    RateLimitStore, RateRequest, RateRule, StoreDown,
 };
 pub use resource::{
     Field, FieldKind, Filter, FilterOp, Input, LinkField, ListQuery, ModelOptions, Page, Reference,

@@ -596,8 +596,67 @@ impl App {
             logged_in,
             admin,
             rules,
-            store: Arc::clone(&self.rate_limits.store),
+            ..self.rate_limits.clone()
         };
+        self
+    }
+
+    /// Decides whom each request counts against, before the built-in rules: return a
+    /// [`RateKey`] to count it under that key, with its own allowance if you like, or `None`
+    /// to count it as usual (by account, API key or address). For keys of your own, such as
+    /// a customer's API keys sharing the allowance of the customer's plan:
+    ///
+    /// ```ignore
+    /// app.rate_limit_by(move |request| {
+    ///     let db = db.clone();
+    ///     async move {
+    ///         let key = request.headers.get("x-api-key")?.to_str().ok()?.to_owned();
+    ///         let owner = plans::owner_of_key(&db, &key).await.ok()??; // your lookup
+    ///         Some(RateKey::new(format!("owner:{}", owner.id)).rate(owner.plan_rate))
+    ///     }
+    /// })
+    /// ```
+    ///
+    /// It runs for every request the limits apply to, so keep it quick: cache what it reads.
+    ///
+    /// [`RateKey`]: crate::RateKey
+    #[must_use]
+    pub fn rate_limit_by<F, Fut>(mut self, identify: F) -> Self
+    where
+        F: Fn(crate::RateRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Option<crate::RateKey>> + Send + 'static,
+    {
+        self.rate_limits.identify = Some(Arc::new(move |request| Box::pin(identify(request))));
+        self
+    }
+
+    /// The names of the headers that tell callers their allowance (default `RateLimit-Limit`,
+    /// `RateLimit-Remaining` and `RateLimit-Reset`), such as `X-RateLimit-Limit`, ... for
+    /// clients that expect those. Browser apps on other origins can read them too.
+    ///
+    /// # Errors
+    /// [`AdminError::Config`] if a name is not a valid header name.
+    pub fn rate_limit_headers(
+        mut self,
+        limit: &str,
+        remaining: &str,
+        reset: &str,
+    ) -> Result<Self, AdminError> {
+        let name = |text: &str| {
+            axum::http::HeaderName::from_bytes(text.to_ascii_lowercase().as_bytes())
+                .map_err(|_| AdminError::Config(format!("`{text}` is not a header name")))
+        };
+        self.rate_limits.headers = Arc::new([name(limit)?, name(remaining)?, name(reset)?]);
+        Ok(self)
+    }
+
+    /// What happens while the [`RateLimitStore`] fails, as when a shared store's server is
+    /// down: let requests through (the default), count in memory, or refuse them.
+    ///
+    /// [`RateLimitStore`]: crate::RateLimitStore
+    #[must_use]
+    pub fn rate_limit_store_down(mut self, then: crate::StoreDown) -> Self {
+        self.rate_limits.store_down = then;
         self
     }
 
@@ -1207,7 +1266,7 @@ impl App {
         // Outside that, so that error responses carry the cross-origin headers too and
         // preflight requests are answered before anything asks for a login.
         if !self.cors_origins.is_empty() {
-            router = router.layer(server::cors(&self.cors_origins));
+            router = router.layer(server::cors(&self.cors_origins, &self.rate_limits.headers));
         }
         if self.home.is_enabled() && self.browser_redirect {
             let api = base_path(self.api_base.clone(), "/api")?;

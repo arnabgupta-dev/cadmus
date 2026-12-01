@@ -322,7 +322,7 @@ pub(crate) fn parse_origins(value: &str) -> Result<Vec<String>, AdminError> {
 ///
 /// Cookies are never allowed across origins: browser clients authenticate with the bearer
 /// token, and the admin's cookie stays usable from the admin's own pages only.
-pub(crate) fn cors(origins: &[String]) -> CorsLayer {
+pub(crate) fn cors(origins: &[String], rate_headers: &[HeaderName; 3]) -> CorsLayer {
     let allowed = if origins.iter().any(|o| o == "*") {
         AllowOrigin::any()
     } else {
@@ -345,7 +345,7 @@ pub(crate) fn cors(origins: &[String]) -> CorsLayer {
             HeaderName::from_static("x-api-key"),
         ])
         .expose_headers({
-            let [limit, remaining, reset] = crate::rate_limit::header_names();
+            let [limit, remaining, reset] = rate_headers.clone();
             [
                 LOCATION,
                 RETRY_AFTER,

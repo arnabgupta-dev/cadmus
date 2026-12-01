@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use axum::extract::{Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderName, HeaderValue, Method};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use futures_util::future::BoxFuture;
@@ -297,6 +297,66 @@ fn ceil_secs(duration: Duration) -> u64 {
     duration.as_secs() + u64::from(duration.subsec_nanos() > 0)
 }
 
+/// A request as [`crate::App::rate_limit_by`] sees it, to decide whom it counts against.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RateRequest {
+    /// The request method.
+    pub method: Method,
+    /// The path, without the query string.
+    pub path: String,
+    /// The request headers, such as `Authorization` or `X-API-Key`.
+    pub headers: HeaderMap,
+    /// The client's address, as the app works it out (see `server.client_ip_header`).
+    pub address: Option<IpAddr>,
+}
+
+/// Whom a request counts against, and with what allowance, as returned by the function
+/// given to [`crate::App::rate_limit_by`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateKey {
+    pub(crate) key: String,
+    pub(crate) rate: Option<Rate>,
+}
+
+impl RateKey {
+    /// Requests with the same `key` share one allowance, such as `owner:42` for every API
+    /// key of one customer. By default it is the allowance of logged-in callers.
+    #[must_use]
+    pub fn new(key: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            rate: None,
+        }
+    }
+
+    /// The allowance for this key, such as the one of the customer's plan. Path rules and
+    /// model limits still take precedence, as for every caller.
+    #[must_use]
+    pub fn rate(mut self, rate: Rate) -> Self {
+        self.rate = Some(rate);
+        self
+    }
+}
+
+/// What happens to requests while the [`RateLimitStore`] fails, as with a shared store whose
+/// server is down. Set with [`crate::App::rate_limit_store_down`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum StoreDown {
+    /// Let every request through, unlimited (the default): the site stays up.
+    #[default]
+    Allow,
+    /// Count in this process's memory until the store answers again, so each instance limits
+    /// on its own.
+    Memory,
+    /// Refuse every request with `429`.
+    Refuse,
+}
+
+pub(crate) type IdentifyFn =
+    Arc<dyn Fn(RateRequest) -> BoxFuture<'static, Option<RateKey>> + Send + Sync>;
+
 /// The limits in force, as the app was configured.
 #[derive(Clone)]
 pub(crate) struct RateLimits {
@@ -306,6 +366,13 @@ pub(crate) struct RateLimits {
     pub(crate) admin: Option<Rate>,
     pub(crate) rules: Vec<RateRule>,
     pub(crate) store: Arc<dyn RateLimitStore>,
+    /// Decides whom a request counts against, before the built-in rules.
+    pub(crate) identify: Option<IdentifyFn>,
+    /// The names of the limit, remaining and reset headers.
+    pub(crate) headers: Arc<[HeaderName; 3]>,
+    pub(crate) store_down: StoreDown,
+    /// Counts while the store is down, with [`StoreDown::Memory`].
+    pub(crate) fallback: Arc<MemoryStore>,
 }
 
 impl Default for RateLimits {
@@ -318,6 +385,10 @@ impl Default for RateLimits {
             admin: settings.admin,
             rules: settings.rules,
             store: Arc::new(MemoryStore::new()),
+            identify: None,
+            headers: Arc::new(header_names()),
+            store_down: StoreDown::Allow,
+            fallback: Arc::new(MemoryStore::new()),
         }
     }
 }
@@ -330,6 +401,8 @@ enum Caller {
     Key(String),
     /// Anyone else, by address.
     Address(IpAddr),
+    /// Whom the app's own function said, with its allowance if it gave one.
+    Custom(String, Option<Rate>),
 }
 
 impl Caller {
@@ -338,6 +411,7 @@ impl Caller {
             Self::Account(username) => format!("user:{username}"),
             Self::Key(digest) => format!("key:{}", &digest[..digest.len().min(16)]),
             Self::Address(address) => format!("ip:{address}"),
+            Self::Custom(key, _) => format!("app:{key}"),
         }
     }
 
@@ -351,6 +425,17 @@ impl Caller {
 /// handler). A forged or expired credential counts as no credential, so it is limited by
 /// address like any visitor.
 async fn caller(state: &AdminState, parts: &mut Parts) -> Option<Caller> {
+    if let Some(identify) = &state.rate_limits.identify {
+        let request = RateRequest {
+            method: parts.method.clone(),
+            path: parts.uri.path().to_owned(),
+            headers: parts.headers.clone(),
+            address: state.auth.client_ip(parts),
+        };
+        if let Some(found) = identify(request).await {
+            return Some(Caller::Custom(found.key, found.rate));
+        }
+    }
     let (token, api_key) = credentials(&parts.headers);
     if let Some(key) = api_key {
         if state.auth.api_keys
@@ -415,10 +500,10 @@ fn allowance(
     if under(path, &state.base) && !under(path, &state.api_base) {
         return limits.admin.map(|rate| (rate, "admin".to_owned()));
     }
-    let rate = if caller.logged_in() {
-        limits.logged_in
-    } else {
-        limits.anonymous
+    let rate = match caller {
+        Caller::Custom(_, Some(rate)) => *rate,
+        _ if caller.logged_in() => limits.logged_in,
+        _ => limits.anonymous,
     };
     Some((rate, "default".to_owned()))
 }
@@ -427,38 +512,61 @@ static LIMIT: HeaderName = HeaderName::from_static("ratelimit-limit");
 static REMAINING: HeaderName = HeaderName::from_static("ratelimit-remaining");
 static RESET: HeaderName = HeaderName::from_static("ratelimit-reset");
 
-/// The names of the headers that describe a caller's allowance, for CORS.
+/// The default names of the headers that describe a caller's allowance.
 pub(crate) fn header_names() -> [HeaderName; 3] {
     [LIMIT.clone(), REMAINING.clone(), RESET.clone()]
 }
 
-fn describe(response: &mut Response, decision: &Decision) {
+fn describe(response: &mut Response, decision: &Decision, names: &[HeaderName; 3]) {
+    let [limit, remaining, reset] = names;
     let headers = response.headers_mut();
-    headers.insert(LIMIT.clone(), HeaderValue::from(decision.limit));
-    headers.insert(REMAINING.clone(), HeaderValue::from(decision.remaining));
-    headers.insert(RESET.clone(), HeaderValue::from(decision.reset_secs));
+    headers.insert(limit.clone(), HeaderValue::from(decision.limit));
+    headers.insert(remaining.clone(), HeaderValue::from(decision.remaining));
+    headers.insert(reset.clone(), HeaderValue::from(decision.reset_secs));
 }
 
 /// Counts the request against `rate` for `caller_key` under `name`: `Ok` with the
-/// allowance to describe (`None` if the store failed), or `Err` with the refusal's decision.
+/// allowance to describe (`None` if the store failed and requests are let through), or `Err`
+/// with the refusal's decision.
 async fn check(
-    store: &dyn RateLimitStore,
+    limits: &RateLimits,
     name: &str,
     caller_key: &str,
     rate: Rate,
 ) -> Result<Option<Decision>, Decision> {
-    match store.hit(&format!("{name}|{caller_key}"), rate).await {
-        Ok(decision) if decision.allowed => Ok(Some(decision)),
-        Ok(decision) => Err(decision),
-        Err(error) => {
-            tracing::warn!(%error, "rate limit store failed; letting the request through");
-            Ok(None)
-        }
+    let key = format!("{name}|{caller_key}");
+    let decision = match limits.store.hit(&key, rate).await {
+        Ok(decision) => decision,
+        Err(error) => match limits.store_down {
+            StoreDown::Allow => {
+                tracing::warn!(%error, "rate limit store failed; letting the request through");
+                return Ok(None);
+            }
+            StoreDown::Memory => {
+                tracing::warn!(%error, "rate limit store failed; counting in memory");
+                limits.fallback.hit_at(&key, rate, Instant::now())
+            }
+            StoreDown::Refuse => {
+                tracing::warn!(%error, "rate limit store failed; refusing the request");
+                Decision {
+                    allowed: false,
+                    limit: rate.count(),
+                    remaining: 0,
+                    reset_secs: 1,
+                    retry_after_secs: 1,
+                }
+            }
+        },
+    };
+    if decision.allowed {
+        Ok(Some(decision))
+    } else {
+        Err(decision)
     }
 }
 
 /// `429`, as JSON under the API and as text elsewhere.
-fn refusal(decision: &Decision, api: bool) -> Response {
+fn refusal(decision: &Decision, api: bool, names: &[HeaderName; 3]) -> Response {
     let error = AdminError::RateLimited {
         retry_after_secs: decision.retry_after_secs,
     };
@@ -467,7 +575,7 @@ fn refusal(decision: &Decision, api: bool) -> Response {
     } else {
         error.into_response()
     };
-    describe(&mut response, decision);
+    describe(&mut response, decision, names);
     response
 }
 
@@ -493,17 +601,17 @@ pub(crate) async fn middleware(
         return next.run(Request::from_parts(parts, body)).await;
     };
     let api = under(&path, &state.api_base);
-    let decision = match check(&*limits.store, &name, &caller.key(), rate).await {
+    let decision = match check(limits, &name, &caller.key(), rate).await {
         Ok(decision) => decision,
-        Err(refused) => return refusal(&refused, api),
+        Err(refused) => return refusal(&refused, api, &limits.headers),
     };
     let mut response = next.run(Request::from_parts(parts, body)).await;
     // A route's own `RateLimit` has already described its allowance, which is the one
     // that matters there.
     if let Some(decision) = decision
-        && !response.headers().contains_key(&LIMIT)
+        && !response.headers().contains_key(&limits.headers[0])
     {
-        describe(&mut response, &decision);
+        describe(&mut response, &decision, &limits.headers);
     }
     response
 }
@@ -587,16 +695,16 @@ where
                 return inner.call(Request::from_parts(parts, body)).await;
             };
             let api = under(parts.uri.path(), &state.api_base);
-            let store = Arc::clone(&state.rate_limits.store);
-            match check(&*store, &limit.name, &caller.key(), limit.rate).await {
+            let limits = &state.rate_limits;
+            match check(limits, &limit.name, &caller.key(), limit.rate).await {
                 Ok(decision) => {
                     let mut response = inner.call(Request::from_parts(parts, body)).await?;
                     if let Some(decision) = decision {
-                        describe(&mut response, &decision);
+                        describe(&mut response, &decision, &limits.headers);
                     }
                     Ok(response)
                 }
-                Err(refused) => Ok(refusal(&refused, api)),
+                Err(refused) => Ok(refusal(&refused, api, &limits.headers)),
             }
         })
     }
