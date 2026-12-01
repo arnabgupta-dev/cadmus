@@ -37,7 +37,8 @@ export SECRET_KEY=...
   open at once (`server.max_connections`); at the limit, idle ones are closed to make room.
   A client sending nothing, or its headers a byte at a time, cannot hold connections.
 - **Request log:** one line per request with method, address, status and duration (the
-  query string is left out), and a request id on every line, sent back in `X-Request-Id`.
+  query string is left out, and so are tokens in paths, such as those of password reset links),
+  and a request id on every line, sent back in `X-Request-Id`.
   `LOG_FORMAT=json` for log collectors; see [Logging](custom-code.md#logging).
 - **Protective headers** on every admin and API response: no embedding in other sites, no
   content-type guessing, no caching of pages that needed a login, no reaching back from

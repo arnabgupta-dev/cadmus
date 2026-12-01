@@ -497,6 +497,7 @@ async fn respond(state: &Arc<AdminState>, request: Request, next: Next) -> Respo
     let mut response = match AssertUnwindSafe(next.run(request)).catch_unwind().await {
         Ok(response) => response,
         Err(panic) => {
+            let path = crate::server::loggable(&path);
             tracing::error!(%path, panic = panic_message(&*panic), "handler panicked");
             ErrorInfo::internal().text(StatusCode::INTERNAL_SERVER_ERROR)
         }

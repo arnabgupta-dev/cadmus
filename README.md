@@ -845,7 +845,7 @@ A generated project is ready to run behind HTTPS as it is:
   most 1000 are open at once, idle ones closed to make room (`server.header_timeout`,
   `idle_timeout`, `max_connections`).
 - **Request log:** one line per request with method, address, status and duration (the query
-  string is left out).
+  string is left out, and so are tokens in paths, such as those of password reset links).
 - **Protective headers** on every admin and API response: no embedding in other sites, no
   content-type guessing, no caching of pages that needed a login. Admin pages also get a
   Content Security Policy: scripts only from the site and from the page's own nonce-tagged

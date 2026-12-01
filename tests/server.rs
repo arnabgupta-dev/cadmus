@@ -378,6 +378,9 @@ async fn every_request_is_logged_without_its_query_string() {
     fetch(&app, Method::GET, "/log-probe?secret=hunter2", &[]).await;
     fetch(&app, Method::GET, "/api/log-probe?q=private+search", &[]).await;
     fetch(&app, Method::POST, "/log-probe-post", &[]).await;
+    // A link from an e-mail: whoever reads the log must not be able to use it.
+    let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJsb2ctcHJvYmUifQ.bG9nLXByb2JlLXNpZ25hdHVyZQ";
+    fetch(&app, Method::GET, &format!("/admin/invite/{token}"), &[]).await;
 
     let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     let ours: Vec<&str> = log
@@ -401,6 +404,11 @@ async fn every_request_is_logged_without_its_query_string() {
         !log.contains("hunter2") && !log.contains("private"),
         "{log}"
     );
+    assert!(
+        log.contains("method=GET path=/admin/invite/<token> status="),
+        "{log}"
+    );
+    assert!(!log.contains(token), "{log}");
 }
 
 #[tokio::test]

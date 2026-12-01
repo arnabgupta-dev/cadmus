@@ -35,6 +35,7 @@ pub(crate) async fn timeout(
     let Some(limit) = *limits.for_path(&path) else {
         return next.run(request).await;
     };
+    let path = loggable(&path);
     match tokio::time::timeout(limit, next.run(request)).await {
         Ok(response) => response,
         Err(_) => {
@@ -70,12 +71,48 @@ impl<T> PathRules<T> {
     }
 }
 
+/// `path` as it is written to the log: any segment that is a signed token, such as the one in
+/// the links of login, password reset and invitation e-mails, is replaced by `<token>`.
+/// Whoever reads the log could otherwise use the link, for as long as it is valid (an
+/// invitation, a week).
+pub(crate) fn loggable(path: &str) -> String {
+    path.split('/')
+        .map(|segment| {
+            if is_token(segment) {
+                "<token>"
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Whether a path segment is a JWT: three base64url parts, the first of them encoding JSON,
+/// so starting with `eyJ` (`{"`).
+fn is_token(segment: &str) -> bool {
+    let base64url = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let mut parts = segment.split('.');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(header), Some(claims), Some(signature), None) => {
+            header.starts_with("eyJ") && [header, claims, signature].into_iter().all(base64url)
+        }
+        _ => false,
+    }
+}
+
 /// Logs one line per request: method, path, status and how long it took.
 ///
-/// The query string is left out, since it can carry search terms and other user input.
+/// The query string is left out, since it can carry search terms and other user input, and so
+/// are tokens in the path (see [`loggable`]).
 pub(crate) async fn access_log(request: Request, next: Next) -> Response {
     let started = Instant::now();
-    let (method, path) = (request.method().clone(), request.uri().path().to_owned());
+    let (method, path) = (request.method().clone(), loggable(request.uri().path()));
     let response = next.run(request).await;
     tracing::info!(
         %method,
@@ -357,4 +394,32 @@ pub(crate) fn cors(origins: &[String], rate_headers: &[HeaderName; 3]) -> CorsLa
             ]
         })
         .max_age(Duration::from_secs(600))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZGEiLCJleHAiOjF9.c2lnbmF0dXJlLWJ5dGVz_-9";
+
+    #[test]
+    fn tokens_in_paths_are_left_out_of_the_log() {
+        assert_eq!(
+            loggable(&format!("/admin/password/reset/{TOKEN}")),
+            "/admin/password/reset/<token>"
+        );
+        assert_eq!(loggable(&format!("/x/{TOKEN}/y")), "/x/<token>/y");
+        // Everything else is kept as it is.
+        for path in [
+            "/",
+            "/admin/note/42",
+            "/files/archive.tar.gz",
+            "/files/eyJ.not-a-token",
+            "/a/eyJx.y.z!",
+            "/a/abc.def.ghi",
+            "/a//b/",
+        ] {
+            assert_eq!(loggable(path), path);
+        }
+    }
 }
