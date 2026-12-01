@@ -479,6 +479,8 @@ pub fn settings() -> Result<Settings, AdminError> {{
             // cors_origins: vec!["https://app.example.com".into()],
             // Behind a reverse proxy, the header it puts the client's address in:
             // client_ip_header: Some("X-Forwarded-For".into()),
+            // and behind a CDN and then a load balancer, how many proxies add to it:
+            // client_ip_proxies: 2,
             // Where people reach the site; needed to log in with Google and the like.
             public_url: env_opt("PUBLIC_URL"),
             ..Default::default()

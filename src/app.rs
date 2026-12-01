@@ -233,6 +233,12 @@ impl App {
                 .client_ip_header(header)
                 .map_err(|e| setting_error("server.client_ip_header", e))?;
         }
+        if server.client_ip_proxies == 0 {
+            return Err(AdminError::Config(
+                "server.client_ip_proxies must be at least 1".into(),
+            ));
+        }
+        auth_config = auth_config.client_ip_proxies(server.client_ip_proxies);
 
         let ui = admin.ui()?;
         let mut app = Self::new(db, auth_config).settings(ui);

@@ -41,6 +41,8 @@ pub struct AuthConfig {
     pub(crate) login_max_attempts: u32,
     pub(crate) login_lockout_secs: u64,
     pub(crate) client_ip_header: Option<HeaderName>,
+    /// How many proxies of the app's own add an entry to `client_ip_header`.
+    pub(crate) client_ip_proxies: usize,
     /// How people may log in: password, other sites, or both.
     pub(crate) methods: Arc<crate::oauth::Methods>,
     /// Whether the REST API accepts API keys.
@@ -59,6 +61,7 @@ impl std::fmt::Debug for AuthConfig {
             .field("login_max_attempts", &self.login_max_attempts)
             .field("login_lockout_secs", &self.login_lockout_secs)
             .field("client_ip_header", &self.client_ip_header)
+            .field("client_ip_proxies", &self.client_ip_proxies)
             .field("password_login", &self.methods.password)
             .field("api_keys", &self.api_keys)
             .field(
@@ -98,6 +101,7 @@ impl AuthConfig {
             login_max_attempts: 5,
             login_lockout_secs: 300,
             client_ip_header: None,
+            client_ip_proxies: 1,
             methods: Arc::new(crate::oauth::Methods::password_only()),
             api_keys: true,
         })
@@ -114,6 +118,7 @@ impl AuthConfig {
     /// | `ADMIN_LOGIN_MAX_ATTEMPTS` | Login attempts allowed per account in one lockout period; `0` disables the limit (default 5) |
     /// | `ADMIN_LOGIN_LOCKOUT_SECS` | Length of the lockout period in seconds (default 300) |
     /// | `ADMIN_CLIENT_IP_HEADER` | Header your reverse proxy sets to the client's address, e.g. `X-Forwarded-For` (default: use the connection's address) |
+    /// | `ADMIN_CLIENT_IP_PROXIES` | How many proxies of yours, one behind the other, add to that header (default 1) |
     ///
     /// # Errors
     /// Returns [`AdminError::Config`] if a variable is missing or invalid.
@@ -154,6 +159,12 @@ impl AuthConfig {
         if let Some(v) = lookup("ADMIN_CLIENT_IP_HEADER").filter(|v| !v.is_empty()) {
             config = config.client_ip_header(&v)?;
         }
+        if let Some(v) = lookup("ADMIN_CLIENT_IP_PROXIES") {
+            let count = v.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                AdminError::Config("ADMIN_CLIENT_IP_PROXIES must be a positive integer".into())
+            })?;
+            config = config.client_ip_proxies(count);
+        }
         Ok(config)
     }
 
@@ -189,9 +200,10 @@ impl AuthConfig {
     }
 
     /// Names the header that carries the client's address when the app runs behind a reverse
-    /// proxy, e.g. `X-Forwarded-For`. Its last entry is used, which is the one your own proxy
-    /// added. Without this, the address of the connection is used, and behind a proxy that
-    /// is the proxy's.
+    /// proxy, e.g. `X-Forwarded-For`. Each proxy adds the address it was reached from at the
+    /// end, so the entry used is the one your own proxies added: the last, or with
+    /// [`AuthConfig::client_ip_proxies`] more than one, that many from the end. Without this,
+    /// the address of the connection is used, and behind a proxy that is the proxy's.
     ///
     /// Only set this if the proxy always sets the header: otherwise clients can send it
     /// themselves and pick the address they are counted under.
@@ -205,11 +217,40 @@ impl AuthConfig {
         Ok(self)
     }
 
+    /// How many proxies of yours, one behind the other, add an entry to
+    /// [`AuthConfig::client_ip_header`] (default 1). Behind a CDN and then a load balancer, it
+    /// is 2: the load balancer adds the CDN's address, and the client's is the entry before.
+    /// Set it to more than there are, and clients can pick the address they are counted under;
+    /// set it to fewer, and everyone is counted as one of your proxies.
+    ///
+    /// `0` counts as 1.
+    #[must_use]
+    pub fn client_ip_proxies(mut self, count: usize) -> Self {
+        self.client_ip_proxies = count.max(1);
+        self
+    }
+
     /// The address a request came from, for rate limiting.
     pub(crate) fn client_ip(&self, parts: &Parts) -> Option<IpAddr> {
         let forwarded = self.client_ip_header.as_ref().and_then(|name| {
-            let value = parts.headers.get(name)?.to_str().ok()?;
-            value.rsplit(',').next()?.trim().parse().ok()
+            // Several lines of the header make one list, in order.
+            let entries: Vec<&str> = parts
+                .headers
+                .get_all(name)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .collect();
+            // The entry the furthest of your proxies added. With fewer entries than proxies,
+            // the request did not pass them all, and each entry is one of theirs: the first
+            // is still the furthest.
+            let entry = match entries.len().checked_sub(self.client_ip_proxies) {
+                Some(index) => entries.get(index),
+                None => entries.first(),
+            };
+            forwarded_address(entry?)
         });
         forwarded.or_else(|| {
             parts
@@ -549,6 +590,16 @@ pub fn hash_password(password: &str) -> Result<String, AdminError> {
 #[cfg(test)]
 fn password_matches(password: &str, stored: &str) -> bool {
     crate::passwords::verify(password, stored).matches()
+}
+
+/// An address as proxies write it: `192.0.2.1` or `2001:db8::1`, with or without a port
+/// (`192.0.2.1:4711`, `[2001:db8::1]:4711`), which some proxies add.
+fn forwarded_address(entry: &str) -> Option<IpAddr> {
+    entry
+        .parse::<IpAddr>()
+        .ok()
+        .or_else(|| entry.parse::<SocketAddr>().ok().map(|a| a.ip()))
+        .or_else(|| entry.strip_prefix('[')?.strip_suffix(']')?.parse().ok())
 }
 
 /// A valid hash of nothing in particular, to spend the same time on a login for an unknown
@@ -1469,6 +1520,52 @@ impl<S: Send + Sync> OptionalFromRequestParts<S> for CurrentUser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn client_ip(config: &AuthConfig, lines: &[&str]) -> Option<IpAddr> {
+        let mut request = axum::http::Request::builder();
+        for line in lines {
+            request = request.header("x-forwarded-for", *line);
+        }
+        let (parts, ()) = request.body(()).unwrap().into_parts();
+        config.client_ip(&parts)
+    }
+
+    #[test]
+    fn the_client_address_is_the_entry_the_furthest_proxy_added() {
+        let one = AuthConfig::new("0123456789abcdef0123456789abcdef")
+            .unwrap()
+            .client_ip_header("X-Forwarded-For")
+            .unwrap();
+        let ip = |text: &str| Some(text.parse::<IpAddr>().unwrap());
+        // What the client wrote itself comes first; the proxy adds the real address last.
+        assert_eq!(client_ip(&one, &["6.6.6.6, 192.0.2.1"]), ip("192.0.2.1"));
+
+        // Behind a CDN and a load balancer, the load balancer adds the CDN's address.
+        let two = one.clone().client_ip_proxies(2);
+        assert_eq!(
+            client_ip(&two, &["6.6.6.6, 192.0.2.1, 198.51.100.7"]),
+            ip("192.0.2.1")
+        );
+        // Reaching the load balancer directly leaves one entry, the client's.
+        assert_eq!(client_ip(&two, &["192.0.2.1"]), ip("192.0.2.1"));
+        // Several header lines are one list.
+        assert_eq!(
+            client_ip(&two, &["6.6.6.6", "192.0.2.1, 198.51.100.7"]),
+            ip("192.0.2.1")
+        );
+
+        // Some proxies add the port.
+        assert_eq!(client_ip(&one, &["192.0.2.1:4711"]), ip("192.0.2.1"));
+        assert_eq!(client_ip(&one, &["[2001:db8::1]:4711"]), ip("2001:db8::1"));
+        assert_eq!(client_ip(&one, &["[2001:db8::1]"]), ip("2001:db8::1"));
+        assert_eq!(client_ip(&one, &["2001:db8::1"]), ip("2001:db8::1"));
+
+        // Nothing usable: the connection's address, here none.
+        assert_eq!(client_ip(&one, &["unknown"]), None);
+        assert_eq!(client_ip(&one, &[" , "]), None);
+        assert_eq!(client_ip(&one, &[]), None);
+        assert_eq!(one.clone().client_ip_proxies(0).client_ip_proxies, 1);
+    }
 
     // RFC 6238 appendix B test secret ("12345678901234567890") in base32.
     const RFC_SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";

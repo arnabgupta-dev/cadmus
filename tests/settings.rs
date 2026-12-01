@@ -127,6 +127,7 @@ async fn mistakes_name_the_setting() {
             .starts_with("server.client_ip_header: ")
     );
     assert!(check(|s| s.server.max_connections = 0).starts_with("server.max_connections: "));
+    assert!(check(|s| s.server.client_ip_proxies = 0).starts_with("server.client_ip_proxies"));
     assert!(check(|s| s.docs.username = Some("docs".into())).starts_with("docs.username"));
     assert!(
         check(|s| s.uploads.storage_url = Some("nonsense".into()))
@@ -247,4 +248,38 @@ async fn the_default_build_talks_to_every_database() {
             Ok(_) => panic!("{url}: nothing should answer on port 1"),
         }
     }
+}
+
+#[tokio::test]
+async fn behind_two_proxies_clients_are_counted_by_the_entry_before_the_last() {
+    let db = common::database().await;
+    let mut custom = settings();
+    custom.server.client_ip_header = Some("X-Forwarded-For".into());
+    custom.server.client_ip_proxies = 2;
+    custom.rate_limit.anonymous = cadmus::Rate::per_minute(1);
+    let app = App::with_settings(db, custom).unwrap().router().unwrap();
+    let from = |forwarded: &'static str| {
+        let request = Request::get("/")
+            .header("X-Forwarded-For", forwarded)
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+
+    // The load balancer adds the CDN's address last; the CDN added the client's before it.
+    assert_eq!(
+        from("6.6.6.6, 192.0.2.1, 198.51.100.7").await,
+        StatusCode::OK
+    );
+    // Whatever the client writes in front, it is the same client.
+    assert_eq!(
+        from("7.7.7.7, 192.0.2.1, 198.51.100.7").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // Another client through the same CDN node is not.
+    assert_eq!(
+        from("6.6.6.6, 192.0.2.2, 198.51.100.7").await,
+        StatusCode::OK
+    );
 }

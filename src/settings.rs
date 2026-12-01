@@ -393,6 +393,9 @@ pub struct ServerSettings {
     /// Behind a reverse proxy, the header it puts the client's address in, e.g.
     /// `X-Forwarded-For`; login limits then count per client rather than per proxy.
     pub client_ip_header: Option<String>,
+    /// How many proxies of yours, one behind the other, add an entry to that header
+    /// (default 1): 2 behind a CDN and then a load balancer.
+    pub client_ip_proxies: usize,
     /// The address people reach the site at, e.g. `https://shop.example.com` (or
     /// `http://localhost:3000` on your machine). Needed by login methods that send people to
     /// another site and back, such as Google.
@@ -426,6 +429,7 @@ impl Default for ServerSettings {
             max_connections: MAX_CONNECTIONS_DEFAULT as usize,
             cors_origins: Vec::new(),
             client_ip_header: None,
+            client_ip_proxies: 1,
             public_url: None,
             hsts: Some(HSTS_DEFAULT),
             compress_api: true,

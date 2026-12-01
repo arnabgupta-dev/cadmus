@@ -61,7 +61,8 @@ The function sees the method, path, headers and client address (`request.address
 for every counted request, so keep it quick. Path rules and model limits still come first.
 
 **Behind a reverse proxy**, every request seems to come from the proxy, so all visitors
-share one allowance. Set `server.client_ip_header` (e.g. `X-Forwarded-For`), as for
+share one allowance. Set `server.client_ip_header` (e.g. `X-Forwarded-For`), and behind
+more than one proxy of yours `server.client_ip_proxies`, as for
 [login attempt limits](two-factor.md#login-attempt-limits).
 
 ## Changing the limits

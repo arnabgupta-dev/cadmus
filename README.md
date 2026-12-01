@@ -649,7 +649,9 @@ four times as many attempts across all accounts. Change the numbers with
 
 - **Behind a reverse proxy** (nginx, a load balancer), every request seems to come from the
   proxy. Set `server.client_ip_header` to the header the proxy sets (e.g. `X-Forwarded-For`),
-  but only if it always sets it; otherwise clients could pretend to be anyone.
+  but only if it always sets it; otherwise clients could pretend to be anyone. Behind more
+  than one proxy of yours (a CDN, then a load balancer), set `server.client_ip_proxies` to
+  how many there are.
 - Counts are kept in memory, per running copy of the server: several copies each count
   separately, and a restart clears them.
 - Someone who knows a username can keep that account locked by guessing. That is the usual
@@ -937,7 +939,7 @@ And the `cadmus` command:
 |---|---|
 | `secret_key` | signs login tokens; at least 32 bytes (`cadmus secret` prints one) |
 | `database` | `url`, `max_connections`, `min_connections`, `acquire_timeout` |
-| `server` | `bind` (`127.0.0.1:3000`), `request_timeout` (30 s; `None` for no limit), `header_timeout` (30 s), `idle_timeout` (620 s), `max_connections` (1000), `cors_origins`, `client_ip_header`, `public_url` |
+| `server` | `bind` (`127.0.0.1:3000`), `request_timeout` (30 s; `None` for no limit), `header_timeout` (30 s), `idle_timeout` (620 s), `max_connections` (1000), `cors_origins`, `client_ip_header`, `client_ip_proxies` (1), `public_url` |
 | `auth` | `methods` (password), `signup`, `signup_groups`, `token_lifetime` (1 h), `refresh_lifetime` (30 days), `totp_required`, `cookie_secure` (`true`), `login_max_attempts` (5), `login_lockout` (5 min), `api_keys` (`true`), `app` (`url`, `redirect_uris`, `links`) |
 | `admin` | `path` (`/admin`), `site_title`, `accent_color`, `logo_url`, `theme`, `custom_css_url`, `footer_text`, `page_size` (25), `nav_links`, `web_fonts`, `template_dir` |
 | `api` | `path` (`/api`) |
@@ -1011,6 +1013,7 @@ in `.env`.
 | `ADMIN_LOGIN_MAX_ATTEMPTS` | Login attempts per account per lockout period; `0` disables | `5` |
 | `ADMIN_LOGIN_LOCKOUT_SECS` | Length of the lockout period | `300` |
 | `ADMIN_CLIENT_IP_HEADER` | Header carrying the client address behind a proxy | connection address |
+| `ADMIN_CLIENT_IP_PROXIES` | How many proxies of yours, one behind the other, add to that header | `1` |
 | `ADMIN_COOKIE_SECURE` | `false` only for local plain HTTP | `true` |
 | `STORAGE_URL` | Enables uploads | off |
 | `DOCS_ENABLED` | Serve the API documentation | `true` |

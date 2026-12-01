@@ -61,7 +61,12 @@ Change the numbers with `auth.login_max_attempts` (`0` turns the limit off) and
 - **Behind a reverse proxy** (nginx, a load balancer), every request seems to come from the
   proxy. Set `server.client_ip_header` to the header the proxy sets (e.g.
   `X-Forwarded-For`), but only if it always sets it; otherwise clients could pretend to be
-  anyone.
+  anyone. Each proxy adds the address it was reached from at the end, and the last entry
+  is used. Behind more than one proxy of yours, one behind the other (a CDN, then a load
+  balancer), set `server.client_ip_proxies` to how many there are: the load balancer adds
+  the CDN's address, and the client's is the entry before. The first of them must be the only
+  way in: a client reaching a later one directly can write the entries in front itself.
+  Entries with a port (`192.0.2.1:4711`), which some proxies write, are understood.
 - Counts are kept in memory, per running copy of the server: several copies each count
   separately, and a restart clears them. With 3 copies behind a load balancer, a guesser
   gets up to 3 times the attempts. If you run several copies, also limit
