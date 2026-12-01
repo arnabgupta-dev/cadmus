@@ -68,11 +68,11 @@ admin.accent_color: accent colour must be #rgb or #rrggbb, got `red`
 | Section | Settings (defaults in brackets) |
 |---|---|
 | `secret_key` | signs logins; at least 32 bytes (`cadmus secret` prints one) |
-| `database` | `url`, `max_connections`, `min_connections`, `acquire_timeout` |
+| `database` | `url`, `max_connections`, `min_connections`, `acquire_timeout`, `table_prefix` |
 | `server` | `bind` (`127.0.0.1:3000`), `request_timeout` (30 s; `None` for no limit), `cors_origins`, `client_ip_header`, `public_url`, `hsts` (a year; `None` to not send it), `compress_api` (`true`) |
 | `auth` | `methods` (password), `signup`, `signup_groups`, `token_lifetime` (1 h), `refresh_lifetime` (30 days), `totp_required`, `cookie_secure` (`true`), `login_max_attempts` (5), `login_lockout` (5 min), `api_keys` (`true`), `app` (`url`, `redirect_uris`, `links`: see [Logins for apps](app-logins.md)) |
 | `admin` | `path` (`/admin`), `site_title`, `accent_color`, `logo_url`, `theme`, `custom_css_url`, `footer_text`, `page_size` (25), `nav_links`, `web_fonts`, `template_dir` |
-| `api` | `path` (`/api`) |
+| `api` | `path` (`/api`), `browser_redirect` (`true`) |
 | `docs` | `enabled`, `username` + `password`, `title`, `version`, `description`, `swagger_js_url`, `swagger_css_url`, `redoc_js_url` |
 | `home` | `enabled`, `title`, `tagline` |
 | `uploads` | `storage_url` (off until set), `max_file_bytes` (1 GiB), `max_chunk_bytes` (8 MiB) |
@@ -106,4 +106,5 @@ links nowhere.
 - A `/` route in `src/routes.rs` replaces it automatically. `home.enabled: false` turns it
   off; `home.title` and `home.tagline` set what it says.
 - API addresses typed into a browser's address bar are sent to `/`; programs reach the API
-  as usual.
+  as usual. If some addresses under the API path are meant for browsers, such as links you
+  hand out, set `api.browser_redirect: false`.

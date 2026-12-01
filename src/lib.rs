@@ -186,6 +186,15 @@ impl AdminState {
         access
     }
 
+    /// A model the REST API serves: like [`AdminState::resource`], but `404` for one kept out
+    /// of the API with `ModelOptions::api(false)`.
+    pub(crate) fn api_resource(&self, slug: &str) -> Result<&Arc<dyn Resource>, AdminError> {
+        self.resource(slug)
+            .ok()
+            .filter(|r| !r.options().no_api)
+            .ok_or_else(|| AdminError::NotFound(format!("model `{slug}`")))
+    }
+
     pub(crate) fn resource(&self, slug: &str) -> Result<&Arc<dyn Resource>, AdminError> {
         self.resources
             .iter()

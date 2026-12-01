@@ -1294,7 +1294,7 @@ fn document(
     describe_auth(api_base, auth, accounts, &mut schemas, &mut paths);
 
     let mut tags = vec![json!({ "name": "Authentication" })];
-    for resource in resources {
+    for resource in resources.iter().filter(|r| !r.options().no_api) {
         describe_model(resource.as_ref(), api_base, &mut schemas, &mut paths);
         tags.push(json!({ "name": resource.label() }));
     }

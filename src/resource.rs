@@ -157,6 +157,8 @@ pub struct ModelOptions {
     pub(crate) checks: Vec<(String, String)>,
     /// Unique constraints over some rows only: name, columns and SQL condition.
     pub(crate) unique_where: Vec<(String, Vec<String>, String)>,
+    /// Kept out of the REST API and its documentation.
+    pub(crate) no_api: bool,
 }
 
 /// A test for rows that can no longer be changed, set with [`ModelOptions::locked_when`].
@@ -440,6 +442,16 @@ impl ModelOptions {
             columns.into_iter().map(Into::into).collect(),
             condition.into(),
         ));
+        self
+    }
+
+    /// Whether the model has REST API endpoints (default: yes). With `false` it is only in
+    /// the admin: `/api/<model>` answers `404` and the API documentation leaves it out. For
+    /// wallets, ledgers, credentials and anything else programs should reach only through
+    /// your own routes.
+    #[must_use]
+    pub fn api(mut self, enabled: bool) -> Self {
+        self.no_api = !enabled;
         self
     }
 

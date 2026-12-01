@@ -28,6 +28,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   check constraints and partial unique indexes, written by `makemigrations`; see
   [Rules the database keeps](models.md#rules-the-database-keeps). Migrations have
   `add_check`, `drop_check`, `Table::check` and `Index::condition`.
+- New: `ModelOptions::api(false)` keeps a model out of the REST API, and
+  `api.browser_redirect: false` (or `App::browser_redirect(false)`) stops sending browsers
+  that open an API address to the home page. `ApiSettings` has a new field.
 - New: `inspectdb` writes models for the tables of an existing database; see
   [Taking over an existing database](migrations.md#taking-over-an-existing-database).
 

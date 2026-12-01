@@ -782,12 +782,17 @@ impl AdminSettings {
 pub struct ApiSettings {
     /// URL prefix (default `/api`).
     pub path: String,
+    /// Send people who open an API address in their browser to the home page (default
+    /// `true`). Turn it off when some addresses under the API path are meant to be opened
+    /// in a browser, such as links handed out to people.
+    pub browser_redirect: bool,
 }
 
 impl Default for ApiSettings {
     fn default() -> Self {
         Self {
             path: "/api".to_owned(),
+            browser_redirect: true,
         }
     }
 }

@@ -74,6 +74,7 @@ pub struct App {
     cors_origins: Vec<String>,
     hsts: Option<Duration>,
     compress_api: bool,
+    browser_redirect: bool,
     docs: DocsConfig,
     home: HomeConfig,
     /// `None` reads `LOG_LEVEL` when the server starts.
@@ -107,6 +108,7 @@ impl App {
             cors_origins: Vec::new(),
             hsts: Some(crate::settings::HSTS_DEFAULT),
             compress_api: true,
+            browser_redirect: true,
             docs: DocsConfig::new(),
             home: HomeConfig::new(),
             log_level: None,
@@ -204,6 +206,7 @@ impl App {
         app.bind = server.bind;
         app.admin_base = Some(admin.path);
         app.api_base = Some(api.path);
+        app.browser_redirect = api.browser_redirect;
         app.request_timeout = server.request_timeout.filter(|limit| !limit.is_zero());
         app.hsts = server.hsts.filter(|age| !age.is_zero());
         app.compress_api = server.compress_api;
@@ -523,6 +526,16 @@ impl App {
         format: impl Fn(&crate::ErrorReply<'_>) -> serde_json::Value + Send + Sync + 'static,
     ) -> Self {
         self.error_format = Some(Arc::new(format));
+        self
+    }
+
+    /// Whether people who open an API address in their browser are sent to the home page
+    /// (default: yes, while there is a home page). Turn it off when some addresses under the
+    /// API path are meant for browsers, such as links you hand out. Same as
+    /// `api.browser_redirect` in the settings.
+    #[must_use]
+    pub fn browser_redirect(mut self, enabled: bool) -> Self {
+        self.browser_redirect = enabled;
         self
     }
 
@@ -1140,7 +1153,7 @@ impl App {
         if !self.cors_origins.is_empty() {
             router = router.layer(server::cors(&self.cors_origins));
         }
-        if self.home.is_enabled() {
+        if self.home.is_enabled() && self.browser_redirect {
             let api = base_path(self.api_base.clone(), "/api")?;
             let pages = if self.docs.is_enabled() {
                 ["docs", "redoc", "openapi.json"]

@@ -239,7 +239,7 @@ async fn list(
     Query(raw): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     session.require_bearer()?;
-    let resource = state.resource(&model)?.as_ref();
+    let resource = state.api_resource(&model)?.as_ref();
     session.require(&model, Action::View)?;
     if let Some((name, _)) = params.sort.as_deref().map(parse_sort)
         && !sortable(resource).any(|f| f.name == name)
@@ -283,7 +283,7 @@ async fn create(
     body: Bytes,
 ) -> ApiResult<Response> {
     session.require_bearer()?;
-    let resource = state.resource(&model)?.as_ref();
+    let resource = state.api_resource(&model)?.as_ref();
     session.require(&model, Action::Add)?;
     let mut input = json_input(resource, &body, true)?;
     stamp_owner(resource, &session, &mut input, true);
@@ -316,7 +316,7 @@ async fn read(
     Path((model, id)): Path<(String, String)>,
 ) -> ApiResult<Json<Row>> {
     session.require_bearer()?;
-    let resource = state.resource(&model)?.as_ref();
+    let resource = state.api_resource(&model)?.as_ref();
     session.require(&model, Action::View)?;
     Ok(Json(strip_hidden(
         resource,
@@ -333,7 +333,7 @@ async fn write(
     mode: WriteMode,
 ) -> ApiResult<Json<Row>> {
     session.require_bearer()?;
-    let resource = state.resource(model)?.as_ref();
+    let resource = state.api_resource(model)?.as_ref();
     session.require(model, Action::Change)?;
     let current = writable_row(resource, session, id).await?;
     let mut input = json_input(resource, body, false)?;
@@ -383,7 +383,7 @@ async fn delete(
     Path((model, id)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
     session.require_bearer()?;
-    let resource = state.resource(&model)?.as_ref();
+    let resource = state.api_resource(&model)?.as_ref();
     session.require(&model, Action::Delete)?;
     writable_row(resource, &session, &id).await?;
     crate::acting::scope(&session, crate::acting::Via::Api, resource.delete(&id)).await?;

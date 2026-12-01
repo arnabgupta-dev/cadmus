@@ -21,6 +21,11 @@ Every request needs a login token or an API key; see [Logging in](authentication
 the users of your own app, [Logins for apps](app-logins.md). The
 API follows the same permissions as the admin.
 
+A model can be left out of the API with `ModelOptions::new().api(false)`: it stays in the
+admin, its endpoints answer `404` to everyone, and the API documentation leaves it out. Use it
+for wallets, ledgers, credentials and anything else programs should reach only through your
+own routes.
+
 ## Listing
 
 ```sh
