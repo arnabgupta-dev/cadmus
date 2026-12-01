@@ -45,3 +45,10 @@ Any provider with an SMTP service works. To send through an HTTP API instead, im
 The answer to "send me a link" is the same whether or not the address has an account, and
 mail is sent in the background, so nobody can find out who is registered. Requests are
 limited like login attempts.
+
+"Works once" holds even if the link is sent many times at the same moment, as someone who
+copied it might while its owner clicks: one request gets in, the others are told the link
+was used. A login link is used up when its button is pressed, before the authenticator code
+of an account with two-factor login; leave the code page and you need a new link. A link
+that signs someone up makes their account and logs them in once. A reset link and an
+invitation are used up when the password is set.

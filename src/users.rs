@@ -1443,19 +1443,79 @@ pub async fn change_password(
         .one(db)
         .await?
         .ok_or_else(|| AdminError::NotFound(format!("user `{username}`")))?;
-    let user_id = account.id;
+    if replace_password(db, &account, password, false).await? {
+        Ok(())
+    } else {
+        Err(AdminError::NotFound(format!("user `{username}`")))
+    }
+}
+
+/// [`change_password`] for `account` as it was read, only if its password has not changed
+/// since: how a password reset link or an invitation is used up, so that each works once even
+/// when it is sent twice at the same moment. `Ok(false)` if another request changed the
+/// password first.
+pub(crate) async fn change_password_from(
+    db: &DatabaseConnection,
+    account: &user::Model,
+    password: &str,
+) -> Result<bool, AdminError> {
+    check_password(password)?;
+    replace_password(db, account, password, true).await
+}
+
+async fn replace_password(
+    db: &DatabaseConnection,
+    account: &user::Model,
+    password: &str,
+    only_if_unchanged: bool,
+) -> Result<bool, AdminError> {
     // Hash before opening the transaction: hashing is deliberately slow, and holding a
     // transaction open meanwhile would block other writers (SQLite locks the whole file).
     let password_hash = hash_password_async(password).await?;
     let txn = db.begin().await?;
-    let mut account: user::ActiveModel = account.into();
-    account.password_hash = Set(password_hash);
-    account.update(&txn).await?;
+    let mut update = user::Entity::update_many()
+        .col_expr(user::Column::PasswordHash, Expr::value(password_hash))
+        .filter(user::Column::Id.eq(account.id));
+    if only_if_unchanged {
+        update = update.filter(user::Column::PasswordHash.eq(account.password_hash.as_str()));
+    }
+    // Dropping the transaction without committing rolls it back.
+    if update.exec(&txn).await?.rows_affected != 1 {
+        return Ok(false);
+    }
     // A new password must also cut off any API keys and refresh tokens issued under the
     // old one, in the same transaction so that none survive a partial failure.
-    revoke_credentials(&txn, user_id).await?;
+    revoke_credentials(&txn, account.id).await?;
     txn.commit().await?;
-    Ok(())
+    Ok(true)
+}
+
+/// Records a login for `account` as it was read, only if nothing has logged in to it or
+/// changed its password since: how a login link is used up, so that it works once even when
+/// it is sent twice at the same moment. `false` if another request got there first.
+pub(crate) async fn claim_login(
+    db: &DatabaseConnection,
+    account: &user::Model,
+) -> Result<bool, AdminError> {
+    let update = user::Entity::update_many()
+        .col_expr(user::Column::LastLogin, Expr::value(chrono::Utc::now()))
+        .filter(user::Column::Id.eq(account.id))
+        .filter(user::Column::PasswordHash.eq(account.password_hash.as_str()));
+    let update = match account.last_login {
+        Some(at) => update.filter(user::Column::LastLogin.eq(at)),
+        None => update.filter(user::Column::LastLogin.is_null()),
+    };
+    Ok(update.exec(db).await?.rows_affected == 1)
+}
+
+/// Whether `error` is the database refusing a second row with the same unique value, as when
+/// two requests make the same account at once.
+#[cfg(feature = "magic-link")]
+pub(crate) fn is_duplicate(error: &AdminError) -> bool {
+    matches!(
+        error,
+        AdminError::Db(db) if matches!(db.sql_err(), Some(SqlErr::UniqueConstraintViolation(_)))
+    )
 }
 
 /// Deletes an account's API keys and refresh tokens, so nothing issued earlier works again.

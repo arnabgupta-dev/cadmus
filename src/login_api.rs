@@ -632,34 +632,14 @@ pub(crate) async fn link_verify(
         .auth
         .open::<LinkClaims>(LINK_PURPOSE, body.token.trim())
         .ok_or_else(invalid_link)?;
-    let username = match &claims.sub {
-        Some(username) => {
-            let account = crate::users::find_account(&db, username).await?;
-            // Any login since the link was made, including through this link, retires it.
-            account
-                .filter(|account| crate::login::last_login_print(account) == claims.seen)
-                .ok_or_else(invalid_link)?
-                .username
-        }
-        // Someone allowed to sign up, who proved the address is theirs.
-        None => match crate::users::find_by_email(&db, &claims.email).await? {
-            Some(account) => account.username,
-            None if state.auth.methods.signup_allows(&claims.email) => {
-                crate::users::signup(
-                    &db,
-                    &claims.email,
-                    None,
-                    None,
-                    &state.auth.methods.signup_groups,
-                    false,
-                    "API login link",
-                )
-                .await?
-                .username
-            }
-            None => return Err(invalid_link().into()),
-        },
+    let link = crate::login::Link {
+        sub: claims.sub.as_deref(),
+        email: &claims.email,
+        seen: &claims.seen,
     };
+    let username = crate::login::link_account(&db, &state.auth.methods, link, false)
+        .await?
+        .ok_or_else(invalid_link)?;
     Ok(finish(&state, &username).await?)
 }
 
@@ -827,7 +807,10 @@ pub(crate) async fn password_reset(
         .await?
         .filter(|account| account.is_active && fingerprint(&account.password_hash) == claims.pw)
         .ok_or_else(invalid_link)?;
-    crate::users::change_password(&db, &account.username, &password).await?;
+    // Only if the password is still the one the link was made for: the link works once.
+    if !crate::users::change_password_from(&db, &account, &password).await? {
+        return Err(invalid_link().into());
+    }
     tracing::info!(username = %account.username, "password reset by e-mail, through the API");
     Ok(StatusCode::NO_CONTENT)
 }

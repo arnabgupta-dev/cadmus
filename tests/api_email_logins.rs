@@ -380,3 +380,61 @@ async fn the_api_documentation_lists_the_links_for_apps() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_link_works_once_even_sent_many_times_at_once() {
+    let site = site(|_| {}).await;
+    let at_once = |path: &'static str, body: Value| {
+        let tasks: Vec<_> = (0..10)
+            .map(|_| {
+                let (app, body) = (site.app.clone(), body.clone());
+                tokio::spawn(async move {
+                    let request = Request::post(path)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap();
+                    app.oneshot(request).await.unwrap().status()
+                })
+            })
+            .collect();
+        async move {
+            let mut ok = 0;
+            for task in tasks {
+                if task.await.unwrap().is_success() {
+                    ok += 1;
+                }
+            }
+            ok
+        }
+    };
+
+    // A login link for an account, and one that signs someone up.
+    site.post("/api/auth/link", json!({"email": "ada@acme.com"}))
+        .await;
+    let token = token_in(&site.outbox.nth(0).await, "/login/link");
+    assert_eq!(
+        at_once("/api/auth/link/verify", json!({"token": token})).await,
+        1
+    );
+    site.post("/api/auth/link", json!({"email": "bea@acme.com"}))
+        .await;
+    let token = token_in(&site.outbox.nth(1).await, "/login/link");
+    assert_eq!(
+        at_once("/api/auth/link/verify", json!({"token": token})).await,
+        1
+    );
+    let (status, _) = site
+        .post("/api/auth/link/verify", json!({"token": token}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "not later either");
+
+    // A password reset link.
+    site.post(
+        "/api/auth/password/forgot",
+        json!({"email": "ada@acme.com"}),
+    )
+    .await;
+    let token = token_in(&site.outbox.nth(2).await, "/password/reset");
+    let body = json!({"token": token, "password": "a long enough password"});
+    assert_eq!(at_once("/api/auth/password/reset", body).await, 1);
+}

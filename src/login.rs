@@ -490,35 +490,78 @@ async fn link_use(
         .accounts
         .as_ref()
         .ok_or_else(|| AdminError::Config("login links need the built-in accounts".into()))?;
-    let username = match &claims.sub {
-        Some(username) => {
-            let account = users::find_account(db, username).await?;
-            // Any login since the link was made, including through this link, retires it.
-            match account.filter(|a| last_login_print(a) == claims.seen) {
-                Some(account) => account.username,
-                None => return expired_link(&state),
-            }
-        }
-        // Someone allowed to sign up; they proved the address is theirs.
-        None => match users::find_by_email(db, &claims.email).await? {
-            Some(account) => account.username,
-            None if state.auth.methods.signup_allows(&claims.email) => {
-                users::signup(
-                    db,
-                    &claims.email,
-                    None,
-                    None,
-                    &state.auth.methods.signup_groups,
-                    true,
-                    "login link",
-                )
-                .await?
-                .username
-            }
-            None => return expired_link(&state),
-        },
+    let link = Link {
+        sub: claims.sub.as_deref(),
+        email: &claims.email,
+        seen: &claims.seen,
+    };
+    let Some(username) = link_account(db, &state.auth.methods, link, true).await? else {
+        return expired_link(&state);
     };
     complete(&state, jar, &username, false).await
+}
+
+/// What a login link, of the admin or of the API, names.
+#[cfg(feature = "magic-link")]
+pub(crate) struct Link<'a> {
+    /// The account, or `None` for someone allowed to sign up.
+    pub(crate) sub: Option<&'a str>,
+    pub(crate) email: &'a str,
+    /// The account's last login when the link was made.
+    pub(crate) seen: &'a str,
+}
+
+/// The account a login link logs in to, using the link up; `None` if it is not good any more.
+///
+/// Any login since the link was made, including through this link, retires it. A link for
+/// someone allowed to sign up makes their account; if the account exists by then (made by an
+/// administrator, or by another copy of the link), the link logs in to it only if nothing ever
+/// has. Either way, two requests with one link at the same moment cannot both get in.
+#[cfg(feature = "magic-link")]
+pub(crate) async fn link_account(
+    db: &sea_orm::DatabaseConnection,
+    methods: &crate::oauth::Methods,
+    claims: Link<'_>,
+    staff: bool,
+) -> Result<Option<String>, AdminError> {
+    let account = match claims.sub {
+        Some(username) => users::find_account(db, username)
+            .await?
+            .filter(|a| last_login_print(a) == claims.seen),
+        // Someone allowed to sign up; they proved the address is theirs.
+        None => match users::find_by_email(db, claims.email).await? {
+            Some(account) => Some(account).filter(|a| a.last_login.is_none()),
+            None if methods.signup_allows(claims.email) => {
+                let made = users::signup(
+                    db,
+                    claims.email,
+                    None,
+                    None,
+                    &methods.signup_groups,
+                    staff,
+                    if staff {
+                        "login link"
+                    } else {
+                        "API login link"
+                    },
+                )
+                .await;
+                match made {
+                    Ok(account) => Some(account),
+                    // Another request with this link made it a moment ago.
+                    Err(error) if users::is_duplicate(&error) => None,
+                    Err(error) => return Err(error),
+                }
+            }
+            None => None,
+        },
+    };
+    let Some(account) = account else {
+        return Ok(None);
+    };
+    Ok(users::claim_login(db, &account)
+        .await?
+        .then_some(account.username))
 }
 
 /// What a password reset link stands for.
@@ -669,8 +712,10 @@ async fn reset_submit(
         .accounts
         .as_ref()
         .ok_or_else(|| AdminError::Config("password resets need the built-in accounts".into()))?;
-    match users::change_password(db, &account.username, &form.password).await {
-        Ok(()) => {}
+    // Only if the password is still the one the link was made for: the link works once.
+    match users::change_password_from(db, &account, &form.password).await {
+        Ok(true) => {}
+        Ok(false) => return expired_reset(&state),
         Err(AdminError::BadInput { message, .. }) => return again(capitalised(&message)),
         Err(other) => return Err(other),
     }
@@ -822,10 +867,20 @@ async fn invite_accept(
             .accounts
             .as_ref()
             .ok_or_else(|| AdminError::Config("invitations need the built-in accounts".into()))?;
-        match users::change_password(db, &account.username, &form.password).await {
-            Ok(()) => {}
+        // Only if the password is still the one the invitation was made for: it works once.
+        match users::change_password_from(db, &account, &form.password).await {
+            Ok(true) => {}
+            Ok(false) => return expired_invite(&state),
             Err(AdminError::BadInput { message, .. }) => return again(capitalised(&message)),
             Err(other) => return Err(other),
+        }
+    } else {
+        let db = state
+            .accounts
+            .as_ref()
+            .ok_or_else(|| AdminError::Config("invitations need the built-in accounts".into()))?;
+        if !users::claim_login(db, &account).await? {
+            return expired_invite(&state);
         }
     }
     tracing::info!(username = %account.username, "invitation accepted");

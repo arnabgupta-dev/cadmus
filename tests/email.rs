@@ -821,3 +821,136 @@ async fn accounts_without_a_password_manage_two_factor_with_codes() {
     assert_eq!(off.status, StatusCode::SEE_OTHER, "{}", off.body);
     assert!(off.location().ends_with("notice=two_factor_off"));
 }
+
+/// Sends `body` to `path` `times` times at once; the replies, in no particular order.
+async fn at_once(app: &Router, path: &str, bodies: Vec<String>) -> Vec<Reply> {
+    let tasks: Vec<_> = bodies
+        .into_iter()
+        .map(|body| {
+            let (app, path) = (app.clone(), path.to_owned());
+            tokio::spawn(async move { post(&app, &path, &body, None).await })
+        })
+        .collect();
+    let mut replies = Vec::new();
+    for task in tasks {
+        replies.push(task.await.unwrap());
+    }
+    replies
+}
+
+fn logged_in(replies: &[Reply]) -> usize {
+    replies
+        .iter()
+        .filter(|reply| reply.cookie("admin_token").is_some())
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_link_sent_many_times_at_once_logs_in_once() {
+    let site = site(|_| {}).await;
+    post(&site.app, "/admin/login/link", "email=ada%40acme.com", None).await;
+    let path = link_path(&site.outbox.nth(0).await);
+    let replies = at_once(&site.app, &path, vec![String::new(); 20]).await;
+    assert_eq!(logged_in(&replies), 1);
+    for reply in replies.iter().filter(|r| r.cookie("admin_token").is_none()) {
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert!(reply.body.contains("expired or was already used"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_up_link_makes_one_account_and_logs_in_once() {
+    let site = site(|s| s.auth.signup = Signup::Domains(vec!["acme.com".into()])).await;
+    post(&site.app, "/admin/login/link", "email=new%40acme.com", None).await;
+    let path = link_path(&site.outbox.nth(0).await);
+
+    let replies = at_once(&site.app, &path, vec![String::new(); 10]).await;
+    assert_eq!(logged_in(&replies), 1);
+    for reply in replies.iter().filter(|r| r.cookie("admin_token").is_none()) {
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    }
+    assert!(account(&site.db, "new@acme.com").await.is_some());
+
+    // Used up: once the account exists and has logged in, the link is just a used link.
+    let again = post(&site.app, &path, "", None).await;
+    assert_eq!(again.status, StatusCode::BAD_REQUEST);
+    assert!(again.cookie("admin_token").is_none());
+}
+
+#[tokio::test]
+async fn a_sign_up_link_logs_in_to_an_account_made_meanwhile_only_once() {
+    let site = site(|s| s.auth.signup = Signup::Domains(vec!["acme.com".into()])).await;
+    post(&site.app, "/admin/login/link", "email=new%40acme.com", None).await;
+    post(&site.app, "/admin/login/link", "email=new%40acme.com", None).await;
+    let (first, second) = (
+        link_path(&site.outbox.nth(0).await),
+        link_path(&site.outbox.nth(1).await),
+    );
+    // The first makes the account; the second, asked for before it existed, cannot get in.
+    assert!(
+        post(&site.app, &first, "", None)
+            .await
+            .cookie("admin_token")
+            .is_some()
+    );
+    let late = post(&site.app, &second, "", None).await;
+    assert_eq!(late.status, StatusCode::BAD_REQUEST);
+    assert!(late.cookie("admin_token").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_password_reset_link_sent_many_times_at_once_changes_the_password_once() {
+    let site = site(|_| {}).await;
+    post(
+        &site.app,
+        "/admin/password/reset",
+        "email=ada%40acme.com",
+        None,
+    )
+    .await;
+    let path = link_path(&site.outbox.nth(0).await);
+    let bodies = (0..8)
+        .map(|i| format!("password=new-secret-{i}&password2=new-secret-{i}"))
+        .collect();
+    let replies = at_once(&site.app, &path, bodies).await;
+    // The replies are in the order of the requests, so the winner's password is known.
+    let won: Vec<usize> = (0..replies.len())
+        .filter(|&i| replies[i].body.contains("Your password is changed"))
+        .collect();
+    assert_eq!(won.len(), 1);
+    for reply in replies
+        .iter()
+        .filter(|r| !r.body.contains("Your password is changed"))
+    {
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    }
+    let password = format!("new-secret-{}", won[0]);
+    assert!(
+        log_in(&site.app, "ada", &password)
+            .await
+            .cookie("admin_token")
+            .is_some()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_invitation_sent_many_times_at_once_is_accepted_once() {
+    let site = site(|_| {}).await;
+    let (session, csrf) = superuser_session(&site).await;
+    let created = post(
+        &site.app,
+        "/admin/auth/users/new",
+        &format!(
+            "_csrf={csrf}&username=grace&email=grace%40acme.com&is_active=true&is_staff=true&invite=true"
+        ),
+        Some(&session),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::SEE_OTHER, "{}", created.body);
+    let path = link_path(&site.outbox.nth(0).await);
+    let bodies = (0..8)
+        .map(|i| format!("password=grace-secret-{i}&password2=grace-secret-{i}"))
+        .collect();
+    let replies = at_once(&site.app, &path, bodies).await;
+    assert_eq!(logged_in(&replies), 1);
+}
