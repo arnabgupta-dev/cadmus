@@ -215,7 +215,9 @@ pub trait RateLimitStore: Send + Sync {
 }
 
 /// Beyond this many callers, those whose allowance is full again are forgotten; if that is
-/// not enough, all are. It bounds memory when someone sprays addresses.
+/// not enough, so is the half of the rest closest to a full allowance. It bounds memory when
+/// someone sprays addresses, without letting the spray clear the callers that are being held
+/// back: those are furthest from a full allowance, so they are the last to go.
 const MAX_TRACKED: usize = 100_000;
 
 /// Counters in this process's memory: the default [`RateLimitStore`]. A restart clears them,
@@ -253,7 +255,7 @@ impl MemoryStore {
         if full_at.len() >= MAX_TRACKED && !full_at.contains_key(key) {
             full_at.retain(|_, at| *at > now);
             if full_at.len() >= MAX_TRACKED {
-                full_at.clear();
+                forget_nearest_full(&mut full_at);
             }
         }
         let current = full_at
@@ -290,6 +292,20 @@ impl MemoryStore {
 impl RateLimitStore for MemoryStore {
     async fn hit(&self, key: &str, rate: Rate) -> Result<Decision, AdminError> {
         Ok(self.hit_at(key, rate, Instant::now()))
+    }
+}
+
+/// Forgets half the callers: those whose allowance will be full again soonest, who lose the
+/// least by being forgotten.
+fn forget_nearest_full(full_at: &mut HashMap<String, Instant>) {
+    let mut callers: Vec<(&String, Instant)> = full_at.iter().map(|(k, at)| (k, *at)).collect();
+    let half = callers.len() / 2;
+    // Only which half each falls in matters, not the order: O(n) rather than a sort. By key
+    // rather than by time, so that callers with the same time cannot all stay.
+    callers.select_nth_unstable_by_key(half, |&(_, at)| at);
+    let forget: Vec<String> = callers[..half].iter().map(|(k, _)| (*k).clone()).collect();
+    for key in forget {
+        full_at.remove(&key);
     }
 }
 
@@ -765,6 +781,24 @@ mod tests {
         // After the whole period, the whole allowance.
         let full = store.hit_at("a", rate, start + Duration::from_secs(120));
         assert_eq!(full.remaining, 2);
+    }
+
+    #[test]
+    fn a_spray_of_new_callers_does_not_free_those_held_back() {
+        let store = MemoryStore::new();
+        let rate = Rate::per_minute(3);
+        let now = Instant::now();
+        for _ in 0..3 {
+            assert!(store.hit_at("held", rate, now).allowed);
+        }
+        assert!(!store.hit_at("held", rate, now).allowed);
+        // Enough one-off callers to fill the store, all still counted (their allowance is not
+        // full again yet), and then some.
+        for i in 0..MAX_TRACKED + 10 {
+            assert!(store.hit_at(&format!("spray{i}"), rate, now).allowed);
+        }
+        assert!(store.full_at.lock().unwrap().len() <= MAX_TRACKED / 2 + 11);
+        assert!(!store.hit_at("held", rate, now).allowed);
     }
 
     #[test]
