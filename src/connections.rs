@@ -30,13 +30,16 @@ pub(crate) struct Limits {
     pub(crate) header_timeout: Option<Duration>,
     /// How long a connection may wait for each later request's headers, idle time included.
     pub(crate) idle_timeout: Option<Duration>,
+    /// How long shutting down waits for requests in progress before closing their
+    /// connections anyway.
+    pub(crate) shutdown_timeout: Option<Duration>,
 }
 
 /// How often the log says that the connection limit was reached, at most.
 const FULL_WARNING_EVERY: Duration = Duration::from_secs(60);
 
 /// Serves `router` on `listener` until `shutdown` finishes, then waits for the requests in
-/// progress.
+/// progress, for at most `limits.shutdown_timeout`; connections still open then are closed.
 ///
 /// At the connection limit, open connections are asked to close once their current request
 /// is answered, idle ones at once, so that connections kept open for later requests do not
@@ -51,6 +54,8 @@ pub(crate) async fn serve(
     let permits = Arc::new(Semaphore::new(limits.max as usize));
     // A change asks every connection to close when it is next idle.
     let (close, _) = watch::channel(());
+    // A change closes every connection at once, whatever it is doing.
+    let (kill, _) = watch::channel(());
     let mut shutdown = pin!(shutdown);
     let mut warned: Option<Instant> = None;
     loop {
@@ -91,13 +96,30 @@ pub(crate) async fn serve(
             router.clone(),
             limits,
             close.subscribe(),
+            kill.subscribe(),
             permit,
         ));
     }
     drop(listener);
     close.send_replace(());
     // Each connection holds a permit until it closes: all of them back means all are done.
-    let _ = permits.acquire_many(limits.max).await;
+    let all_closed = permits.acquire_many(limits.max);
+    let Some(deadline) = limits.shutdown_timeout else {
+        let _ = all_closed.await;
+        return;
+    };
+    if tokio::time::timeout(deadline, all_closed).await.is_err() {
+        let open = limits.max as usize - permits.available_permits();
+        tracing::warn!(
+            connections = open,
+            shutdown_timeout_secs = deadline.as_secs_f32(),
+            "requests still in progress at the shutdown deadline: closing their connections"
+        );
+        kill.send_replace(());
+        // Closing is immediate; this only lets the connection tasks see it.
+        let _ =
+            tokio::time::timeout(Duration::from_secs(1), permits.acquire_many(limits.max)).await;
+    }
 }
 
 /// Serves one connection, holding `permit` until it closes.
@@ -107,6 +129,7 @@ async fn connection(
     router: Router,
     limits: Limits,
     mut close: watch::Receiver<()>,
+    mut kill: watch::Receiver<()>,
     permit: OwnedSemaphorePermit,
 ) {
     let started = Arc::new(AtomicBool::new(false));
@@ -151,6 +174,10 @@ async fn connection(
             _ = close.changed(), if !closing => {
                 closing = true;
                 conn.as_mut().graceful_shutdown();
+            }
+            _ = kill.changed() => {
+                tracing::debug!(%address, "connection closed at the shutdown deadline");
+                break;
             }
             () = &mut first_request, if !started.load(Ordering::Relaxed) => {
                 // The headers may have arrived just now.
@@ -202,6 +229,13 @@ mod tests {
                     "finally"
                 }),
             )
+            .route(
+                "/stuck",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_secs(600)).await;
+                    "never"
+                }),
+            )
     }
 
     /// Serves on a free port; sending on the returned channel shuts the server down, and the
@@ -227,6 +261,7 @@ mod tests {
             max,
             header_timeout: Some(Duration::from_millis(header_ms)),
             idle_timeout: Some(Duration::from_millis(idle_ms)),
+            shutdown_timeout: Some(Duration::from_secs(5)),
         }
     }
 
@@ -354,5 +389,26 @@ mod tests {
             .expect("the server did not stop after its last request")
             .unwrap();
         assert!(TcpStream::connect(address).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn shutting_down_closes_what_is_left_at_the_deadline() {
+        let mut limits = limits(10, 1_000, 1_000);
+        limits.shutdown_timeout = Some(Duration::from_millis(300));
+        let (address, stop, server) = start(limits).await;
+        let mut stuck = TcpStream::connect(address).await.unwrap();
+        stuck
+            .write_all(b"GET /stuck HTTP/1.1\r\nhost: test\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stop.send(()).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .expect("the server stopped at its deadline")
+            .unwrap();
+        // The stuck request's connection is closed, without an answer.
+        assert!(response(&mut stuck).await.is_none());
     }
 }

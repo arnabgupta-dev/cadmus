@@ -74,6 +74,7 @@ pub struct App {
     header_timeout: Option<Duration>,
     idle_timeout: Option<Duration>,
     max_connections: u32,
+    shutdown_timeout: Option<Duration>,
     cors_origins: Vec<String>,
     hsts: Option<Duration>,
     compress_api: bool,
@@ -134,6 +135,7 @@ impl App {
             header_timeout: Some(crate::settings::HEADER_TIMEOUT_DEFAULT),
             idle_timeout: Some(crate::settings::IDLE_TIMEOUT_DEFAULT),
             max_connections: crate::settings::MAX_CONNECTIONS_DEFAULT,
+            shutdown_timeout: Some(crate::settings::SHUTDOWN_TIMEOUT_DEFAULT),
             cors_origins: Vec::new(),
             hsts: Some(crate::settings::HSTS_DEFAULT),
             compress_api: true,
@@ -249,6 +251,7 @@ impl App {
         app.request_timeout = server.request_timeout.filter(|limit| !limit.is_zero());
         app.header_timeout = server.header_timeout.filter(|limit| !limit.is_zero());
         app.idle_timeout = server.idle_timeout.filter(|limit| !limit.is_zero());
+        app.shutdown_timeout = server.shutdown_timeout.filter(|limit| !limit.is_zero());
         app = app
             .max_connections(server.max_connections)
             .map_err(|e| setting_error("server.max_connections", e))?;
@@ -361,6 +364,7 @@ impl App {
     /// | `HEADER_TIMEOUT_SECS` | Longest a new connection may take to send its first request's headers; `0` for no limit (default 30) |
     /// | `IDLE_TIMEOUT_SECS` | Longest a kept-alive connection may wait for its next request; `0` for no limit (default 620) |
     /// | `MAX_CONNECTIONS` | Most connections open at once (default 1000) |
+    /// | `SHUTDOWN_TIMEOUT_SECS` | Longest shutting down waits for requests in progress; `0` for no limit (default 25) |
     /// | `CORS_ALLOWED_ORIGINS` | Origins whose pages may call the app from a browser, comma-separated, or `*` (default: none) |
     /// | `HSTS_MAX_AGE_SECS` | How long browsers keep to HTTPS for the site; `0` to not send HSTS (default a year) |
     /// | `COMPRESS_API` | `false` to not compress REST API responses (default `true`) |
@@ -398,6 +402,7 @@ impl App {
                 Self::header_timeout as fn(Self, Option<Duration>) -> Self,
             ),
             ("IDLE_TIMEOUT_SECS", Self::idle_timeout),
+            ("SHUTDOWN_TIMEOUT_SECS", Self::shutdown_timeout),
         ] {
             if let Ok(text) = std::env::var(variable) {
                 let secs = text.parse::<u64>().map_err(|_| {
@@ -554,6 +559,18 @@ impl App {
     #[must_use]
     pub fn idle_timeout(mut self, limit: Option<Duration>) -> Self {
         self.idle_timeout = limit.filter(|limit| !limit.is_zero());
+        self
+    }
+
+    /// How long `serve`, once told to stop, waits for requests in progress before closing
+    /// their connections anyway; `None` to wait for as long as they take. The default is 25
+    /// seconds, within the 30 that Kubernetes allows before it kills the process.
+    ///
+    /// Whatever stops the server must allow at least this long: `docker stop` allows 10
+    /// seconds unless given `--time`, and systemd 90 (`TimeoutStopSec`).
+    #[must_use]
+    pub fn shutdown_timeout(mut self, limit: Option<Duration>) -> Self {
+        self.shutdown_timeout = limit.filter(|limit| !limit.is_zero());
         self
     }
 
@@ -1499,6 +1516,7 @@ impl App {
             max: self.max_connections,
             header_timeout: self.header_timeout,
             idle_timeout: self.idle_timeout,
+            shutdown_timeout: self.shutdown_timeout,
         };
         crate::connections::serve(listener, router, limits, shutdown_signal()).await;
         Ok(())

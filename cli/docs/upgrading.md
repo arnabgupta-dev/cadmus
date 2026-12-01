@@ -52,6 +52,8 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   idle seconds (`server.idle_timeout`), and at most 1000 are open at once
   (`server.max_connections`); see [Deploying](deploying.md). Behind a load balancer, keep
   `idle_timeout` longer than the balancer's own. `ServerSettings` has new fields.
+- **Shutting down waits at most 25 seconds** for requests in progress
+  (`server.shutdown_timeout`; `None` waits for as long as they take, as before).
 - **Behind more than one proxy** (a CDN, then a load balancer), set
   `server.client_ip_proxies` (or `AuthConfig::client_ip_proxies`) to how many there are, or
   every client is counted as your CDN; see

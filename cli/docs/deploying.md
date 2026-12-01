@@ -53,7 +53,10 @@ export SECRET_KEY=...
 - **Compression** of REST API responses (see [Compression](#compression)).
 - **Cross-origin access (CORS)** is off until you set `server.cors_origins`.
 - **Graceful shutdown** on Ctrl-C and on the stop signal sent by `docker stop`, systemd
-  and Kubernetes: requests in progress finish first.
+  and Kubernetes: requests in progress finish first, for up to 25 seconds
+  (`server.shutdown_timeout`; `None` for as long as they take), and connections still busy
+  then are closed, with a line in the log. Kubernetes allows 30 seconds before it kills the
+  process; `docker stop` only 10 unless given `--time 30`.
 - **Health check:** `/` answers `503` when the database is down (see [Settings](settings.md)).
 
 ## Before going live

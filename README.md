@@ -855,7 +855,8 @@ A generated project is ready to run behind HTTPS as it is:
 - **Cross-origin access (CORS)** is off. To let a browser app on another domain call the API,
   set `server.cors_origins: vec!["https://app.example.com".into()]` (or `"*"`). Such apps use
   a token or key; the login cookie is never accepted from another domain.
-- **Graceful shutdown** on Ctrl-C.
+- **Graceful shutdown** on Ctrl-C and on the stop signal: requests in progress finish first,
+  for up to 25 seconds (`server.shutdown_timeout`).
 
 Before going live:
 
@@ -939,7 +940,7 @@ And the `cadmus` command:
 |---|---|
 | `secret_key` | signs login tokens; at least 32 bytes (`cadmus secret` prints one) |
 | `database` | `url`, `max_connections`, `min_connections`, `acquire_timeout` |
-| `server` | `bind` (`127.0.0.1:3000`), `request_timeout` (30 s; `None` for no limit), `header_timeout` (30 s), `idle_timeout` (620 s), `max_connections` (1000), `cors_origins`, `client_ip_header`, `client_ip_proxies` (1), `public_url` |
+| `server` | `bind` (`127.0.0.1:3000`), `request_timeout` (30 s; `None` for no limit), `header_timeout` (30 s), `idle_timeout` (620 s), `max_connections` (1000), `shutdown_timeout` (25 s), `cors_origins`, `client_ip_header`, `client_ip_proxies` (1), `public_url` |
 | `auth` | `methods` (password), `signup`, `signup_groups`, `token_lifetime` (1 h), `refresh_lifetime` (30 days), `totp_required`, `cookie_secure` (`true`), `login_max_attempts` (5), `login_lockout` (5 min), `api_keys` (`true`), `app` (`url`, `redirect_uris`, `links`) |
 | `admin` | `path` (`/admin`), `site_title`, `accent_color`, `logo_url`, `theme`, `custom_css_url`, `footer_text`, `page_size` (25), `nav_links`, `web_fonts`, `template_dir` |
 | `api` | `path` (`/api`) |
@@ -1004,6 +1005,7 @@ in `.env`.
 | `HEADER_TIMEOUT_SECS` | Longest a new connection may take to send its first request's headers; `0` for no limit | `30` |
 | `IDLE_TIMEOUT_SECS` | Longest a kept-alive connection may wait for its next request; `0` for no limit | `620` |
 | `MAX_CONNECTIONS` | Most connections open at once | `1000` |
+| `SHUTDOWN_TIMEOUT_SECS` | Longest shutting down waits for requests in progress; `0` for no limit | `25` |
 | `CORS_ALLOWED_ORIGINS` | Origins allowed to call the app from a browser | none |
 | `LOG_LEVEL` | `error`, `warn`, `info`, `debug` (adds SQL statements) or `trace` | `info` |
 | `ADMIN_BASE_PATH`, `API_BASE_PATH` | Address prefixes | `/admin`, `/api` |
