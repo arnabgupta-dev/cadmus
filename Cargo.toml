@@ -107,4 +107,4 @@ tokio = { version = "1.54.1", features = ["full"] }
 tower = { version = "0.5.3", features = ["util"] }
 
 [workspace]
-members = ["cli", "site"]
+members = ["cli", "site", "bench"]

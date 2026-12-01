@@ -134,6 +134,17 @@ jobs:
             cargo clippy -p cadmus --no-default-features --features "$set" --locked
           done
 
+  bench:
+    name: Benchmarks build and run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Shared runners are too noisy to measure on: this only checks that the suite works.
+      - run: cargo bench -p cadmus-bench --no-run --locked
+      - run: cargo run -p cadmus-bench --locked -- run --quick
+
   mcp:
     name: Hosted MCP server
     runs-on: ubuntu-latest

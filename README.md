@@ -1077,6 +1077,9 @@ TEST_DATABASE_URL=postgres://postgres:test@localhost:5432/postgres cargo test
 # or on MySQL (each test gets its own database)
 docker run -d --rm -e MYSQL_ROOT_PASSWORD=test -p 3306:3306 mysql:8.4
 TEST_DATABASE_URL=mysql://root:test@localhost:3306/mysql cargo test
+
+# benchmarks: latency under load and capacity (see bench/README.md)
+cargo run -p cadmus-bench --release -- run --capacity
 ```
 
 ## Feedback
