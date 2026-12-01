@@ -97,7 +97,10 @@ Large files can be sent in pieces, and the upload continues after a dropped conn
 2. `PATCH /api/uploads/{id}` with the header `Upload-Offset: N` and the next bytes, in
    order. A wrong offset gets `409` with the right one.
 3. `GET /api/uploads/{id}` tells how much has arrived: that is where a client resumes.
-4. The piece that completes the file answers `201` with the file's record.
+4. The piece that completes the file answers `201` with the file's record. If that answer
+   is lost and `GET` still shows every byte arrived, send an empty `PATCH` at the final
+   offset: the same record comes back. If `GET` answers `404`, the upload finished and was
+   tidied up; the file is the newest of yours in `GET /api/files`.
 5. `DELETE /api/uploads/{id}` cancels.
 
 Uploads survive server restarts and can continue on another server. Stored names are chosen

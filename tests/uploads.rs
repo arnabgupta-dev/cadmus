@@ -509,3 +509,110 @@ async fn uploads_require_authentication_and_configuration() {
     #[cfg(not(feature = "s3"))]
     assert!(Storage::from_url("s3://bucket/prefix", Vec::new()).is_err());
 }
+
+/// The state a completion leaves when it is cut off after recording the file but before
+/// tidying up: the client never got its answer, and asks again with an empty final chunk.
+#[tokio::test]
+async fn completing_again_after_a_lost_answer_returns_the_file_and_keeps_its_bytes() {
+    use axum::body::Bytes;
+    use cadmus::Progress;
+    use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel};
+
+    let db = database().await;
+    let uploads = Uploads::new(db.clone(), Storage::memory());
+    // Only for the tables and the account.
+    let _ = router(&db, uploads.clone(), true).await;
+
+    let started = uploads
+        .begin("a.txt", "text/plain", 5, "root")
+        .await
+        .unwrap();
+    let Progress::Complete(file) = uploads
+        .append(&started.id, 0, Bytes::from_static(b"hello"))
+        .await
+        .unwrap()
+    else {
+        panic!("one chunk completes it");
+    };
+    // Put back what the tidying-up removes: the session, all received, and its chunk.
+    let mut left = started.clone().into_active_model();
+    left.received = sea_orm::Set(5);
+    left.parts = sea_orm::Set("0".into());
+    left.insert(&db).await.unwrap();
+    let chunk = format!("uploads/{}/{:020}", started.id, 0);
+    uploads
+        .storage()
+        .put(&chunk, Bytes::from_static(b"hello"))
+        .await
+        .unwrap();
+
+    let again = uploads.append(&started.id, 5, Bytes::new()).await.unwrap();
+    let Progress::Complete(same) = again else {
+        panic!("the retry completes");
+    };
+    assert_eq!(same.id, file.id);
+    let stored = uploads
+        .storage()
+        .get(&file.key)
+        .await
+        .expect("the bytes are kept");
+    assert_eq!(&stored.bytes().await.unwrap()[..], b"hello");
+    // Tidied up this time.
+    assert!(
+        cadmus::session::Entity::find_by_id(started.id.clone())
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(uploads.storage().get(&chunk).await.is_err());
+}
+
+/// Every byte has arrived, and several requests complete the upload at the same moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn completions_racing_each_other_keep_the_files_bytes() {
+    use axum::body::Bytes;
+    use cadmus::Progress;
+    use sea_orm::{ActiveModelTrait, IntoActiveModel};
+
+    let db = database().await;
+    let uploads = Uploads::new(db.clone(), Storage::memory());
+    // Only for the tables and the account.
+    let _ = router(&db, uploads.clone(), true).await;
+    let started = uploads
+        .begin("b.txt", "text/plain", 5, "root")
+        .await
+        .unwrap();
+    let mut all_in = started.clone().into_active_model();
+    all_in.received = sea_orm::Set(5);
+    all_in.parts = sea_orm::Set("0".into());
+    all_in.update(&db).await.unwrap();
+    let chunk = format!("uploads/{}/{:020}", started.id, 0);
+    uploads
+        .storage()
+        .put(&chunk, Bytes::from_static(b"world"))
+        .await
+        .unwrap();
+
+    let tasks: Vec<_> = (0..6)
+        .map(|_| {
+            let (uploads, id) = (uploads.clone(), started.id.clone());
+            tokio::spawn(async move { uploads.append(&id, 5, Bytes::new()).await })
+        })
+        .collect();
+    let mut files = Vec::new();
+    for task in tasks {
+        // A request that starts after another has tidied up finds no upload any more.
+        if let Ok(Progress::Complete(file)) = task.await.unwrap() {
+            files.push(file);
+        }
+    }
+    assert!(!files.is_empty());
+    assert!(files.iter().all(|f| f.id == files[0].id), "one file");
+    let stored = uploads
+        .storage()
+        .get(&files[0].key)
+        .await
+        .expect("the bytes are kept");
+    assert_eq!(&stored.bytes().await.unwrap()[..], b"world");
+}

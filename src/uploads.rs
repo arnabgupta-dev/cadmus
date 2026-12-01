@@ -242,13 +242,24 @@ impl Uploads {
         match row.insert(&self.db).await {
             Ok(saved) => Ok(saved),
             Err(error) => {
-                // Do not leave bytes behind that no record points to.
-                if let Err(cleanup) = self.storage.delete(&key).await {
+                // Do not leave bytes behind that no record points to; but if a record does
+                // point to them (another completion of the same upload got there first), they
+                // are its bytes.
+                if matches!(self.file_by_key(&key).await, Ok(None))
+                    && let Err(cleanup) = self.storage.delete(&key).await
+                {
                     tracing::warn!(error = %cleanup, "could not remove orphaned object");
                 }
                 Err(error.into())
             }
         }
+    }
+
+    async fn file_by_key(&self, key: &str) -> Result<Option<file::Model>, AdminError> {
+        Ok(file::Entity::find()
+            .filter(file::Column::Key.eq(key))
+            .one(&self.db)
+            .await?)
     }
 
     /// Looks up a stored file's metadata.
@@ -382,6 +393,9 @@ impl Uploads {
     }
 
     /// Assembles the chunks into the final object and records the file.
+    ///
+    /// Safe to run again: a completion cut off after recording the file (so that its client
+    /// never got the answer and asks again), or racing another, returns the recorded file.
     async fn complete(&self, id: &str) -> Result<file::Model, AdminError> {
         let done = self.session(id).await?;
         let offsets: Vec<u64> = done
@@ -389,6 +403,10 @@ impl Uploads {
             .split(',')
             .filter_map(|text| text.parse().ok())
             .collect();
+        if let Some(saved) = self.file_by_key(&done.key).await? {
+            self.discard(&done.id, &offsets).await?;
+            return Ok(saved);
+        }
         let mut sink = self.storage.sink(&done.key);
         for offset in &offsets {
             let bytes = match self.storage.get(&part_key(id, *offset)).await {
@@ -413,27 +431,31 @@ impl Uploads {
                 size,
                 &done.created_by,
             )
-            .await
-            .map_err(|error| match error {
-                // Two completions raced; the other one owns the file.
-                AdminError::Db(db) if db.sql_err().is_some() => {
-                    AdminError::Conflict("this upload was already completed".into())
-                }
-                other => other,
-            })?;
+            .await;
+        let saved = match saved {
+            Ok(saved) => saved,
+            // Two completions raced, and the other recorded the file first.
+            Err(AdminError::Db(db)) if db.sql_err().is_some() => self
+                .file_by_key(&done.key)
+                .await?
+                .ok_or_else(|| AdminError::Conflict("this upload was already completed".into()))?,
+            Err(other) => return Err(other),
+        };
         self.discard(&done.id, &offsets).await?;
         Ok(saved)
     }
 
+    /// Removes an upload's chunks, then its session. In that order, a removal cut off halfway
+    /// leaves the session, so asking again finishes it, rather than chunks nothing lists.
     async fn discard(&self, id: &str, offsets: &[u64]) -> Result<(), AdminError> {
-        session::Entity::delete_by_id(id.to_owned())
-            .exec(&self.db)
-            .await?;
         for offset in offsets {
             if let Err(error) = self.storage.delete(&part_key(id, *offset)).await {
                 tracing::warn!(%error, "could not remove upload chunk");
             }
         }
+        session::Entity::delete_by_id(id.to_owned())
+            .exec(&self.db)
+            .await?;
         Ok(())
     }
 
