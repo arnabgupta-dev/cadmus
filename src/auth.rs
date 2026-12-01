@@ -933,7 +933,90 @@ pub(crate) struct Session {
     read_only: bool,
     /// Authenticated by an API key rather than a login.
     api_key: bool,
+    /// What the app's own authentication attached, for [`CurrentUser::data`].
+    data: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
+
+/// A request as the function given to [`crate::App::authenticate_with`] sees it.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AuthRequest {
+    /// The request method.
+    pub method: axum::http::Method,
+    /// The path, without the query string.
+    pub path: String,
+    /// The request headers, where the credentials are.
+    pub headers: HeaderMap,
+    /// The client's address, as the app works it out (see `server.client_ip_header`).
+    pub address: Option<IpAddr>,
+}
+
+/// Who a request is from, as decided by the function given to
+/// [`crate::App::authenticate_with`]: it is then treated like a request with an API key of
+/// that account.
+#[derive(Clone)]
+pub struct Authenticated {
+    username: String,
+    access: Option<Access>,
+    read_only: bool,
+    data: Option<Arc<dyn std::any::Any + Send + Sync>>,
+}
+
+impl std::fmt::Debug for Authenticated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Authenticated")
+            .field("username", &self.username)
+            .field("access", &self.access)
+            .field("read_only", &self.read_only)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Authenticated {
+    /// The request is from the account `username`, with the permissions
+    /// [`UserStore::access`] gives it (an account it does not know is refused).
+    #[must_use]
+    pub fn account(username: impl Into<String>) -> Self {
+        Self {
+            username: username.into(),
+            access: None,
+            read_only: false,
+            data: None,
+        }
+    }
+
+    /// Permissions for this request instead of the account's, such as those of a key scoped
+    /// to some models. `username` need not be an account then.
+    #[must_use]
+    pub fn access(mut self, access: Access) -> Self {
+        self.access = Some(access);
+        self
+    }
+
+    /// Only viewing is allowed, as with a read-only API key.
+    #[must_use]
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+
+    /// Something of yours for the handlers, such as the key's id and scopes; read it with
+    /// [`CurrentUser::data`].
+    #[must_use]
+    pub fn data<T: Send + Sync + 'static>(mut self, data: T) -> Self {
+        self.data = Some(Arc::new(data));
+        self
+    }
+}
+
+pub(crate) type AuthenticateFn = Arc<
+    dyn Fn(
+            AuthRequest,
+        )
+            -> futures_util::future::BoxFuture<'static, Result<Option<Authenticated>, AdminError>>
+        + Send
+        + Sync,
+>;
 
 /// How long after logging in an account counts as having just proved who it is, for
 /// changes that would otherwise ask for the password again.
@@ -959,11 +1042,22 @@ impl Session {
     /// Who sent the request: a login token, an API key (if `api_keys` are accepted here) or
     /// the session cookie. `None` if none of them is valid.
     async fn authenticate(
-        headers: &HeaderMap,
-        extensions: &axum::http::Extensions,
+        parts: &Parts,
         state: &AdminState,
         api_keys: bool,
     ) -> Result<Option<Self>, AdminError> {
+        let (headers, extensions) = (&parts.headers, &parts.extensions);
+        if api_keys && let Some(authenticate) = &state.authenticate {
+            let request = AuthRequest {
+                method: parts.method.clone(),
+                path: parts.uri.path().to_owned(),
+                headers: headers.clone(),
+                address: state.auth.client_ip(parts),
+            };
+            if let Some(found) = authenticate(request).await? {
+                return Self::from_app(state, found).await;
+            }
+        }
         match credentials(headers) {
             (_, Some(key)) if api_keys => {
                 Self::from_api_key(state, key, extensions.get::<CheckedApiKey>()).await
@@ -1005,6 +1099,28 @@ impl Session {
             issued_at: claims.iat,
             read_only: false,
             api_key: false,
+            data: None,
+        }))
+    }
+
+    /// The session for whom the app's own authentication found.
+    async fn from_app(
+        state: &AdminState,
+        found: Authenticated,
+    ) -> Result<Option<Self>, AdminError> {
+        let access = match found.access {
+            Some(access) => Some(access),
+            None => state.users.access(&found.username).await?,
+        };
+        Ok(access.map(|access| Self {
+            username: found.username,
+            access: state.restrict(access),
+            csrf: String::new(),
+            via_cookie: false,
+            issued_at: 0,
+            read_only: found.read_only,
+            api_key: true,
+            data: found.data,
         }))
     }
 
@@ -1039,6 +1155,7 @@ impl Session {
                 issued_at: 0,
                 read_only: owner.read_only,
                 api_key: true,
+                data: None,
             }))
     }
 
@@ -1135,7 +1252,7 @@ impl FromRequestParts<Arc<AdminState>> for Session {
             .starts_with(&format!("{}/", state.api_base));
         // API keys only work for the REST API (and your own routes): the admin pages, and
         // with them account management, need a login.
-        let session = Self::authenticate(&parts.headers, &parts.extensions, state, api).await;
+        let session = Self::authenticate(parts, state, api).await;
         let (bearer, api_key) = credentials(&parts.headers);
         let bearer = bearer.or(api_key);
         match session {
@@ -1206,9 +1323,19 @@ pub struct CurrentUser {
     read_only: bool,
     /// The session's CSRF token, for requests that came with the session cookie.
     csrf: Option<String>,
+    data: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl CurrentUser {
+    /// What the app's own authentication attached with [`Authenticated::data`], if it is a
+    /// `T`.
+    #[must_use]
+    pub fn data<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.data
+            .as_deref()
+            .and_then(|data| data.downcast_ref::<T>())
+    }
+
     /// The account's login name.
     #[must_use]
     pub fn username(&self) -> &str {
@@ -1295,9 +1422,7 @@ impl CurrentUser {
                     .into(),
             ));
         };
-        let Some(session) =
-            Session::authenticate(&parts.headers, &parts.extensions, &state, true).await?
-        else {
+        let Some(session) = Session::authenticate(parts, &state, true).await? else {
             return Ok(None);
         };
         if !parts.method.is_safe() {
@@ -1314,6 +1439,7 @@ impl CurrentUser {
             username: session.username,
             access: session.access,
             read_only: session.read_only,
+            data: session.data,
         }))
     }
 }

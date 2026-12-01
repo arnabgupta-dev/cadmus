@@ -87,6 +87,7 @@ pub struct App {
     mailer: Option<Arc<dyn crate::mail::Mailer>>,
     rate_limits: RateLimits,
     error_format: Option<crate::ErrorFormat>,
+    authenticate: Option<crate::auth::AuthenticateFn>,
 }
 
 impl App {
@@ -121,6 +122,7 @@ impl App {
             mailer: None,
             rate_limits: RateLimits::default(),
             error_format: None,
+            authenticate: None,
         }
     }
 
@@ -499,6 +501,50 @@ impl App {
     pub fn table_prefix(self, prefix: &str) -> Result<Self, AdminError> {
         crate::set_table_prefix(prefix)?;
         Ok(self)
+    }
+
+    /// Authentication of your own, such as API keys in a format of yours, tried before the
+    /// built-in login tokens, API keys and admin cookie. The function sees each request that
+    /// asks who it is from (the REST API, and your routes taking [`CurrentUser`]) and returns:
+    ///
+    /// - `Ok(Some(Authenticated::account(..)))`: the request is from that account, treated
+    ///   like a request with one of its API keys. Add [`Authenticated::access`] to give it
+    ///   permissions of its own (a key scoped to some models), and [`Authenticated::data`] to
+    ///   hand the handler what you looked up, read with [`CurrentUser::data`].
+    /// - `Ok(None)`: not one of yours; the built-in authentication decides.
+    /// - `Err(..)`: refused, with that error, such as `403` for a key used from an address
+    ///   it is not allowed from.
+    ///
+    /// ```ignore
+    /// app.authenticate_with(move |request| {
+    ///     let keys = keys.clone();
+    ///     async move {
+    ///         let Some(key) = request.headers.get("x-api-key").and_then(|v| v.to_str().ok()) else {
+    ///             return Ok(None);
+    ///         };
+    ///         if !key.starts_with("sk_") {
+    ///             return Ok(None);
+    ///         }
+    ///         let found = keys.check(key, request.address).await?; // your lookup
+    ///         Ok(Some(Authenticated::account(found.owner).data(found)))
+    ///     }
+    /// })
+    /// ```
+    ///
+    /// [`CurrentUser`]: crate::CurrentUser
+    /// [`CurrentUser::data`]: crate::CurrentUser::data
+    /// [`Authenticated::access`]: crate::Authenticated::access
+    /// [`Authenticated::data`]: crate::Authenticated::data
+    #[must_use]
+    pub fn authenticate_with<F, Fut>(mut self, authenticate: F) -> Self
+    where
+        F: Fn(crate::AuthRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Option<crate::Authenticated>, AdminError>>
+            + Send
+            + 'static,
+    {
+        self.authenticate = Some(Arc::new(move |request| Box::pin(authenticate(request))));
+        self
     }
 
     /// The shape of JSON error bodies, for an API whose clients expect their own.
@@ -1180,7 +1226,8 @@ impl App {
             .docs(docs)
             .auth_shared(self.auth.clone(), Arc::clone(&self.users))
             .rate_limits(self.rate_limits.clone())
-            .error_format_shared(self.error_format.clone());
+            .error_format_shared(self.error_format.clone())
+            .authenticate_shared(self.authenticate.clone());
         if let Some(base) = &self.admin_base {
             builder = builder.base_path(base.clone());
         }

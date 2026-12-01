@@ -101,6 +101,42 @@ Being logged in is not the same as being allowed: check permissions with `requir
 Ownership (`owned_by`) is not applied for you here either: filter on `user.username()` in
 your queries.
 
+### Credentials of your own
+
+If your app hands out credentials of its own, such as API keys with a prefix, scopes or
+address allowlists, check them with `App::authenticate_with`. It runs before the built-in
+login tokens and keys, for the REST API and every route taking `CurrentUser`:
+
+```rust
+use cadmus::{Access, Action, AdminError, Authenticated};
+
+app.authenticate_with(move |request| {
+    let keys = keys.clone(); // your own lookup
+    async move {
+        let Some(key) = request.headers.get("x-api-key").and_then(|v| v.to_str().ok()) else {
+            return Ok(None); // not ours: the built-in checks decide
+        };
+        let Some(found) = keys.find(key).await? else {
+            return Ok(None);
+        };
+        if !found.allows(request.address) {
+            return Err(AdminError::Forbidden("this key may not be used from here".into()));
+        }
+        Ok(Some(
+            Authenticated::account(found.owner.clone())
+                .access(Access::none().grant("note", Action::View)) // optional: scoped
+                .data(found), // optional: for the handler
+        ))
+    }
+})
+```
+
+The request is then treated like one with an API key of that account: with the account's
+permissions, or those given with `access` (the name need not be an account then), and
+read-only with `.read_only()`. A handler reads what was attached with
+`user.data::<YourKey>()`. To count these keys for rate limits, see
+[Callers of your own](rate-limits.md#callers-of-your-own).
+
 ## Errors
 
 Every failure in Cadmus is an `AdminError`, shown in the right form for where the request

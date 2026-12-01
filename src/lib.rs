@@ -68,8 +68,8 @@ pub use access::{Access, Action};
 pub use acting::{Actor, Via, act_as, acting_user};
 pub use app::App;
 pub use auth::{
-    AdminUser, ApiKeyOwner, AuthConfig, CurrentUser, EnvUserStore, UserStore, hash_password,
-    hash_password_async, totp_uri, verify_totp,
+    AdminUser, ApiKeyOwner, AuthConfig, AuthRequest, Authenticated, CurrentUser, EnvUserStore,
+    UserStore, hash_password, hash_password_async, totp_uri, verify_totp,
 };
 pub use docs::DocsConfig;
 pub use error::{AdminError, ApiError, ApiResult, ErrorFormat, ErrorReply};
@@ -173,6 +173,8 @@ pub(crate) struct AdminState {
     pub(crate) rate_limits: rate_limit::RateLimits,
     /// The shape of JSON errors, if not the built-in one.
     pub(crate) error_format: Option<error::ErrorFormat>,
+    /// The app's own authentication, tried before the built-in one.
+    pub(crate) authenticate: Option<auth::AuthenticateFn>,
 }
 
 impl AdminState {
@@ -296,9 +298,18 @@ pub struct AdminBuilder {
     mailer: Option<Arc<dyn Mailer>>,
     rate_limits: Option<rate_limit::RateLimits>,
     error_format: Option<error::ErrorFormat>,
+    authenticate: Option<auth::AuthenticateFn>,
 }
 
 impl AdminBuilder {
+    pub(crate) fn authenticate_shared(
+        mut self,
+        authenticate: Option<auth::AuthenticateFn>,
+    ) -> Self {
+        self.authenticate = authenticate;
+        self
+    }
+
     /// The shape of JSON errors; see [`crate::App::error_format`].
     #[must_use]
     pub fn error_format(
@@ -495,6 +506,7 @@ impl AdminBuilder {
                 mailer: self.mailer.unwrap_or_else(|| Arc::new(mail::LogMailer)),
                 rate_limits,
                 error_format: self.error_format,
+                authenticate: self.authenticate,
             }),
         })
     }

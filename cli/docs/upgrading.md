@@ -37,6 +37,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   their own; `App::rate_limit_headers` renames the `RateLimit-*` headers; and
   `App::rate_limit_store_down` says what happens while the store fails; see
   [Rate limits](rate-limits.md#callers-of-your-own).
+- New: `App::authenticate_with` checks credentials of your own before the built-in ones,
+  with `CurrentUser::data` for what it looked up; see
+  [Credentials of your own](custom-code.md#credentials-of-your-own).
 - New: `inspectdb` writes models for the tables of an existing database; see
   [Taking over an existing database](migrations.md#taking-over-an-existing-database).
 
