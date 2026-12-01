@@ -66,3 +66,25 @@ Add `--help` to any command for its options.
 | `migrate 0002` | roll back the migrations after `0002` (or apply up to it) |
 | `migrate zero` | roll back every migration of the project |
 | `migrate 0002 --fake` | record or forget migrations without running them |
+
+## Commands of your own
+
+Chores, reports, imports and anything else you run by hand or from a scheduler (cron, a
+Kubernetes CronJob) can be commands of the same program. Register them in `main.rs`:
+
+```rust
+let app = models::register(app)
+    .command("close_expired", "Close subscriptions whose period ended", |ctx| async move {
+        let dry_run = ctx.args.iter().any(|a| a == "--dry-run");
+        let closed = billing::close_expired(&ctx.db, dry_run).await?;
+        println!("closed {closed}");
+        Ok(())
+    });
+```
+
+`cargo run -- close_expired --dry-run` runs it, and `cargo run -- --help` lists it with the
+built-in commands. The handler gets the database connection (`ctx.db`) and the words typed
+after the name (`ctx.args`), to parse as you like. A name already taken by a built-in command
+stops the program at startup. An error returned by the handler is printed and the program
+exits with a failure, so schedulers notice.
+

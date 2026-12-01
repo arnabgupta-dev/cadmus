@@ -66,7 +66,7 @@ use std::sync::Arc;
 
 pub use access::{Access, Action};
 pub use acting::{Actor, Via, act_as, acting_user};
-pub use app::App;
+pub use app::{App, CommandContext};
 pub use auth::{
     AdminUser, ApiKeyOwner, AuthConfig, AuthRequest, Authenticated, CurrentUser, EnvUserStore,
     UserStore, hash_password, hash_password_async, totp_uri, verify_totp,

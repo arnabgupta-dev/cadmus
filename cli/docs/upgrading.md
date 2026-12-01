@@ -40,6 +40,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - New: `App::authenticate_with` checks credentials of your own before the built-in ones,
   with `CurrentUser::data` for what it looked up; see
   [Credentials of your own](custom-code.md#credentials-of-your-own).
+- New: `App::command` adds management commands of your own; see
+  [Commands of your own](commands.md#commands-of-your-own). `App::run_from` runs a command
+  from given arguments.
 - New: `inspectdb` writes models for the tables of an existing database; see
   [Taking over an existing database](migrations.md#taking-over-an-existing-database).
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{Router, middleware};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use sea_orm::schema::SchemaBuilder;
 use sea_orm::{
     ActiveModelBehavior, ConnectOptions, Database, DatabaseConnection, EntityTrait, IntoActiveModel,
@@ -88,6 +88,24 @@ pub struct App {
     rate_limits: RateLimits,
     error_format: Option<crate::ErrorFormat>,
     authenticate: Option<crate::auth::AuthenticateFn>,
+    /// Management commands of the project: name, description and what they run.
+    commands: Vec<(String, String, CommandFn)>,
+}
+
+type CommandFn = Arc<
+    dyn Fn(CommandContext) -> futures_util::future::BoxFuture<'static, Result<(), AdminError>>
+        + Send
+        + Sync,
+>;
+
+/// What a management command of your own gets: see [`App::command`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CommandContext {
+    /// The database connection.
+    pub db: DatabaseConnection,
+    /// The words after the command's name, as typed.
+    pub args: Vec<String>,
 }
 
 impl App {
@@ -123,6 +141,7 @@ impl App {
             rate_limits: RateLimits::default(),
             error_format: None,
             authenticate: None,
+            commands: Vec::new(),
         }
     }
 
@@ -501,6 +520,43 @@ impl App {
     pub fn table_prefix(self, prefix: &str) -> Result<Self, AdminError> {
         crate::set_table_prefix(prefix)?;
         Ok(self)
+    }
+
+    /// A management command of your own, run with `cargo run -- <name> [args...]` and listed
+    /// in `--help` next to the built-in ones: for chores, reports, imports, rotating secrets
+    /// and anything else run by hand or from a scheduler such as cron.
+    ///
+    /// ```ignore
+    /// app.command("close_expired", "Close subscriptions whose period ended", |ctx| async move {
+    ///     let closed = subscriptions::close_expired(&ctx.db).await?;
+    ///     println!("closed {closed}");
+    ///     Ok(())
+    /// })
+    /// ```
+    ///
+    /// The handler gets the database connection and the words typed after the name
+    /// ([`CommandContext::args`]); parse them as you like, for example with `clap`. Logging is
+    /// set up as for the built-in commands.
+    ///
+    /// # Panics
+    /// If `name` is a built-in command, or was given twice: the program could not run then.
+    #[must_use]
+    pub fn command<F, Fut>(mut self, name: &str, about: &str, run: F) -> Self
+    where
+        F: Fn(CommandContext) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), AdminError>> + Send + 'static,
+    {
+        let taken = Cli::command()
+            .get_subcommands()
+            .any(|c| c.get_name() == name || c.get_all_aliases().any(|a| a == name))
+            || self.commands.iter().any(|(n, _, _)| n == name);
+        assert!(!taken, "the command `{name}` exists already");
+        self.commands.push((
+            name.to_owned(),
+            about.to_owned(),
+            Arc::new(move |context| Box::pin(run(context))),
+        ));
+        self
     }
 
     /// Authentication of your own, such as API keys in a format of yours, tried before the
@@ -1361,7 +1417,52 @@ impl App {
     /// # Errors
     /// Returns whatever the chosen command fails with.
     pub async fn run(self) -> Result<(), AdminError> {
-        let command = Cli::parse().command;
+        self.run_from(std::env::args_os()).await
+    }
+
+    /// [`App::run`] with these arguments instead of the command line's; the first is the
+    /// program's name, as in `std::env::args`.
+    ///
+    /// # Errors
+    /// Returns whatever the chosen command fails with. Malformed arguments and `--help` print
+    /// their message and end the process, as on the command line.
+    pub async fn run_from<I, T>(self, args: I) -> Result<(), AdminError>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let mut cli = Cli::command();
+        for (name, about, _) in &self.commands {
+            // clap keeps `&'static str` names; these few live as long as the process anyway.
+            let name: &'static str = Box::leak(name.clone().into_boxed_str());
+            let about: &'static str = Box::leak(about.clone().into_boxed_str());
+            cli = cli.subcommand(
+                clap::Command::new(name).about(about).arg(
+                    clap::Arg::new("args")
+                        .num_args(0..)
+                        .trailing_var_arg(true)
+                        .allow_hyphen_values(true),
+                ),
+            );
+        }
+        let matches = cli.get_matches_from(args);
+        if let Some((name, sub)) = matches.subcommand()
+            && let Some((_, _, run)) = self.commands.iter().find(|(n, _, _)| n == name)
+        {
+            init_logging(self.log_level)?;
+            let args = sub
+                .get_many::<String>("args")
+                .map(|values| values.cloned().collect())
+                .unwrap_or_default();
+            return run(CommandContext {
+                db: self.db.clone(),
+                args,
+            })
+            .await;
+        }
+        let command = Cli::from_arg_matches(&matches)
+            .unwrap_or_else(|e| e.exit())
+            .command;
         init_logging(self.log_level)?;
         match command {
             Command::Serve { bind } => {
