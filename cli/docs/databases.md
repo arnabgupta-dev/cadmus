@@ -38,6 +38,26 @@ database: DatabaseSettings {
 },
 ```
 
+## A database with tables of its own
+
+Cadmus keeps accounts and uploads in tables of its own: `auth_user`, `auth_group`,
+`auth_api_key`, `storage_file` and a few more. If the database already has tables with any
+of those names, give Cadmus's a prefix:
+
+```rust
+database: DatabaseSettings {
+    url: env("DATABASE_URL")?,
+    table_prefix: "cadmus_".into(), // cadmus_auth_user, cadmus_auth_group, ...
+    ..Default::default()
+},
+```
+
+or `App::table_prefix("cadmus_")?` before `migrate`. Set it before the first `migrate` and
+keep it: the tables are made under the prefixed names, and changing it later makes Cadmus
+look for tables that are not there. The prefix holds for the whole process. To keep the
+passwords of accounts imported from another table, see
+[Imported passwords](accounts.md#imported-passwords).
+
 ## Behind PgBouncer
 
 [PgBouncer](https://www.pgbouncer.org) lets many copies of the server share a few

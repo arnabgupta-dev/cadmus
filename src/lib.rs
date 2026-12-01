@@ -57,6 +57,7 @@ mod server;
 mod sessions;
 pub mod settings;
 mod storage;
+mod tables;
 mod uploads;
 mod users;
 
@@ -88,6 +89,7 @@ pub use resource::{
 pub use seaorm::{SeaOrmResource, invalid};
 pub use settings::{NavLink, Settings, Theme, UiSettings};
 pub use storage::{Sink, Storage};
+pub use tables::set_table_prefix;
 pub use uploads::{Progress, Uploads, file, session};
 pub use users::{
     DbUserStore, change_password, create_superuser, disable_totp, enable_totp, group, identity,

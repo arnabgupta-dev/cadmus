@@ -146,7 +146,7 @@ impl App {
     }
 
     /// Same as [`App::from_settings`] over a connection you opened yourself;
-    /// `settings.database` is then ignored.
+    /// `settings.database` is then ignored, except for `table_prefix`.
     ///
     /// # Errors
     /// Returns [`AdminError::Config`] naming the first invalid setting.
@@ -156,6 +156,10 @@ impl App {
                 "secret_key is empty: set it in settings.rs, e.g. `secret_key: env(\"SECRET_KEY\")?`"
                     .into(),
             ));
+        }
+        if !settings.database.table_prefix.is_empty() {
+            crate::set_table_prefix(&settings.database.table_prefix)
+                .map_err(|e| setting_error("database.table_prefix", e))?;
         }
         let Settings {
             secret_key,
@@ -477,6 +481,17 @@ impl App {
         self
     }
 
+    /// Puts `prefix` in front of the names of the built-in tables (`auth_user`, `auth_group`,
+    /// `storage_file`, ...), for a database that already has tables with those names; see
+    /// [`crate::set_table_prefix`]. Call it before [`App::migrate`].
+    ///
+    /// # Errors
+    /// [`AdminError::Config`] if the prefix is malformed or another one is already in use.
+    pub fn table_prefix(self, prefix: &str) -> Result<Self, AdminError> {
+        crate::set_table_prefix(prefix)?;
+        Ok(self)
+    }
+
     /// The shape of JSON error bodies, for an API whose clients expect their own.
     ///
     /// By default an error is `{"error": {"code", "message", "field"}}`. The function gets
@@ -715,7 +730,7 @@ impl App {
         let mut apps = vec![AppMigrations {
             label: "auth",
             migrations: leak(builtin::auth()),
-            legacy: Some(("auth_user", auth_sync)),
+            legacy: Some((crate::tables::name("auth_user"), auth_sync)),
         }];
         if self.uploads.is_some() {
             let db = self.db.clone();
@@ -730,7 +745,7 @@ impl App {
             apps.push(AppMigrations {
                 label: "uploads",
                 migrations: leak(builtin::uploads()),
-                legacy: Some(("storage_file", uploads_sync)),
+                legacy: Some((crate::tables::name("storage_file"), uploads_sync)),
             });
         }
         apps

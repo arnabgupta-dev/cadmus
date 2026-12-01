@@ -51,9 +51,18 @@ const FILES_PER_PAGE: u64 = 25;
 pub mod file {
     use sea_orm::entity::prelude::*;
 
+    /// The `storage_file` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("storage_file")
+        }
+    }
+
     /// Metadata for a stored file. The bytes live in the storage backend under `key`.
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "storage_file")]
     pub struct Model {
         /// Primary key.
         #[sea_orm(primary_key)]
@@ -82,9 +91,18 @@ pub mod file {
 pub mod session {
     use sea_orm::entity::prelude::*;
 
+    /// The `storage_upload` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("storage_upload")
+        }
+    }
+
     /// State of a resumable upload.
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "storage_upload")]
     pub struct Model {
         /// Random session id.
         #[sea_orm(primary_key, auto_increment = false)]

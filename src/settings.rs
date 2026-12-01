@@ -348,6 +348,10 @@ pub struct DatabaseSettings {
     pub min_connections: Option<u32>,
     /// How long a request waits for a free connection (default: the driver's).
     pub acquire_timeout: Option<Duration>,
+    /// Put in front of the names of Cadmus's built-in tables (default: nothing), for a
+    /// database that already has an `auth_user` or `auth_group` of its own: with
+    /// `"cadmus_"` they are `cadmus_auth_user`, ... See [`crate::set_table_prefix`].
+    pub table_prefix: String,
 }
 
 // The URL usually holds a password.
@@ -359,6 +363,7 @@ impl std::fmt::Debug for DatabaseSettings {
             .field("max_connections", &self.max_connections)
             .field("min_connections", &self.min_connections)
             .field("acquire_timeout", &self.acquire_timeout)
+            .field("table_prefix", &self.table_prefix)
             .finish()
     }
 }

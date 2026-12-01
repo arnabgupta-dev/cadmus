@@ -11,7 +11,7 @@ pub(crate) fn auth() -> Vec<Migration> {
     vec![
         Migration::new("0001_initial")
             .create_table(
-                Table::new("auth_group")
+                Table::new(crate::tables::name("auth_group"))
                     .column(
                         Column::new("id", Type::Integer)
                             .primary_key()
@@ -20,7 +20,7 @@ pub(crate) fn auth() -> Vec<Migration> {
                     .column(Column::new("name", Type::String(None)).unique()),
             )
             .create_table(
-                Table::new("auth_group_permission")
+                Table::new(crate::tables::name("auth_group_permission"))
                     .column(
                         Column::new("id", Type::Integer)
                             .primary_key()
@@ -30,12 +30,12 @@ pub(crate) fn auth() -> Vec<Migration> {
                     .column(Column::new("model", Type::String(None)))
                     .column(Column::new("action", Type::String(None)))
                     .index(Index::new(
-                        "idx-auth_group_permission-group_id",
+                        crate::tables::index("auth_group_permission", "group_id"),
                         ["group_id"],
                     )),
             )
             .create_table(
-                Table::new("auth_identity")
+                Table::new(crate::tables::name("auth_identity"))
                     .column(
                         Column::new("id", Type::Integer)
                             .primary_key()
@@ -47,17 +47,20 @@ pub(crate) fn auth() -> Vec<Migration> {
                     .column(Column::new("email", Type::String(None)).null())
                     .column(Column::new("date_linked", Type::TimestampTz))
                     .column(Column::new("last_used", Type::TimestampTz).null())
-                    .index(Index::new("idx-auth_identity-user_id", ["user_id"]))
+                    .index(Index::new(
+                        crate::tables::index("auth_identity", "user_id"),
+                        ["user_id"],
+                    ))
                     .index(
                         Index::new(
-                            "idx-auth_identity-auth_identity_provider_subject",
+                            crate::tables::index("auth_identity", "auth_identity_provider_subject"),
                             ["provider", "subject"],
                         )
                         .unique(),
                     ),
             )
             .create_table(
-                Table::new("auth_recovery_code")
+                Table::new(crate::tables::name("auth_recovery_code"))
                     .column(
                         Column::new("id", Type::Integer)
                             .primary_key()
@@ -65,10 +68,13 @@ pub(crate) fn auth() -> Vec<Migration> {
                     )
                     .column(Column::new("user_id", Type::Integer))
                     .column(Column::new("digest", Type::String(None)))
-                    .index(Index::new("idx-auth_recovery_code-user_id", ["user_id"])),
+                    .index(Index::new(
+                        crate::tables::index("auth_recovery_code", "user_id"),
+                        ["user_id"],
+                    )),
             )
             .create_table(
-                Table::new("auth_user")
+                Table::new(crate::tables::name("auth_user"))
                     .column(
                         Column::new("id", Type::Integer)
                             .primary_key()
@@ -87,10 +93,16 @@ pub(crate) fn auth() -> Vec<Migration> {
                     .column(Column::new("phone", Type::String(None)).null())
                     .column(Column::new("last_login", Type::TimestampTz).null())
                     .column(Column::new("date_joined", Type::TimestampTz).null())
-                    .index(Index::new("idx-auth_user-auth_user_email", ["email"]).unique()),
+                    .index(
+                        Index::new(
+                            crate::tables::index("auth_user", "auth_user_email"),
+                            ["email"],
+                        )
+                        .unique(),
+                    ),
             )
             .create_table(
-                Table::new("auth_user_group")
+                Table::new(crate::tables::name("auth_user_group"))
                     .column(
                         Column::new("id", Type::Integer)
                             .primary_key()
@@ -98,11 +110,17 @@ pub(crate) fn auth() -> Vec<Migration> {
                     )
                     .column(Column::new("user_id", Type::Integer))
                     .column(Column::new("group_id", Type::Integer))
-                    .index(Index::new("idx-auth_user_group-user_id", ["user_id"]))
-                    .index(Index::new("idx-auth_user_group-group_id", ["group_id"])),
+                    .index(Index::new(
+                        crate::tables::index("auth_user_group", "user_id"),
+                        ["user_id"],
+                    ))
+                    .index(Index::new(
+                        crate::tables::index("auth_user_group", "group_id"),
+                        ["group_id"],
+                    )),
             )
             .create_table(
-                Table::new("auth_user_permission")
+                Table::new(crate::tables::name("auth_user_permission"))
                     .column(
                         Column::new("id", Type::Integer)
                             .primary_key()
@@ -111,11 +129,14 @@ pub(crate) fn auth() -> Vec<Migration> {
                     .column(Column::new("user_id", Type::Integer))
                     .column(Column::new("model", Type::String(None)))
                     .column(Column::new("action", Type::String(None)))
-                    .index(Index::new("idx-auth_user_permission-user_id", ["user_id"])),
+                    .index(Index::new(
+                        crate::tables::index("auth_user_permission", "user_id"),
+                        ["user_id"],
+                    )),
             ),
         // Added in 0.1: API keys.
         Migration::new("0002_api_keys").create_table(
-            Table::new("auth_api_key")
+            Table::new(crate::tables::name("auth_api_key"))
                 .column(
                     Column::new("id", Type::Integer)
                         .primary_key()
@@ -129,11 +150,14 @@ pub(crate) fn auth() -> Vec<Migration> {
                 .column(Column::new("created", Type::TimestampTz))
                 .column(Column::new("last_used", Type::TimestampTz).null())
                 .column(Column::new("expires", Type::TimestampTz).null())
-                .index(Index::new("idx-auth_api_key-user_id", ["user_id"])),
+                .index(Index::new(
+                    crate::tables::index("auth_api_key", "user_id"),
+                    ["user_id"],
+                )),
         ),
         // Added in 0.2: refresh tokens, so apps stay logged in.
         Migration::new("0003_refresh_tokens").create_table(
-            Table::new("auth_refresh_token")
+            Table::new(crate::tables::name("auth_refresh_token"))
                 .column(
                     Column::new("id", Type::Integer)
                         .primary_key()
@@ -146,8 +170,14 @@ pub(crate) fn auth() -> Vec<Migration> {
                 .column(Column::new("created", Type::TimestampTz))
                 .column(Column::new("expires", Type::TimestampTz))
                 .column(Column::new("used", Type::TimestampTz).null())
-                .index(Index::new("idx-auth_refresh_token-user_id", ["user_id"]))
-                .index(Index::new("idx-auth_refresh_token-family", ["family"])),
+                .index(Index::new(
+                    crate::tables::index("auth_refresh_token", "user_id"),
+                    ["user_id"],
+                ))
+                .index(Index::new(
+                    crate::tables::index("auth_refresh_token", "family"),
+                    ["family"],
+                )),
         ),
     ]
 }
@@ -157,7 +187,7 @@ pub(crate) fn uploads() -> Vec<Migration> {
     vec![
         Migration::new("0001_initial")
             .create_table(
-                Table::new("storage_file")
+                Table::new(crate::tables::name("storage_file"))
                     .column(
                         Column::new("id", Type::Integer)
                             .primary_key()
@@ -170,7 +200,7 @@ pub(crate) fn uploads() -> Vec<Migration> {
                     .column(Column::new("created_by", Type::String(None))),
             )
             .create_table(
-                Table::new("storage_upload")
+                Table::new(crate::tables::name("storage_upload"))
                     .column(Column::new("id", Type::String(None)).primary_key())
                     .column(Column::new("key", Type::String(None)))
                     .column(Column::new("filename", Type::String(None)))

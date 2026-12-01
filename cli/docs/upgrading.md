@@ -21,6 +21,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - New: imported PBKDF2 password hashes are accepted and replaced by Argon2 at the next
   login; see [Imported passwords](accounts.md#imported-passwords). `UserStore` has a new method
   with a default, `set_password_hash`.
+- New: `database.table_prefix` (or `App::table_prefix`) renames the built-in tables for a
+  database that already has an `auth_user` or `auth_group`; see
+  [A database with tables of its own](databases.md#a-database-with-tables-of-its-own).
 
 ## 0.2.2
 

@@ -23,9 +23,18 @@ const MIN_PASSWORD_CHARS: usize = 8;
 pub mod user {
     use sea_orm::entity::prelude::*;
 
+    /// The `auth_user` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("auth_user")
+        }
+    }
+
     /// One account.
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "auth_user")]
     pub struct Model {
         /// Primary key.
         #[sea_orm(primary_key)]
@@ -95,9 +104,18 @@ pub mod user {
 pub mod group {
     use sea_orm::entity::prelude::*;
 
+    /// The `auth_group` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("auth_group")
+        }
+    }
+
     /// One group.
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "auth_group")]
     pub struct Model {
         /// Primary key.
         #[sea_orm(primary_key)]
@@ -118,8 +136,17 @@ pub mod group {
 pub(crate) mod membership {
     use sea_orm::entity::prelude::*;
 
+    /// The `auth_user_group` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("auth_user_group")
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "auth_user_group")]
     pub struct Model {
         #[sea_orm(primary_key)]
         pub id: i32,
@@ -139,8 +166,17 @@ pub(crate) mod membership {
 pub(crate) mod user_permission {
     use sea_orm::entity::prelude::*;
 
+    /// The `auth_user_permission` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("auth_user_permission")
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "auth_user_permission")]
     pub struct Model {
         #[sea_orm(primary_key)]
         pub id: i32,
@@ -162,8 +198,17 @@ pub(crate) mod user_permission {
 pub(crate) mod group_permission {
     use sea_orm::entity::prelude::*;
 
+    /// The `auth_group_permission` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("auth_group_permission")
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "auth_group_permission")]
     pub struct Model {
         #[sea_orm(primary_key)]
         pub id: i32,
@@ -185,9 +230,18 @@ pub(crate) mod group_permission {
 pub mod identity {
     use sea_orm::entity::prelude::*;
 
+    /// The `auth_identity` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("auth_identity")
+        }
+    }
+
     /// One account at another site, linked to one account here.
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "auth_identity")]
     pub struct Model {
         /// Primary key.
         #[sea_orm(primary_key)]
@@ -220,8 +274,17 @@ pub mod identity {
 pub(crate) mod recovery_code {
     use sea_orm::entity::prelude::*;
 
+    /// The `auth_recovery_code` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("auth_recovery_code")
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "auth_recovery_code")]
     pub struct Model {
         #[sea_orm(primary_key)]
         pub id: i32,
@@ -241,8 +304,17 @@ pub(crate) mod recovery_code {
 pub(crate) mod api_key {
     use sea_orm::entity::prelude::*;
 
+    /// The `auth_api_key` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("auth_api_key")
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "auth_api_key")]
     pub struct Model {
         #[sea_orm(primary_key)]
         pub id: i32,
@@ -273,8 +345,17 @@ pub(crate) mod api_key {
 pub(crate) mod refresh_token {
     use sea_orm::entity::prelude::*;
 
+    /// The `auth_refresh_token` table (with the prefix of [`crate::set_table_prefix`], if any).
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("auth_refresh_token")
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-    #[sea_orm(table_name = "auth_refresh_token")]
     pub struct Model {
         #[sea_orm(primary_key)]
         pub id: i32,
