@@ -18,7 +18,10 @@ under the API: `{"error": {"code": "rate_limited", ...}}`). This is on by defaul
 | Anyone else, by client address | 120 requests a minute |
 
 A token or key that is not valid counts as no credential, so made-up tokens cannot get
-around the address limit. The allowance can be used all at once and refills evenly: with
+around the address limit. IPv6 addresses count by their /64 network: one home, phone or
+server is usually given a whole one, and could otherwise take a new address, and a new
+allowance, for every request. `request.address` in the function below is still the exact
+address. The allowance can be used all at once and refills evenly: with
 120 a minute, a caller that used it up gets one more request every half second.
 
 Every counted response says where the caller stands:

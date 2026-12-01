@@ -19,6 +19,21 @@ const ADDRESS_FACTOR: u32 = 4;
 /// bounds memory when someone sprays made-up usernames.
 const MAX_TRACKED: usize = 100_000;
 
+/// The address a client is counted under: an IPv4 address as it is, an IPv6 address by its
+/// /64 network.
+///
+/// One home, phone or server is usually given a whole /64 network, from which it can take
+/// as many addresses as it likes; counted one by one, each would come with a fresh allowance.
+/// IPv4 addresses written in IPv6 form (`::ffff:192.0.2.1`) count as the IPv4 address.
+pub(crate) fn counted_as(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(std::net::Ipv6Addr::from(
+            u128::from(v6) & !u128::from(u64::MAX),
+        )),
+        v4 => v4,
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     Account(String),
@@ -71,7 +86,7 @@ impl LoginLimiter {
         }
         let keys = [
             Some(Key::Account(username.to_owned())),
-            address.map(Key::Address),
+            address.map(|a| Key::Address(counted_as(a))),
         ];
         // Refuse before counting, so that a locked-out caller does not extend the lock.
         for key in keys.iter().flatten() {
@@ -118,7 +133,7 @@ impl LoginLimiter {
     pub(crate) fn succeeded(&self, username: &str, address: Option<IpAddr>) {
         let mut windows = self.lock();
         windows.remove(&Key::Account(username.to_owned()));
-        if let Some(window) = address.and_then(|a| windows.get_mut(&Key::Address(a))) {
+        if let Some(window) = address.and_then(|a| windows.get_mut(&Key::Address(counted_as(a)))) {
             window.attempts = window.attempts.saturating_sub(1);
         }
     }
@@ -249,6 +264,42 @@ mod tests {
         // Once the locks run out, they are dropped and new keys are welcome again.
         let after = start + Duration::from_secs(60);
         assert_eq!(limiter.attempt_at("fresh", None, after), Ok(()));
+    }
+
+    #[test]
+    fn ipv6_addresses_count_by_their_64_network() {
+        let limiter = LoginLimiter::new(1, 60);
+        let now = Instant::now();
+        let v6 = |text: &str| Some(text.parse::<IpAddr>().unwrap());
+        // Four attempts (1 x 4) from four addresses of one network use up its allowance.
+        for i in 1..=4 {
+            let from = v6(&format!("2001:db8:1:2::{i}"));
+            assert_eq!(limiter.attempt_at(&format!("user{i}"), from, now), Ok(()));
+        }
+        assert!(
+            limiter
+                .attempt_at("fresh", v6("2001:db8:1:2:ffff::9"), now)
+                .is_err()
+        );
+        // The next network along is another client.
+        assert_eq!(
+            limiter.attempt_at("fresh", v6("2001:db8:1:3::1"), now),
+            Ok(())
+        );
+
+        // An IPv4 address in IPv6 form is the IPv4 address.
+        let limiter = LoginLimiter::new(1, 60);
+        for i in 0..4 {
+            limiter
+                .attempt_at(&format!("user{i}"), address(7), now)
+                .unwrap();
+        }
+        assert!(
+            limiter
+                .attempt_at("fresh", v6("::ffff:10.0.0.7"), now)
+                .is_err()
+        );
+        assert_eq!(limiter.attempt_at("fresh", address(8), now), Ok(()));
     }
 
     #[test]

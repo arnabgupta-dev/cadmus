@@ -410,7 +410,10 @@ impl Caller {
         match self {
             Self::Account(username) => format!("user:{username}"),
             Self::Key(digest) => format!("key:{}", &digest[..digest.len().min(16)]),
-            Self::Address(address) => format!("ip:{address}"),
+            Self::Address(address) => match crate::limit::counted_as(*address) {
+                IpAddr::V6(network) => format!("ip:{network}/64"),
+                v4 => format!("ip:{v4}"),
+            },
             Self::Custom(key, _) => format!("app:{key}"),
         }
     }

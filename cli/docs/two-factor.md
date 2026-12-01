@@ -52,7 +52,8 @@ cannot turn it off themselves.
 To stop password guessing: after 5 failed attempts on one account within 5 minutes, further
 attempts on that account are refused (`429 Too Many Requests`, with a `Retry-After` header)
 until the 5 minutes are over. A successful login clears the count. One client address gets
-four times as many attempts across all accounts.
+four times as many attempts across all accounts; IPv6 addresses count by their /64 network,
+which one home or server can take as many addresses from as it likes.
 
 Change the numbers with `auth.login_max_attempts` (`0` turns the limit off) and
 `auth.login_lockout`. Other requests have their own limit: see [Rate limits](rate-limits.md).

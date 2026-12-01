@@ -191,6 +191,29 @@ async fn visitors_are_limited_by_address() {
 }
 
 #[tokio::test]
+async fn ipv6_visitors_are_limited_by_their_64_network() {
+    let app = site(limits(), None).await;
+    // Three addresses of one network share its allowance of three.
+    for address in [
+        "2001:db8:7:7::1",
+        "2001:db8:7:7::2",
+        "2001:db8:7:7:abcd:ef01:2345:6789",
+    ] {
+        let reply = call(&app, Method::GET, "/open", address).await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    let refused = call(&app, Method::GET, "/open", "2001:db8:7:7::99").await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    // The next network along is another visitor.
+    assert_eq!(
+        call(&app, Method::GET, "/open", "2001:db8:7:8::1")
+            .await
+            .status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn accounts_have_their_own_allowance() {
     let app = site(limits(), None).await;
     // Logging in counts as a visitor's request; use other addresses for it.
