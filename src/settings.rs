@@ -377,6 +377,16 @@ pub struct ServerSettings {
     /// Longest a request may take before it is answered with `503`; `None` for no limit
     /// (default 30 seconds). File transfers are not limited.
     pub request_timeout: Option<Duration>,
+    /// Longest a new connection may take to send its first request's headers before it is
+    /// closed; `None` for no limit (default 30 seconds).
+    pub header_timeout: Option<Duration>,
+    /// Longest a connection kept open after a request may wait for the next one; `None` for
+    /// no limit (default 620 seconds). Behind a load balancer, keep it longer than the
+    /// balancer's own idle timeout (60 seconds on AWS, 600 on Google Cloud).
+    pub idle_timeout: Option<Duration>,
+    /// Most connections open at once (default 1000). At the limit, idle connections are
+    /// closed to make room. Keep it below the process's open-file limit (`ulimit -n`).
+    pub max_connections: usize,
     /// Origins whose pages may call the app from a browser, e.g. `https://app.example.com`,
     /// or `*` for all (default: none).
     pub cors_origins: Vec<String>,
@@ -395,6 +405,14 @@ pub struct ServerSettings {
     pub compress_api: bool,
 }
 
+/// How long a new connection has for its first request's headers, by default.
+pub(crate) const HEADER_TIMEOUT_DEFAULT: Duration = Duration::from_secs(30);
+/// How long a kept-alive connection may wait for its next request, by default: longer than
+/// common load balancers keep idle connections to the app (Google Cloud's 600 seconds).
+pub(crate) const IDLE_TIMEOUT_DEFAULT: Duration = Duration::from_secs(620);
+/// Most connections open at once, by default: below the usual open-file limit of 1024.
+pub(crate) const MAX_CONNECTIONS_DEFAULT: u32 = 1000;
+
 /// A year: how long browsers keep to HTTPS by default.
 pub(crate) const HSTS_DEFAULT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
@@ -403,6 +421,9 @@ impl Default for ServerSettings {
         Self {
             bind: "127.0.0.1:3000".to_owned(),
             request_timeout: Some(Duration::from_secs(30)),
+            header_timeout: Some(HEADER_TIMEOUT_DEFAULT),
+            idle_timeout: Some(IDLE_TIMEOUT_DEFAULT),
+            max_connections: MAX_CONNECTIONS_DEFAULT as usize,
             cors_origins: Vec::new(),
             client_ip_header: None,
             public_url: None,

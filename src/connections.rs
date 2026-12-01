@@ -1,0 +1,358 @@
+//! Accepting connections: how many the server holds at once, and how long each may wait for a
+//! request. A client that opens connections and then sends nothing, or sends its headers a
+//! byte at a time, would otherwise keep them, and enough of them leave no room for anyone
+//! else.
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use hyper::body::Incoming;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tower::Service;
+
+/// Limits on the connections the server holds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// Most connections open at once.
+    pub(crate) max: u32,
+    /// How long a new connection may take to send its first request's headers.
+    pub(crate) header_timeout: Option<Duration>,
+    /// How long a connection may wait for each later request's headers, idle time included.
+    pub(crate) idle_timeout: Option<Duration>,
+}
+
+/// How often the log says that the connection limit was reached, at most.
+const FULL_WARNING_EVERY: Duration = Duration::from_secs(60);
+
+/// Serves `router` on `listener` until `shutdown` finishes, then waits for the requests in
+/// progress.
+///
+/// At the connection limit, open connections are asked to close once their current request
+/// is answered, idle ones at once, so that connections kept open for later requests do not
+/// keep new clients out. Handlers see each connection's address as
+/// `ConnectInfo<SocketAddr>`.
+pub(crate) async fn serve(
+    listener: TcpListener,
+    router: Router,
+    limits: Limits,
+    shutdown: impl Future<Output = ()>,
+) {
+    let permits = Arc::new(Semaphore::new(limits.max as usize));
+    // A change asks every connection to close when it is next idle.
+    let (close, _) = watch::channel(());
+    let mut shutdown = pin!(shutdown);
+    let mut warned: Option<Instant> = None;
+    loop {
+        let permit = match Arc::clone(&permits).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                if warned.is_none_or(|at| at.elapsed() >= FULL_WARNING_EVERY) {
+                    tracing::warn!(
+                        max_connections = limits.max,
+                        "connection limit reached: closing idle connections to make room"
+                    );
+                    warned = Some(Instant::now());
+                }
+                close.send_replace(());
+                tokio::select! {
+                    permit = Arc::clone(&permits).acquire_owned() => match permit {
+                        Ok(permit) => permit,
+                        // Never closed.
+                        Err(_) => break,
+                    },
+                    () = &mut shutdown => break,
+                }
+            }
+        };
+        let (stream, address) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    accept_failed(&error).await;
+                    continue;
+                }
+            },
+            () = &mut shutdown => break,
+        };
+        tokio::spawn(connection(
+            stream,
+            address,
+            router.clone(),
+            limits,
+            close.subscribe(),
+            permit,
+        ));
+    }
+    drop(listener);
+    close.send_replace(());
+    // Each connection holds a permit until it closes: all of them back means all are done.
+    let _ = permits.acquire_many(limits.max).await;
+}
+
+/// Serves one connection, holding `permit` until it closes.
+async fn connection(
+    stream: TcpStream,
+    address: SocketAddr,
+    router: Router,
+    limits: Limits,
+    mut close: watch::Receiver<()>,
+    permit: OwnedSemaphorePermit,
+) {
+    let started = Arc::new(AtomicBool::new(false));
+    let service = {
+        let started = Arc::clone(&started);
+        hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
+            started.store(true, Ordering::Relaxed);
+            let mut request = request.map(Body::new);
+            request.extensions_mut().insert(ConnectInfo(address));
+            // A router is always ready, so it can be called without waiting.
+            let mut router = router.clone();
+            async move { Ok::<_, Infallible>(router.call(request).await.unwrap_or_else(|e| match e {})) }
+        })
+    };
+
+    let mut builder = Builder::new(TokioExecutor::new());
+    // hyper times the wait for every request's headers, idle time included, given a timer;
+    // with a timer and no setting it would use 30 seconds of its own.
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(limits.idle_timeout);
+    // For WebSockets over HTTP/2.
+    builder.http2().enable_connect_protocol();
+
+    let mut conn = pin!(builder.serve_connection_with_upgrades(TokioIo::new(stream), service));
+    let mut first_request = pin!(async {
+        match limits.header_timeout {
+            Some(limit) => tokio::time::sleep(limit).await,
+            None => std::future::pending().await,
+        }
+    });
+    let mut closing = false;
+    loop {
+        tokio::select! {
+            result = conn.as_mut() => {
+                if let Err(error) = result {
+                    tracing::debug!(%address, %error, "connection ended with an error");
+                }
+                break;
+            }
+            _ = close.changed(), if !closing => {
+                closing = true;
+                conn.as_mut().graceful_shutdown();
+            }
+            () = &mut first_request, if !started.load(Ordering::Relaxed) => {
+                // The headers may have arrived just now.
+                if !started.load(Ordering::Relaxed) {
+                    tracing::debug!(%address, "no request in time: connection closed");
+                    break;
+                }
+            }
+        }
+    }
+    drop(permit);
+}
+
+/// Handles a failed `accept`. The ones caused by a single client are nothing to wait on; the
+/// others, such as running out of file descriptors, usually pass once connections close.
+async fn accept_failed(error: &std::io::Error) {
+    use std::io::ErrorKind;
+    if matches!(
+        error.kind(),
+        ErrorKind::ConnectionRefused | ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+    ) {
+        return;
+    }
+    tracing::error!(%error, "cannot accept connections; trying again in a second");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::get;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const REQUEST: &[u8] = b"GET /hello HTTP/1.1\r\nhost: test\r\n\r\n";
+
+    fn router() -> Router {
+        Router::new()
+            .route("/hello", get(|| async { "hello" }))
+            .route(
+                "/who",
+                get(|ConnectInfo(address): ConnectInfo<SocketAddr>| async move {
+                    address.ip().to_string()
+                }),
+            )
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    "finally"
+                }),
+            )
+    }
+
+    /// Serves on a free port; sending on the returned channel shuts the server down, and the
+    /// handle finishes when it has.
+    async fn start(
+        limits: Limits,
+    ) -> (
+        SocketAddr,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve(listener, router(), limits, async {
+            let _ = stopped.await;
+        }));
+        (address, stop, server)
+    }
+
+    fn limits(max: u32, header_ms: u64, idle_ms: u64) -> Limits {
+        Limits {
+            max,
+            header_timeout: Some(Duration::from_millis(header_ms)),
+            idle_timeout: Some(Duration::from_millis(idle_ms)),
+        }
+    }
+
+    /// Reads one response; `None` if the server closed the connection first.
+    async fn response(stream: &mut TcpStream) -> Option<String> {
+        let mut buffer = vec![0; 4096];
+        let mut text = String::new();
+        loop {
+            let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buffer))
+                .await
+                .expect("the server neither answered nor closed the connection")
+                .ok()?;
+            if read == 0 {
+                return None;
+            }
+            text.push_str(std::str::from_utf8(&buffer[..read]).unwrap());
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0);
+                if body.len() >= length {
+                    return Some(text);
+                }
+            }
+        }
+    }
+
+    /// Whether the server has closed `stream`, waiting up to `within`.
+    async fn closed_within(stream: &mut TcpStream, within: Duration) -> bool {
+        let mut byte = [0; 1];
+        matches!(
+            tokio::time::timeout(within, stream.read(&mut byte)).await,
+            Ok(Ok(0) | Err(_))
+        )
+    }
+
+    #[tokio::test]
+    async fn headers_sent_too_slowly_lose_the_connection() {
+        let (address, _stop, _server) = start(limits(10, 200, 5_000)).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"GET /hello HTTP/1.1\r\nhost: te")
+            .await
+            .unwrap();
+        assert!(closed_within(&mut stream, Duration::from_secs(2)).await);
+
+        // Saying nothing at all is no different.
+        let mut silent = TcpStream::connect(address).await.unwrap();
+        assert!(closed_within(&mut silent, Duration::from_secs(2)).await);
+
+        // Prompt clients are answered.
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(REQUEST).await.unwrap();
+        assert!(response(&mut stream).await.unwrap().ends_with("hello"));
+    }
+
+    #[tokio::test]
+    async fn kept_alive_connections_wait_for_the_idle_timeout_not_the_header_one() {
+        let (address, _stop, _server) = start(limits(10, 200, 800)).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(REQUEST).await.unwrap();
+        assert!(response(&mut stream).await.unwrap().ends_with("hello"));
+
+        // Past the time allowed for the first request, the connection is still there.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        stream.write_all(REQUEST).await.unwrap();
+        assert!(response(&mut stream).await.unwrap().ends_with("hello"));
+
+        // Idle for longer than the idle timeout, it is closed.
+        assert!(closed_within(&mut stream, Duration::from_secs(3)).await);
+    }
+
+    #[tokio::test]
+    async fn at_the_limit_idle_connections_make_room_for_new_clients() {
+        // Timeouts far longer than the test, so only the limit can free a place.
+        let (address, _stop, _server) = start(limits(2, 60_000, 60_000)).await;
+
+        // One connection kept alive after a request, one that never sends anything.
+        let mut kept = TcpStream::connect(address).await.unwrap();
+        kept.write_all(REQUEST).await.unwrap();
+        assert!(response(&mut kept).await.is_some());
+        let mut silent = TcpStream::connect(address).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let mut newcomer = TcpStream::connect(address).await.unwrap();
+        newcomer.write_all(REQUEST).await.unwrap();
+        let answered = tokio::time::timeout(Duration::from_secs(2), response(&mut newcomer)).await;
+        assert!(
+            answered
+                .expect("the new client was kept waiting")
+                .unwrap()
+                .ends_with("hello")
+        );
+        assert!(closed_within(&mut kept, Duration::from_secs(1)).await);
+        assert!(closed_within(&mut silent, Duration::from_secs(1)).await);
+    }
+
+    #[tokio::test]
+    async fn handlers_see_the_client_address() {
+        let (address, _stop, _server) = start(limits(10, 1_000, 1_000)).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"GET /who HTTP/1.1\r\nhost: test\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(response(&mut stream).await.unwrap().ends_with("127.0.0.1"));
+    }
+
+    #[tokio::test]
+    async fn shutting_down_finishes_requests_in_progress() {
+        let (address, stop, server) = start(limits(10, 1_000, 1_000)).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"GET /slow HTTP/1.1\r\nhost: test\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stop.send(()).unwrap();
+
+        assert!(response(&mut stream).await.unwrap().ends_with("finally"));
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("the server did not stop after its last request")
+            .unwrap();
+        assert!(TcpStream::connect(address).await.is_err());
+    }
+}

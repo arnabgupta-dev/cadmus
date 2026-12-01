@@ -38,6 +38,7 @@ mod acting;
 mod api;
 mod app;
 mod auth;
+mod connections;
 mod docs;
 mod error;
 mod handlers;

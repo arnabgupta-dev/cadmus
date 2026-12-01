@@ -126,6 +126,7 @@ async fn mistakes_name_the_setting() {
         check(|s| s.server.client_ip_header = Some("bad header".into()))
             .starts_with("server.client_ip_header: ")
     );
+    assert!(check(|s| s.server.max_connections = 0).starts_with("server.max_connections: "));
     assert!(check(|s| s.docs.username = Some("docs".into())).starts_with("docs.username"));
     assert!(
         check(|s| s.uploads.storage_url = Some("nonsense".into()))

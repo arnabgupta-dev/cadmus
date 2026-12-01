@@ -71,6 +71,9 @@ pub struct App {
     uploads: Option<Uploads>,
     routes: Router,
     request_timeout: Option<Duration>,
+    header_timeout: Option<Duration>,
+    idle_timeout: Option<Duration>,
+    max_connections: u32,
     cors_origins: Vec<String>,
     hsts: Option<Duration>,
     compress_api: bool,
@@ -128,6 +131,9 @@ impl App {
             uploads: None,
             routes: Router::new(),
             request_timeout: Some(Duration::from_secs(30)),
+            header_timeout: Some(crate::settings::HEADER_TIMEOUT_DEFAULT),
+            idle_timeout: Some(crate::settings::IDLE_TIMEOUT_DEFAULT),
+            max_connections: crate::settings::MAX_CONNECTIONS_DEFAULT,
             cors_origins: Vec::new(),
             hsts: Some(crate::settings::HSTS_DEFAULT),
             compress_api: true,
@@ -235,6 +241,11 @@ impl App {
         app.api_base = Some(api.path);
         app.browser_redirect = api.browser_redirect;
         app.request_timeout = server.request_timeout.filter(|limit| !limit.is_zero());
+        app.header_timeout = server.header_timeout.filter(|limit| !limit.is_zero());
+        app.idle_timeout = server.idle_timeout.filter(|limit| !limit.is_zero());
+        app = app
+            .max_connections(server.max_connections)
+            .map_err(|e| setting_error("server.max_connections", e))?;
         app.hsts = server.hsts.filter(|age| !age.is_zero());
         app.compress_api = server.compress_api;
         app = app
@@ -341,6 +352,9 @@ impl App {
     /// | `STORAGE_URL` | Enables file uploads; see [`Storage::from_url`] |
     /// | `UPLOAD_MAX_FILE_BYTES`, `UPLOAD_MAX_CHUNK_BYTES` | Upload limits |
     /// | `REQUEST_TIMEOUT_SECS` | Longest a request may take; `0` for no limit (default 30) |
+    /// | `HEADER_TIMEOUT_SECS` | Longest a new connection may take to send its first request's headers; `0` for no limit (default 30) |
+    /// | `IDLE_TIMEOUT_SECS` | Longest a kept-alive connection may wait for its next request; `0` for no limit (default 620) |
+    /// | `MAX_CONNECTIONS` | Most connections open at once (default 1000) |
     /// | `CORS_ALLOWED_ORIGINS` | Origins whose pages may call the app from a browser, comma-separated, or `*` (default: none) |
     /// | `HSTS_MAX_AGE_SECS` | How long browsers keep to HTTPS for the site; `0` to not send HSTS (default a year) |
     /// | `COMPRESS_API` | `false` to not compress REST API responses (default `true`) |
@@ -371,6 +385,26 @@ impl App {
                 AdminError::Config("REQUEST_TIMEOUT_SECS must be a non-negative integer".into())
             })?;
             app = app.request_timeout((secs > 0).then(|| Duration::from_secs(secs)));
+        }
+        for (variable, set) in [
+            (
+                "HEADER_TIMEOUT_SECS",
+                Self::header_timeout as fn(Self, Option<Duration>) -> Self,
+            ),
+            ("IDLE_TIMEOUT_SECS", Self::idle_timeout),
+        ] {
+            if let Ok(text) = std::env::var(variable) {
+                let secs = text.parse::<u64>().map_err(|_| {
+                    AdminError::Config(format!("{variable} must be a non-negative integer"))
+                })?;
+                app = set(app, Some(Duration::from_secs(secs)));
+            }
+        }
+        if let Ok(text) = std::env::var("MAX_CONNECTIONS") {
+            let max = text.parse::<usize>().map_err(|_| {
+                AdminError::Config("MAX_CONNECTIONS must be a positive integer".into())
+            })?;
+            app = app.max_connections(max)?;
         }
         if let Ok(text) = std::env::var("CORS_ALLOWED_ORIGINS") {
             app.cors_origins = server::parse_origins(&text)?;
@@ -491,6 +525,52 @@ impl App {
     pub fn request_timeout(mut self, limit: Option<Duration>) -> Self {
         self.request_timeout = limit;
         self
+    }
+
+    /// How long a new connection may take to send the headers of its first request before
+    /// `serve` closes it; `None` for no limit. The default is 30 seconds.
+    ///
+    /// Without it, a client could open connections and send nothing, or its headers a byte at
+    /// a time, and hold them for as long as it liked. Later requests on a kept-alive
+    /// connection have [`App::idle_timeout`] instead.
+    #[must_use]
+    pub fn header_timeout(mut self, limit: Option<Duration>) -> Self {
+        self.header_timeout = limit.filter(|limit| !limit.is_zero());
+        self
+    }
+
+    /// How long a connection kept open after a request may wait for the next one, until its
+    /// headers have arrived; `None` for no limit. The default is 620 seconds.
+    ///
+    /// Behind a load balancer, keep it longer than the balancer keeps its own idle connections
+    /// to the app (60 seconds on AWS, 600 on Google Cloud), or it will now and then send a
+    /// request down a connection the app has just closed, and answer it with `502`.
+    #[must_use]
+    pub fn idle_timeout(mut self, limit: Option<Duration>) -> Self {
+        self.idle_timeout = limit.filter(|limit| !limit.is_zero());
+        self
+    }
+
+    /// Most connections `serve` holds open at once (default 1000). At the limit, connections
+    /// kept open for later requests are closed (idle ones at once, the others after their
+    /// current request) to make room, and new ones wait until there is.
+    ///
+    /// Keep it below the number of files the process may open (`ulimit -n`, often 1024),
+    /// less what the database pool and file uploads need.
+    ///
+    /// # Errors
+    /// Returns [`AdminError::Config`] for `0`, or for more than `u32::MAX`.
+    pub fn max_connections(mut self, max: usize) -> Result<Self, AdminError> {
+        self.max_connections = u32::try_from(max)
+            .ok()
+            .filter(|&max| max > 0)
+            .ok_or_else(|| {
+                AdminError::Config(format!(
+                    "max_connections must be between 1 and {}, not {max}",
+                    u32::MAX
+                ))
+            })?;
+        Ok(self)
     }
 
     /// How long browsers should use only HTTPS for this site (the `Strict-Transport-Security`
@@ -1405,11 +1485,12 @@ impl App {
         let router = self.router()?;
         let listener = tokio::net::TcpListener::bind(&self.bind).await?;
         println!("listening on http://{}", listener.local_addr()?);
-        // Connection addresses are what the login limiter counts attempts by.
-        let service = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
-        axum::serve(listener, service)
-            .with_graceful_shutdown(shutdown_signal())
-            .await?;
+        let limits = crate::connections::Limits {
+            max: self.max_connections,
+            header_timeout: self.header_timeout,
+            idle_timeout: self.idle_timeout,
+        };
+        crate::connections::serve(listener, router, limits, shutdown_signal()).await;
         Ok(())
     }
 

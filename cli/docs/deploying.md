@@ -31,6 +31,11 @@ export SECRET_KEY=...
   are exempt; a file sent on an admin form is not (see
   [File uploads](file-uploads.md#limits)). Paths can have limits of their own; see
   [Limits per path](#limits-per-path).
+- **Slow and silent connections:** a new connection has 30 seconds to send its first
+  request's headers (`server.header_timeout`), and one kept open after a request is closed
+  after 620 seconds without another (`server.idle_timeout`). At most 1000 connections are
+  open at once (`server.max_connections`); at the limit, idle ones are closed to make room.
+  A client sending nothing, or its headers a byte at a time, cannot hold connections.
 - **Request log:** one line per request with method, address, status and duration (the
   query string is left out), and a request id on every line, sent back in `X-Request-Id`.
   `LOG_FORMAT=json` for log collectors; see [Logging](custom-code.md#logging).
@@ -57,7 +62,10 @@ export SECRET_KEY=...
    HTTP when `DEBUG=true`.
 2. **Behind a proxy,** set `server.client_ip_header` (see
    [Two-factor login and limits](two-factor.md)), and `server.bind` to `0.0.0.0:3000` if the
-   proxy runs on another machine or container.
+   proxy runs on another machine or container. Keep `server.idle_timeout` (620 seconds)
+   longer than the proxy keeps idle connections to the app (60 seconds on AWS load
+   balancers, 600 on Google Cloud's), or it will now and then answer `502` for a request it
+   sent down a connection the app had just closed.
 3. **Secrets.** Set `DATABASE_URL` and `SECRET_KEY` on the server, keep `.env` out of git,
    and use a different `SECRET_KEY` for each environment (`cadmus secret` prints one).
    Changing it logs everyone out.
