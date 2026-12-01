@@ -421,3 +421,85 @@ async fn older_account_tables_gain_the_new_columns_and_a_unique_address() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn every_account_page_refuses_changes_without_the_csrf_token() {
+    let (app, _db, root) = setup().await;
+    let reply = root
+        .post(&app, "/admin/auth/users/new", &account("sam", ""))
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let user = id_of(&app, &root, "sam").await;
+    let reply = root
+        .post(&app, "/admin/auth/groups/new", "name=Editors")
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let groups = root.get(&app, "/admin/auth/groups").await;
+    let row = groups
+        .body
+        .split("<tr>")
+        .find(|r| r.contains("<strong>Editors</strong>"))
+        .unwrap();
+    let marker = "admin/auth/groups/";
+    let group = row[row.find(marker).unwrap() + marker.len()..]
+        .split('"')
+        .next()
+        .unwrap();
+
+    // Every form the admin's own pages post to, as another site could make the browser send
+    // it: with the session cookie, but without the page's token.
+    let paths = [
+        "/admin/logout".to_owned(),
+        "/admin/auth/users/new".to_owned(),
+        format!("/admin/auth/users/{user}"),
+        format!("/admin/auth/users/{user}/delete"),
+        format!("/admin/auth/users/{user}/invite"),
+        format!("/admin/auth/users/{user}/identities/1/delete"),
+        format!("/admin/auth/users/{user}/api-keys/1/delete"),
+        "/admin/auth/groups/new".to_owned(),
+        format!("/admin/auth/groups/{group}"),
+        format!("/admin/auth/groups/{group}/delete"),
+        "/admin/auth/two-factor".to_owned(),
+        "/admin/auth/two-factor/disable".to_owned(),
+        "/admin/auth/two-factor/recovery".to_owned(),
+        "/admin/auth/password".to_owned(),
+        "/admin/auth/api-keys".to_owned(),
+        "/admin/auth/api-keys/1/delete".to_owned(),
+    ];
+    let forged = account(
+        "mallory",
+        "name=Mallory&password_confirm=x&new_password=pwned",
+    );
+    for path in &paths {
+        for token in ["", "_csrf=wrong&"] {
+            let request = Request::post(path.as_str())
+                .header(header::COOKIE, &root.cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("{token}{forged}")))
+                .unwrap();
+            let reply = send(&app, request).await;
+            assert_eq!(
+                reply.status,
+                StatusCode::FORBIDDEN,
+                "{path} {token:?}: {}",
+                reply.body
+            );
+        }
+    }
+
+    // Nothing changed: no new account, the others still there, still logged in.
+    let users = root.get(&app, "/admin/auth/users").await;
+    assert_eq!(users.status, StatusCode::OK);
+    assert!(
+        users.body.contains("<strong>sam</strong>"),
+        "{}",
+        users.body
+    );
+    assert!(!users.body.contains("mallory"));
+    let groups = root.get(&app, "/admin/auth/groups").await;
+    assert!(groups.body.contains("<strong>Editors</strong>"));
+    assert_eq!(
+        form_login(&app, "root", PASSWORD).await.status,
+        StatusCode::SEE_OTHER
+    );
+}

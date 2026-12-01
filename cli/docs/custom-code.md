@@ -105,7 +105,10 @@ your queries.
 
 If your app hands out credentials of its own, such as API keys with a prefix, scopes or
 address allowlists, check them with `App::authenticate_with`. It runs before the built-in
-login tokens and keys, for the REST API and every route taking `CurrentUser`:
+login tokens and keys, for the REST API and every route taking `CurrentUser`. Read them from
+a header, not a cookie: requests it accepts are treated like API key requests and not asked
+for a CSRF token, and a browser sends cookies along with requests that other sites make it
+send.
 
 ```rust
 use cadmus::{Access, Action, AdminError, Authenticated};

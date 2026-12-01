@@ -651,6 +651,10 @@ impl App {
     /// - `Err(..)`: refused, with that error, such as `403` for a key used from an address
     ///   it is not allowed from.
     ///
+    /// Read credentials a browser does not send on its own, such as a header. A request
+    /// accepted here is not asked for a CSRF token, so one recognised by a cookie could be
+    /// sent by any site the visitor opens, logged in as them.
+    ///
     /// ```ignore
     /// app.authenticate_with(move |request| {
     ///     let keys = keys.clone();
