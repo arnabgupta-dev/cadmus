@@ -40,6 +40,8 @@ mod accounts;
 mod acting;
 mod api;
 mod app;
+pub mod audit;
+mod audit_admin;
 mod auth;
 mod connections;
 mod docs;
@@ -75,6 +77,7 @@ use std::sync::Arc;
 pub use access::{Access, Action};
 pub use acting::{Actor, Via, act_as, acting_user};
 pub use app::{App, CommandContext};
+pub use audit::AuditEntry;
 pub use auth::{
     AdminUser, ApiKeyOwner, AuthConfig, AuthRequest, Authenticated, CurrentUser, EnvUserStore,
     UserStore, hash_password, hash_password_async, totp_uri, verify_totp,
@@ -108,7 +111,7 @@ pub use users::{
 };
 
 /// Template names and their built-in sources.
-const TEMPLATES: [(&str, &str); 18] = [
+const TEMPLATES: [(&str, &str); 19] = [
     ("base.html", include_str!("../templates/base.html")),
     ("login.html", include_str!("../templates/login.html")),
     ("index.html", include_str!("../templates/index.html")),
@@ -127,6 +130,7 @@ const TEMPLATES: [(&str, &str); 18] = [
     ("api_keys.html", include_str!("../templates/api_keys.html")),
     ("jobs.html", include_str!("../templates/jobs.html")),
     ("job.html", include_str!("../templates/job.html")),
+    ("audit.html", include_str!("../templates/audit.html")),
     (
         "user_form.html",
         include_str!("../templates/user_form.html"),
@@ -193,6 +197,8 @@ pub(crate) struct AdminState {
     pub(crate) ended_logins: used::EndedLogins,
     /// The project's jobs, for the admin's Jobs page; `None` when it has none.
     pub(crate) jobs: Option<jobs::Jobs>,
+    /// Where the audit log is read from; `None` when it is off.
+    pub(crate) audit: Option<sea_orm::DatabaseConnection>,
 }
 
 impl AdminState {
@@ -291,6 +297,9 @@ impl Admin {
         if self.state.jobs.is_some() {
             router = router.merge(jobs_admin::router(Arc::clone(&self.state)));
         }
+        if self.state.audit.is_some() {
+            router = router.merge(audit_admin::router(Arc::clone(&self.state)));
+        }
         if self.state.accounts.is_some() {
             router.merge(accounts::router(Arc::clone(&self.state)))
         } else {
@@ -321,9 +330,16 @@ pub struct AdminBuilder {
     error_format: Option<error::ErrorFormat>,
     authenticate: Option<auth::AuthenticateFn>,
     jobs: Option<jobs::Jobs>,
+    audit: Option<sea_orm::DatabaseConnection>,
 }
 
 impl AdminBuilder {
+    /// Where the audit log is read from, if it is on, as [`App`] sets it.
+    pub(crate) fn audit(mut self, db: Option<sea_orm::DatabaseConnection>) -> Self {
+        self.audit = db;
+        self
+    }
+
     /// The project's jobs, as [`App`] registers them.
     pub(crate) fn jobs(mut self, jobs: Option<jobs::Jobs>) -> Self {
         self.jobs = jobs;
@@ -507,9 +523,12 @@ impl AdminBuilder {
                 &api_base,
                 &self.settings,
                 &self.resources,
-                self.uploads.is_some(),
                 &auth,
-                self.accounts.is_some(),
+                docs::ApiParts {
+                    uploads: self.uploads.is_some(),
+                    accounts: self.accounts.is_some(),
+                    audit: self.audit.is_some(),
+                },
             )
         });
         let rate_limits = self.rate_limits.unwrap_or_default();
@@ -541,6 +560,7 @@ impl AdminBuilder {
                 used_steps: used::UsedSteps::default(),
                 ended_logins: used::EndedLogins::default(),
                 jobs: self.jobs,
+                audit: self.audit,
             }),
         })
     }

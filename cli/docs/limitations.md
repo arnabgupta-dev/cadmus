@@ -60,6 +60,14 @@ Cadmus is at version 0.2. These are the gaps known today.
   recurring chores.
 - A failed run is not retried before the job's next time.
 
+## Audit log
+
+- Changes made with SeaORM directly, or through a `Resource` of your own, are recorded only if
+  your code calls `cadmus::audit::record`.
+- Entries are kept until you delete them; there is no setting to keep them for so long.
+- Logins and logouts are not recorded; an account that runs out of login attempts is only
+  logged as a warning.
+
 ## Uploads
 
 - Completing a resumable upload copies the pieces once inside the storage (no direct-to-S3

@@ -113,7 +113,7 @@ async fn quill_css() -> Response {
 
 /// A model as the logged-in account sees it: what it is called and what may be done to it.
 #[derive(Serialize)]
-struct NavModel<'a> {
+pub(crate) struct NavModel<'a> {
     slug: &'a str,
     label: &'a str,
     can_view: bool,
@@ -123,7 +123,7 @@ struct NavModel<'a> {
 }
 
 impl<'a> NavModel<'a> {
-    fn new(resource: &'a dyn Resource, session: &Session) -> Self {
+    pub(crate) fn new(resource: &'a dyn Resource, session: &Session) -> Self {
         let slug = resource.slug();
         Self {
             slug,
@@ -169,6 +169,9 @@ pub(crate) fn render(
             && session.is_some_and(|s| s.access.is_superuser()),
         // Whether to link to the Jobs page.
         shows_jobs => state.jobs.is_some()
+            && session.is_some_and(|s| s.access.is_superuser()),
+        // Whether to link to the Audit log page.
+        shows_audit => state.audit.is_some()
             && session.is_some_and(|s| s.access.is_superuser()),
         // Every `<script>` carries it; see `server::with_csp`.
         csp_nonce => crate::server::csp_nonce(),
@@ -899,7 +902,7 @@ fn link_target<'a>(
 /// The name of a row where another model points to it: its display field (by default the
 /// first text column, or else the start of the first long text), or `#id` if that is empty
 /// or there is none.
-fn row_label(resource: &dyn Resource, row: &Row) -> String {
+pub(crate) fn row_label(resource: &dyn Resource, row: &Row) -> String {
     label_field(resource)
         .map(|f| {
             let text = display(row.get(&f.name));
@@ -1885,6 +1888,7 @@ async fn render_form(
             error => error,
             can_save,
             can_delete => session.can(resource.slug(), Action::Delete) && !locked,
+            history => state.audit.is_some() && !resource.options().not_audited,
             multipart => !resource.options().file_fields.is_empty(),
             // Loads the editor's script and styles.
             rich_text => visible_fields(resource).any(|f| f.kind == FieldKind::Html),

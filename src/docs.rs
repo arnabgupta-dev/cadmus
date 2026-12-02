@@ -231,23 +231,31 @@ pub(crate) struct Docs {
     json: String,
 }
 
+/// Which optional parts of the API the app has, for its documentation.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ApiParts {
+    /// The file and upload endpoints.
+    pub(crate) uploads: bool,
+    /// The built-in accounts' own endpoints.
+    pub(crate) accounts: bool,
+    /// The models' history endpoints.
+    pub(crate) audit: bool,
+}
+
 impl Docs {
     pub(crate) fn new(
         config: DocsConfig,
         api_base: &str,
         settings: &UiSettings,
         resources: &[Arc<dyn Resource>],
-        uploads: bool,
         auth: &crate::auth::AuthConfig,
-        accounts: bool,
+        parts: ApiParts,
     ) -> Self {
         let title = config
             .title
             .clone()
             .unwrap_or_else(|| format!("{} API", settings.site_title));
-        let mut document = document(
-            &config, &title, api_base, resources, uploads, auth, accounts,
-        );
+        let mut document = document(&config, &title, api_base, resources, auth, parts);
         if let Some(edit) = &config.extend {
             edit(&mut document);
         }
@@ -747,6 +755,39 @@ fn describe_model(
     }
 }
 
+/// Adds a model's history endpoint, when the audit log is on.
+fn describe_history(resource: &dyn Resource, api_base: &str, paths: &mut Map<String, Value>) {
+    let slug = resource.slug();
+    paths.insert(
+        format!("{api_base}/{slug}/{{id}}/history"),
+        json!({
+            "parameters": [
+                { "name": "id", "in": "path", "required": true, "description": "The row's id", "schema": { "type": "string" } },
+                { "name": "page", "in": "query", "required": false, "description": "The page, from 1; 50 entries each, newest first", "schema": { "type": "integer", "minimum": 1 } },
+            ],
+            "get": {
+                "tags": [resource.label()],
+                "summary": format!("Changes to one row of {}", resource.label()),
+                "description": format!("{} Superusers also see those of a row since deleted.", needs(resource, Action::View)),
+                "operationId": format!("history_{slug}"),
+                "responses": {
+                    "200": json_response("The changes, newest first", &json!({
+                        "type": "object",
+                        "properties": {
+                            "entries": { "type": "array", "items": reference("AuditEntry") },
+                            "page": { "type": "integer" },
+                            "pages": { "type": "integer" },
+                        },
+                    })),
+                    "401": error_response("Unauthorized"),
+                    "403": error_response("Forbidden"),
+                    "404": error_response("NotFound"),
+                },
+            },
+        }),
+    );
+}
+
 /// Adds the file endpoints.
 fn describe_files(
     api_base: &str,
@@ -1210,10 +1251,14 @@ fn document(
     title: &str,
     api_base: &str,
     resources: &[Arc<dyn Resource>],
-    uploads: bool,
     auth: &crate::auth::AuthConfig,
-    accounts: bool,
+    parts: ApiParts,
 ) -> Value {
+    let ApiParts {
+        uploads,
+        accounts,
+        audit,
+    } = parts;
     let api_keys = auth.api_keys;
     let mut schemas = Map::new();
     let mut paths = Map::new();
@@ -1296,7 +1341,31 @@ fn document(
     let mut tags = vec![json!({ "name": "Authentication" })];
     for resource in resources.iter().filter(|r| !r.options().no_api) {
         describe_model(resource.as_ref(), api_base, &mut schemas, &mut paths);
+        if audit && !resource.options().not_audited {
+            describe_history(resource.as_ref(), api_base, &mut paths);
+        }
         tags.push(json!({ "name": resource.label() }));
+    }
+    if audit {
+        schemas.insert(
+            "AuditEntry".into(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer" },
+                    "at": { "type": "string", "format": "date-time" },
+                    "username": { "type": ["string", "null"], "description": "The account; `null` for the app itself" },
+                    "via": { "type": "string", "enum": ["admin", "api", "api_key", "app", "system"] },
+                    "action": { "type": "string", "description": "`create`, `update`, `delete`, or the app's own" },
+                    "label": { "type": "string", "description": "The record's name at the time" },
+                    "changes": {
+                        "type": "object",
+                        "description": "Each changed field's `[before, after]`; hidden fields' values read `(hidden)`",
+                        "additionalProperties": { "type": "array", "minItems": 2, "maxItems": 2 },
+                    },
+                },
+            }),
+        );
     }
     if uploads {
         describe_files(api_base, &mut schemas, &mut paths);

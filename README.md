@@ -18,7 +18,8 @@ Cadmus gives you:
 - **accounts and permissions**: users, groups, two-factor login, login with Google and others;
 - **management commands** such as `migrate` and `createsuperuser`, and **jobs** of your own
   that the servers run on a schedule;
-- **file uploads**, to your disk or to cloud storage.
+- **file uploads**, to your disk or to cloud storage;
+- **an audit log**, if you want one, of who changed what and when.
 
 It is built on [axum](https://docs.rs/axum) (the web server) and
 [SeaORM](https://www.sea-ql.org/SeaORM/) (the database layer), and works with SQLite,
@@ -44,7 +45,7 @@ databases, but details may still change between versions.
   [e-mail](#e-mail), [two-factor authentication](#two-factor-authentication),
   [login attempt limits](#login-attempt-limits), [rate limits](#rate-limits), [file uploads](#file-uploads),
   [API documentation](#api-documentation), [databases](#databases),
-  [errors and your own code](#errors-and-your-own-code), [jobs](#jobs), [home page](#home-page),
+  [errors and your own code](#errors-and-your-own-code), [jobs](#jobs), [audit log](#audit-log), [home page](#home-page),
   [deploying](#deploying)
 - [Building with AI agents](#building-with-ai-agents)
 - [Reference](#reference): [commands](#management-commands), [settings](#all-settings),
@@ -843,6 +844,16 @@ app.job(
 `migrate` adds the two tables jobs need. `cargo run -- runjob close_expired` runs one now, and
 `cargo run -- jobs` runs them in a process of its own, for servers started with
 `App::jobs_in_server(false)`. More in [Jobs](https://arnabgupta-dev.github.io/cadmus/docs/jobs.html).
+
+### Audit log
+
+`app.audit_log()` records every change made through the admin or the API, and the
+superusers' changes to accounts and groups: who, from where, when, and each changed field's
+value before and after, written in the same transaction as the change. Each record gets a
+**History** page in the admin, superusers an **Audit log** of everything, and the API
+answers `GET /api/<model>/<id>/history`. Your own code adds entries with
+`cadmus::audit::record`, in its own transaction. `migrate` adds the table it needs. More in
+[Audit log](https://arnabgupta-dev.github.io/cadmus/docs/audit-log.html).
 
 ### Home page
 

@@ -125,6 +125,7 @@ pub(crate) fn router(state: Arc<AdminState>) -> Router {
             &format!("{b}/{{model}}/{{id}}"),
             get(read).put(replace).patch(patch).delete(delete),
         )
+        .route(&format!("{b}/{{model}}/{{id}}/history"), get(history))
         .with_state(state)
 }
 
@@ -322,6 +323,68 @@ async fn read(
         resource,
         owned_row(resource, &session, &id).await?,
     )))
+}
+
+#[derive(serde::Deserialize)]
+struct HistoryQuery {
+    #[serde(default)]
+    page: Option<u64>,
+}
+
+/// A row's audit log entries, newest first, for accounts that may view the row; superusers
+/// also get those of a row since deleted.
+async fn history(
+    State(state): Shared,
+    session: Session,
+    Path((model, id)): Path<(String, String)>,
+    axum::extract::Query(query): axum::extract::Query<HistoryQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder};
+    session.require_bearer()?;
+    let resource = state.api_resource(&model)?.as_ref();
+    session.require(&model, Action::View)?;
+    let db = match (&state.audit, resource.options().not_audited) {
+        (Some(db), false) => db,
+        _ => return Err(AdminError::NotFound(format!("history of `{model}`")).into()),
+    };
+    match owned_row(resource, &session, &id).await {
+        Ok(_) => {}
+        Err(AdminError::NotFound(_)) if session.access.is_superuser() => {}
+        Err(error) => return Err(error.into()),
+    }
+    use crate::audit::entry;
+    let paginator = entry::Entity::find()
+        .filter(entry::Column::Model.eq(model.as_str()))
+        .filter(entry::Column::ObjectId.eq(id.as_str()))
+        .order_by_desc(entry::Column::Id)
+        .paginate(db, 50);
+    let pages = paginator
+        .num_pages()
+        .await
+        .map_err(AdminError::from)?
+        .max(1);
+    let page = query.page.unwrap_or(1).clamp(1, pages);
+    let entries: Vec<serde_json::Value> = paginator
+        .fetch_page(page - 1)
+        .await
+        .map_err(AdminError::from)?
+        .into_iter()
+        .map(|e| {
+            serde_json::json!({
+                "id": e.id,
+                "at": e.at.to_rfc3339(),
+                "username": e.username,
+                "via": e.via,
+                "action": e.action,
+                "label": e.label,
+                "changes": serde_json::from_str::<serde_json::Value>(&e.changes)
+                    .unwrap_or_else(|_| serde_json::json!({})),
+            })
+        })
+        .collect();
+    Ok(Json(
+        serde_json::json!({ "entries": entries, "page": page, "pages": pages }),
+    ))
 }
 
 async fn write(

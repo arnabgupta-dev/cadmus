@@ -789,10 +789,116 @@ fn text(value: Option<String>) -> Option<String> {
 /// # Errors
 /// [`AdminError::BadInput`] for a bad or taken username or a short or missing password,
 /// [`AdminError::NotFound`] if `id` names no account.
+/// An account as the audit log records it: its details, groups (by name) and permissions,
+/// never its password or authenticator secret.
+async fn account_snapshot<C: ConnectionTrait>(
+    db: &C,
+    id: i32,
+) -> Result<Option<crate::resource::Row>, AdminError> {
+    use serde_json::json;
+    let Some(account) = user::Entity::find_by_id(id).one(db).await? else {
+        return Ok(None);
+    };
+    let group_ids: Vec<i32> = membership::Entity::find()
+        .filter(membership::Column::UserId.eq(id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|m| m.group_id)
+        .collect();
+    let mut groups: Vec<String> = group::Entity::find()
+        .filter(group::Column::Id.is_in(group_ids))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|g| g.name)
+        .collect();
+    groups.sort();
+    let mut permissions: Vec<String> = user_permission::Entity::find()
+        .filter(user_permission::Column::UserId.eq(id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|p| format!("{}:{}", p.model, p.action))
+        .collect();
+    permissions.sort();
+    let row = json!({
+        "username": account.username,
+        "email": account.email,
+        "first_name": account.first_name,
+        "last_name": account.last_name,
+        "phone": account.phone,
+        "is_active": account.is_active,
+        "is_staff": account.is_staff,
+        "is_superuser": account.is_superuser,
+        "two_factor": account.totp_secret.is_some(),
+        "groups": groups,
+        "permissions": permissions,
+    });
+    Ok(row.as_object().cloned())
+}
+
+/// A group as the audit log records it.
+async fn group_snapshot<C: ConnectionTrait>(
+    db: &C,
+    id: i32,
+) -> Result<Option<crate::resource::Row>, AdminError> {
+    let Some(found) = group::Entity::find_by_id(id).one(db).await? else {
+        return Ok(None);
+    };
+    let mut permissions: Vec<String> = group_permission::Entity::find()
+        .filter(group_permission::Column::GroupId.eq(id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|p| format!("{}:{}", p.model, p.action))
+        .collect();
+    permissions.sort();
+    let row = serde_json::json!({ "name": found.name, "permissions": permissions });
+    Ok(row.as_object().cloned())
+}
+
+/// Writes the audit entry for a change to account or group `id` of `model`.
+async fn audit_change<C: ConnectionTrait>(
+    db: &C,
+    model: &str,
+    id: i32,
+    action: &str,
+    before: Option<&crate::resource::Row>,
+    after: Option<&crate::resource::Row>,
+    password_replaced: bool,
+) -> Result<(), AdminError> {
+    let name_field = if model == "auth_group" {
+        "name"
+    } else {
+        "username"
+    };
+    let label = after
+        .or(before)
+        .and_then(|row| row.get(name_field))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let mut entry = crate::audit::changes(
+        crate::audit::AuditEntry::new(model, id.to_string(), action).label(label),
+        before,
+        after,
+        &[],
+    );
+    if password_replaced {
+        entry = entry.change("password", crate::audit::HIDDEN, crate::audit::HIDDEN);
+    }
+    if action == "update" && entry.is_empty() {
+        return Ok(());
+    }
+    crate::audit::record(db, entry).await
+}
+
 pub(crate) async fn save_user(
     db: &DatabaseConnection,
     id: Option<i32>,
     input: AccountInput,
+    audit: bool,
 ) -> Result<i32, AdminError> {
     check_username(&input.username)?;
     let email = normalise_email(input.email.as_deref())?;
@@ -819,6 +925,10 @@ pub(crate) async fn save_user(
     // A new password for an existing account, as when an administrator resets one.
     let password_replaced = id.is_some() && password_hash.is_some();
     let txn = db.begin().await?;
+    let before = match id {
+        Some(id) if audit => account_snapshot(&txn, id).await?,
+        _ => None,
+    };
     let mut account = match id {
         Some(id) => user::Entity::find_by_id(id)
             .one(&txn)
@@ -893,6 +1003,20 @@ pub(crate) async fn save_user(
         .insert(&txn)
         .await?;
     }
+    if audit {
+        let after = account_snapshot(&txn, user_id).await?;
+        let action = if id.is_some() { "update" } else { "create" };
+        audit_change(
+            &txn,
+            "auth_user",
+            user_id,
+            action,
+            before.as_ref(),
+            after.as_ref(),
+            password_replaced,
+        )
+        .await?;
+    }
     txn.commit().await?;
     Ok(user_id)
 }
@@ -901,8 +1025,27 @@ pub(crate) async fn save_user(
 ///
 /// # Errors
 /// [`AdminError::NotFound`] if there is no such account.
-pub(crate) async fn delete_user(db: &DatabaseConnection, id: i32) -> Result<(), AdminError> {
+pub(crate) async fn delete_user(
+    db: &DatabaseConnection,
+    id: i32,
+    audit: bool,
+) -> Result<(), AdminError> {
     let txn = db.begin().await?;
+    if audit {
+        let before = account_snapshot(&txn, id).await?;
+        if before.is_some() {
+            audit_change(
+                &txn,
+                "auth_user",
+                id,
+                "delete",
+                before.as_ref(),
+                None,
+                false,
+            )
+            .await?;
+        }
+    }
     let deleted = user::Entity::delete_by_id(id).exec(&txn).await?;
     if deleted.rows_affected == 0 {
         return Err(AdminError::NotFound(format!("user `{id}`")));
@@ -1246,12 +1389,17 @@ pub(crate) async fn save_group(
     id: Option<i32>,
     name: &str,
     grants: Vec<(String, Action)>,
+    audit: bool,
 ) -> Result<i32, AdminError> {
     let name = name.trim();
     if name.is_empty() {
         return Err(bad("name", "a group needs a name"));
     }
     let txn = db.begin().await?;
+    let before = match id {
+        Some(id) if audit => group_snapshot(&txn, id).await?,
+        _ => None,
+    };
     let mut row: group::ActiveModel = match id {
         Some(id) => group::Entity::find_by_id(id)
             .one(&txn)
@@ -1281,6 +1429,20 @@ pub(crate) async fn save_group(
         .insert(&txn)
         .await?;
     }
+    if audit {
+        let after = group_snapshot(&txn, group_id).await?;
+        let action = if id.is_some() { "update" } else { "create" };
+        audit_change(
+            &txn,
+            "auth_group",
+            group_id,
+            action,
+            before.as_ref(),
+            after.as_ref(),
+            false,
+        )
+        .await?;
+    }
     txn.commit().await?;
     Ok(group_id)
 }
@@ -1289,8 +1451,27 @@ pub(crate) async fn save_group(
 ///
 /// # Errors
 /// [`AdminError::NotFound`] if there is no such group.
-pub(crate) async fn delete_group(db: &DatabaseConnection, id: i32) -> Result<(), AdminError> {
+pub(crate) async fn delete_group(
+    db: &DatabaseConnection,
+    id: i32,
+    audit: bool,
+) -> Result<(), AdminError> {
     let txn = db.begin().await?;
+    if audit {
+        let before = group_snapshot(&txn, id).await?;
+        if before.is_some() {
+            audit_change(
+                &txn,
+                "auth_group",
+                id,
+                "delete",
+                before.as_ref(),
+                None,
+                false,
+            )
+            .await?;
+        }
+    }
     let deleted = group::Entity::delete_by_id(id).exec(&txn).await?;
     if deleted.rows_affected == 0 {
         return Err(AdminError::NotFound(format!("group `{id}`")));
@@ -1372,7 +1553,7 @@ pub async fn create_superuser(
         last_name: None,
         phone: None,
     };
-    save_user(db, None, input).await.map(|_| ())
+    save_user(db, None, input, false).await.map(|_| ())
 }
 
 /// Sets the e-mail address of an account, e.g. after `createsuperuser --email`.

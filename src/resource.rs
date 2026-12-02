@@ -137,6 +137,8 @@ pub struct ModelOptions {
     pub(crate) label: Option<String>,
     pub(crate) list_display: Vec<String>,
     pub(crate) search_fields: Vec<String>,
+    /// Leaves the model's changes out of the audit log.
+    pub(crate) not_audited: bool,
     pub(crate) readonly_fields: Vec<String>,
     pub(crate) hidden_fields: Vec<String>,
     pub(crate) per_page: Option<u64>,
@@ -283,6 +285,14 @@ impl ModelOptions {
         S: Into<String>,
     {
         self.list_display = columns.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Leaves this model's changes out of the audit log of [`crate::App::audit_log`], for
+    /// rows that change too often to be worth recording, such as counters.
+    #[must_use]
+    pub fn not_audited(mut self) -> Self {
+        self.not_audited = true;
         self
     }
 

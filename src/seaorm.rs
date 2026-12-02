@@ -89,6 +89,8 @@ pub struct SeaOrmResource<E: EntityTrait> {
     /// Index of the single primary-key column; `None` for composite or missing keys.
     pk: Option<usize>,
     options: ModelOptions,
+    /// The app's audit log switch.
+    audit: crate::audit::Switch,
 }
 
 impl<E: EntityTrait> SeaOrmResource<E> {
@@ -156,7 +158,72 @@ impl<E: EntityTrait> SeaOrmResource<E> {
             has_default,
             pk,
             options: ModelOptions::default(),
+            audit: crate::audit::Switch::default(),
         }
+    }
+
+    /// Records this model's changes in the audit log while `switch` is on.
+    #[must_use]
+    pub(crate) fn audit(mut self, switch: crate::audit::Switch) -> Self {
+        self.audit = switch;
+        self
+    }
+
+    fn auditing(&self) -> bool {
+        self.audit.is_on() && !self.options.not_audited
+    }
+
+    /// The row `id` as `conn` sees it, without its many-to-many fields.
+    async fn row_in<C: ConnectionTrait>(
+        &self,
+        conn: &C,
+        id: &str,
+    ) -> Result<Option<Row>, AdminError> {
+        let (column, value) = self.pk_value(id)?;
+        let row = self
+            .reader()
+            .filter(column.eq(value))
+            .into_json()
+            .one(conn)
+            .await?;
+        Ok(match row {
+            Some(serde_json::Value::Object(map)) => Some(self.normalise(map)),
+            _ => None,
+        })
+    }
+
+    /// The row `id` with its links as `txn` sees them, for the audit log.
+    async fn row_with_links(
+        &self,
+        txn: &DatabaseTransaction,
+        id: &str,
+    ) -> Result<Option<Row>, AdminError> {
+        let Some(mut row) = self.row_in(txn, id).await? else {
+            return Ok(None);
+        };
+        for many in &self.options.many_to_many {
+            let linked = many
+                .link
+                .pairs_in(txn, &[id.to_owned()])
+                .await?
+                .into_iter()
+                .map(|(_, target)| target)
+                .collect();
+            row.insert(many.name.clone(), serde_json::Value::Array(linked));
+        }
+        Ok(Some(row))
+    }
+
+    /// The row `id` before a change in `txn`, if the change is recorded.
+    async fn row_before(
+        &self,
+        txn: &DatabaseTransaction,
+        id: &str,
+    ) -> Result<Option<Row>, AdminError> {
+        if !self.auditing() {
+            return Ok(None);
+        }
+        self.row_with_links(txn, id).await
     }
 
     /// Applies per-model UI options.
@@ -492,6 +559,38 @@ impl<E: EntityTrait> SeaOrmResource<E> {
     }
 }
 
+impl<E> SeaOrmResource<E>
+where
+    E: EntityTrait,
+    E::Model: IntoActiveModel<E::ActiveModel>,
+    E::ActiveModel: ActiveModelBehavior + Send,
+{
+    /// Writes the audit entry for a change to `id` in `txn`.
+    async fn record(
+        &self,
+        txn: &DatabaseTransaction,
+        action: &str,
+        id: &str,
+        before: Option<&Row>,
+        after: Option<&Row>,
+    ) -> Result<(), AdminError> {
+        let label = after
+            .or(before)
+            .map(|row| crate::handlers::row_label(self, row))
+            .unwrap_or_default();
+        let entry = crate::audit::changes(
+            crate::audit::AuditEntry::new(&self.slug, id, action).label(label),
+            before,
+            after,
+            &self.options.hidden_fields,
+        );
+        if action == "update" && entry.is_empty() {
+            return Ok(());
+        }
+        crate::audit::record(txn, entry).await
+    }
+}
+
 #[async_trait]
 impl<E> Resource for SeaOrmResource<E>
 where
@@ -673,6 +772,11 @@ where
             for (many, targets) in &links {
                 many.link.replace(&txn, id, targets).await?;
             }
+            if self.auditing() {
+                let after = self.row_with_links(&txn, id).await?;
+                self.record(&txn, "create", id, None, after.as_ref())
+                    .await?;
+            }
         }
         txn.commit().await?;
         match id {
@@ -684,6 +788,7 @@ where
     async fn update(&self, id: &str, input: &Input, mode: WriteMode) -> Result<(), AdminError> {
         let (column, value) = self.pk_value(id)?;
         let txn = self.db.begin().await?;
+        let before = self.row_before(&txn, id).await?;
         // The whole record, so save hooks see every value, not only the changed ones.
         let current = E::find()
             .filter(column.eq(value))
@@ -699,6 +804,11 @@ where
         for (many, targets) in &links {
             many.link.replace(&txn, id, targets).await?;
         }
+        if self.auditing() {
+            let after = self.row_with_links(&txn, id).await?;
+            self.record(&txn, "update", id, before.as_ref(), after.as_ref())
+                .await?;
+        }
         txn.commit().await?;
         Ok(())
     }
@@ -706,6 +816,7 @@ where
     async fn delete(&self, id: &str) -> Result<(), AdminError> {
         let (column, value) = self.pk_value(id)?;
         let txn = self.db.begin().await?;
+        let before = self.row_before(&txn, id).await?;
         let current = E::find()
             .filter(column.eq(value))
             .one(&txn)
@@ -720,6 +831,10 @@ where
             .delete(&txn)
             .await
             .map_err(db_error)?;
+        if before.is_some() {
+            self.record(&txn, "delete", id, before.as_ref(), None)
+                .await?;
+        }
         txn.commit().await?;
         Ok(())
     }
@@ -1021,6 +1136,12 @@ pub(crate) trait LinkTable: Send + Sync {
         db: &DatabaseConnection,
         owners: &[String],
     ) -> Result<Vec<(String, serde_json::Value)>, AdminError>;
+    /// The same, as `txn` sees them.
+    async fn pairs_in(
+        &self,
+        txn: &DatabaseTransaction,
+        owners: &[String],
+    ) -> Result<Vec<(String, serde_json::Value)>, AdminError>;
     /// Makes `targets` the only links of `owner`.
     async fn replace(
         &self,
@@ -1061,6 +1182,33 @@ impl<J: EntityTrait> Junction<J> {
         parse_value(&self.from_type, Some(owner))
             .map_err(|_| AdminError::NotFound(format!("`{owner}`")))
     }
+    /// Each `(owner, target)` link of these owners, as `db` sees them.
+    async fn pairs_on<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        owners: &[String],
+    ) -> Result<Vec<(String, serde_json::Value)>, AdminError> {
+        let values = self.values(&self.from_type, owners);
+
+        if values.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = J::find()
+            .filter(self.from.is_in(values))
+            .order_by_asc(self.to)
+            .into_json()
+            .all(db)
+            .await?;
+        let (from, to) = (self.from.as_str(), self.to.as_str());
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let owner = text_of(row.get(from));
+                let target = row.get(to)?.clone();
+                Some((owner, target))
+            })
+            .collect())
+    }
 }
 
 #[async_trait]
@@ -1086,25 +1234,15 @@ where
         db: &DatabaseConnection,
         owners: &[String],
     ) -> Result<Vec<(String, serde_json::Value)>, AdminError> {
-        let values = self.values(&self.from_type, owners);
-        if values.is_empty() {
-            return Ok(Vec::new());
-        }
-        let rows = J::find()
-            .filter(self.from.is_in(values))
-            .order_by_asc(self.to)
-            .into_json()
-            .all(db)
-            .await?;
-        let (from, to) = (self.from.as_str(), self.to.as_str());
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                let owner = text_of(row.get(from));
-                let target = row.get(to)?.clone();
-                Some((owner, target))
-            })
-            .collect())
+        self.pairs_on(db, owners).await
+    }
+
+    async fn pairs_in(
+        &self,
+        txn: &DatabaseTransaction,
+        owners: &[String],
+    ) -> Result<Vec<(String, serde_json::Value)>, AdminError> {
+        self.pairs_on(txn, owners).await
     }
 
     async fn replace(

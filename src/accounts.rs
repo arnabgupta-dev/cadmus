@@ -622,7 +622,14 @@ async fn save_user(
                 message: "you cannot remove your own access; ask another superuser".into(),
             })
         }
-        _ => users::save_user(database(state)?, id, input).await,
+        _ => {
+            crate::acting::scope(
+                session,
+                crate::acting::Via::Admin,
+                users::save_user(database(state)?, id, input, state.audit.is_some()),
+            )
+            .await
+        }
     };
     match outcome {
         Ok(saved) => {
@@ -662,7 +669,12 @@ async fn user_delete(
             "you cannot delete your own account".into(),
         ));
     }
-    users::delete_user(database(&state)?, id).await?;
+    crate::acting::scope(
+        &session,
+        crate::acting::Via::Admin,
+        users::delete_user(database(&state)?, id, state.audit.is_some()),
+    )
+    .await?;
     Ok(Redirect::to(&format!(
         "{}/auth/users?notice=user_deleted",
         state.base
@@ -773,7 +785,13 @@ async fn save_group(
     let name = form.get("name").unwrap_or_default();
     let grants = form.grants(state);
     let typed = as_access(&grants);
-    match users::save_group(database(state)?, id, name, grants).await {
+    let saved = crate::acting::scope(
+        session,
+        crate::acting::Via::Admin,
+        users::save_group(database(state)?, id, name, grants, state.audit.is_some()),
+    )
+    .await;
+    match saved {
         Ok(_) => {
             let notice = if id.is_some() {
                 "group_saved"
@@ -801,7 +819,13 @@ async fn group_delete(
 ) -> Result<Redirect, AdminError> {
     session.check_csrf(Submitted::parse(&body).get("_csrf"))?;
     session.require_superuser()?;
-    users::delete_group(database(&state)?, parse_id("group", &id)?).await?;
+    let id = parse_id("group", &id)?;
+    crate::acting::scope(
+        &session,
+        crate::acting::Via::Admin,
+        users::delete_group(database(&state)?, id, state.audit.is_some()),
+    )
+    .await?;
     Ok(Redirect::to(&format!(
         "{}/auth/groups?notice=group_deleted",
         state.base

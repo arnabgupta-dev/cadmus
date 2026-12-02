@@ -98,6 +98,8 @@ pub struct App {
     jobs: Vec<crate::Job>,
     /// Whether `serve` runs the jobs too.
     jobs_in_server: bool,
+    /// Whether the audit log is on, shared with every model registered.
+    audit: crate::audit::Switch,
 }
 
 type CommandFn = Arc<
@@ -156,6 +158,7 @@ impl App {
             commands: Vec::new(),
             jobs: Vec::new(),
             jobs_in_server: true,
+            audit: crate::audit::Switch::default(),
         }
     }
 
@@ -668,6 +671,23 @@ impl App {
         self
     }
 
+    /// Turns on the audit log: every row a model saves or deletes, through the admin (forms,
+    /// inline tables, bulk actions) or the REST API, gets an entry with the account, where the
+    /// change came from, and each changed field's value before and after, written in the same
+    /// transaction as the change. So do the superusers' changes to accounts and groups.
+    /// Records have a **History** page in the admin, superusers an **Audit log** of every
+    /// change, and the API answers `GET /api/<model>/<id>/history`. `migrate` adds the table
+    /// it needs, `audit_entry`.
+    ///
+    /// Leave a model out with [`ModelOptions::not_audited`]; record changes your own code
+    /// makes with [`crate::audit::record`]. Changes made with SeaORM directly, or through a
+    /// [`crate::Resource`] of your own, are not recorded otherwise.
+    #[must_use]
+    pub fn audit_log(self) -> Self {
+        self.audit.turn_on();
+        self
+    }
+
     /// Adds a job: a chore that runs on a schedule, such as closing expired subscriptions
     /// every minute. Every server started with `serve` runs the jobs that are due, each run on
     /// one server at a time, and records each run; superusers see them on the admin's Jobs
@@ -1015,7 +1035,9 @@ impl App {
             .collect();
         let checks = options.checks.clone();
         let unique_where = options.unique_where.clone();
-        let resource = SeaOrmResource::<E>::new(self.db.clone()).options(options);
+        let resource = SeaOrmResource::<E>::new(self.db.clone())
+            .options(options)
+            .audit(self.audit.clone());
         self.resources.push(Arc::new(resource));
         self.schema
             .push(Box::new(|builder| builder.register(E::default())));
@@ -1198,6 +1220,13 @@ impl App {
                 legacy: None,
             });
         }
+        if self.audit.is_on() {
+            apps.push(AppMigrations {
+                label: "audit",
+                migrations: leak(builtin::audit()),
+                legacy: None,
+            });
+        }
         apps
     }
 
@@ -1336,6 +1365,7 @@ impl App {
             builtin::auth_tables(),
             builtin::upload_tables(),
             builtin::job_tables(),
+            builtin::audit_tables(),
         ] {
             builtin_names.extend(
                 tables
@@ -1500,7 +1530,8 @@ impl App {
             .rate_limits(self.rate_limits.clone())
             .error_format_shared(self.error_format.clone())
             .authenticate_shared(self.authenticate.clone())
-            .jobs(self.job_runner());
+            .jobs(self.job_runner())
+            .audit(self.audit.is_on().then(|| self.db.clone()));
         if let Some(base) = &self.admin_base {
             builder = builder.base_path(base.clone());
         }
@@ -1962,6 +1993,9 @@ impl App {
                 }
                 if !self.jobs.is_empty() {
                     add("GET", format!("{admin_base}/system/jobs"));
+                }
+                if self.audit.is_on() {
+                    add("GET", format!("{admin_base}/system/audit"));
                 }
                 if self.docs.is_enabled() {
                     add("GET", format!("{api}/docs"));

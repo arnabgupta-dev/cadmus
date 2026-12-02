@@ -62,6 +62,7 @@ input[type=file] { padding: 8px; min-height: 44px; }
     <h1>{% if id is none %}Add to {{ model.label }}{% else %}{{ model.label }} <span class="num">#{{ id }}</span>{% endif %}</h1>
     <p class="sub">{% if id is none %}A new record.{% elif locked %}Read only.{% else %}Edit the fields and save.{% endif %}</p>
   </div>
+  {% if history and id is not none %}<div class="head-actions"><a class="btn" href="{{ base }}/{{ model.slug }}/{{ id|urlencode }}/history"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>History</a></div>{% endif %}
 </div>
 
 {% if locked %}<div class="alert info" role="note"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg><span>You can view this record, but your account cannot change it.</span></div>{% endif %}

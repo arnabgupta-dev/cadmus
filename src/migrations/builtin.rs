@@ -254,6 +254,40 @@ pub(crate) fn jobs() -> Vec<Migration> {
     ]
 }
 
+/// The audit log's table, used when the project turns it on.
+pub(crate) fn audit() -> Vec<Migration> {
+    vec![
+        Migration::new("0001_initial").create_table(
+            Table::new(crate::tables::name("audit_entry"))
+                .column(
+                    Column::new("id", Type::BigInteger)
+                        .primary_key()
+                        .auto_increment(),
+                )
+                .column(Column::new("at", Type::TimestampTz))
+                .column(Column::new("username", Type::String(None)).null())
+                .column(Column::new("via", Type::String(None)))
+                .column(Column::new("model", Type::String(None)))
+                .column(Column::new("object_id", Type::String(None)))
+                .column(Column::new("action", Type::String(None)))
+                .column(Column::new("label", Type::String(None)))
+                .column(Column::new("changes", Type::Text))
+                .index(Index::new(
+                    crate::tables::index("audit_entry", "object_id"),
+                    ["object_id"],
+                ))
+                .index(Index::new(
+                    crate::tables::index("audit_entry", "at"),
+                    ["at"],
+                )),
+        ),
+    ]
+}
+
+pub(crate) fn audit_tables() -> Result<Vec<EntityTable>, String> {
+    Ok(vec![table_of::<crate::audit::entry::Entity>()?])
+}
+
 pub(crate) fn auth_tables() -> Result<Vec<EntityTable>, String> {
     use crate::users::{
         api_key, group, group_permission, identity, membership, recovery_code, refresh_token, user,
@@ -325,6 +359,10 @@ mod tests {
             missing(&jobs(), &job_tables().unwrap()),
             Vec::<String>::new()
         );
+        assert_eq!(
+            missing(&audit(), &audit_tables().unwrap()),
+            Vec::<String>::new()
+        );
     }
 
     /// Prints a migration for whatever the built-in models have that the migrations lack:
@@ -336,6 +374,7 @@ mod tests {
             ("auth", auth(), auth_tables().unwrap()),
             ("uploads", uploads(), upload_tables().unwrap()),
             ("jobs", jobs(), job_tables().unwrap()),
+            ("audit", audit(), audit_tables().unwrap()),
         ] {
             let state = State::after(&migrations).unwrap();
             let ops = diff(&state, &tables, &mut Never).unwrap();

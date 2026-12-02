@@ -306,10 +306,11 @@ dialog[open] { animation: pop .18s var(--ease); }
         <a href="{{ base }}/auth/groups"{% if section == "groups" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span class="label">Groups</span></a>
       </div>
       {% endif %}
-      {% if shows_jobs %}
+      {% if shows_jobs or shows_audit %}
       <div class="nav-group">
         <div class="nav-title">System</div>
-        <a href="{{ base }}/system/jobs"{% if section == "jobs" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span class="label">Jobs</span></a>
+        {% if shows_jobs %}<a href="{{ base }}/system/jobs"{% if section == "jobs" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span class="label">Jobs</span></a>{% endif %}
+        {% if shows_audit %}<a href="{{ base }}/system/audit"{% if section == "audit" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg><span class="label">Audit log</span></a>{% endif %}
       </div>
       {% endif %}
       {% if site.nav_links %}

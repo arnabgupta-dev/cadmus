@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{% if whole_log %}Audit log{% else %}History of {{ label }} · {{ model.label }}{% endif %} · {{ site.site_title }}{% endblock %}
+{% block crumbs %}<a href="{{ base }}/">Dashboard</a><span class="sep">/</span>{% if whole_log %}<span class="here">Audit log</span>{% else %}<a href="{{ base }}/{{ model.slug }}">{{ model.label }}</a><span class="sep">/</span>{% if exists %}<a href="{{ base }}/{{ model.slug }}/{{ id|urlencode }}">#{{ id }}</a>{% else %}<span>#{{ id }}</span>{% endif %}<span class="sep">/</span><span class="here">History</span>{% endif %}{% endblock %}
+{% block head %}
+<style>
+.audit-filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.audit-filters .field { display: grid; gap: 4px; min-width: 160px; }
+.audit-filters label { font-size: .8rem; font-weight: 600; color: var(--muted); }
+.audit-filters select, .audit-filters input { min-height: 40px; }
+.badge.create { background: var(--ok-soft); color: var(--ok); }
+.badge.delete { background: var(--danger-soft); color: var(--danger); }
+.badge.update { background: var(--accent-soft); color: var(--accent-ink); }
+.changes { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; font-size: .9rem; }
+.changes dt { color: var(--muted); }
+.changes dd { margin: 0; overflow-wrap: anywhere; }
+.changes del { color: var(--danger); text-decoration: line-through; text-decoration-thickness: 1px; }
+.changes ins { color: var(--ok); text-decoration: none; }
+.changes .none { color: var(--muted); font-style: italic; }
+.via { color: var(--muted); font-size: .85rem; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    {% if whole_log %}
+    <h1>Audit log</h1>
+    <p class="sub">Every change made through the admin and the API, newest first.</p>
+    {% else %}
+    <h1>History of {{ label }}</h1>
+    <p class="sub">{% if exists %}Every change to this record, newest first.{% else %}This record was deleted; its changes, newest first.{% endif %}</p>
+    {% endif %}
+  </div>
+</div>
+<div class="panel">
+  {% if whole_log %}
+  <form class="audit-filters" method="get" action="{{ base }}/system/audit" aria-label="Filters">
+    <div class="field">
+      <label for="audit-model">Model</label>
+      <select id="audit-model" name="model">
+        <option value="">All</option>
+        {% for m in model_choices %}<option value="{{ m[0] }}"{% if m[0] == chosen_model %} selected{% endif %}>{{ m[1] }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="audit-user">Account</label>
+      <input id="audit-user" name="user" value="{{ chosen_user or "" }}" type="text" autocomplete="off" placeholder="Any">
+    </div>
+    <button class="btn" type="submit">Filter</button>
+    {% if chosen_model or chosen_user %}<a href="{{ base }}/system/audit">Clear filters</a>{% endif %}
+  </form>
+  {% endif %}
+  {% if entries %}
+  <table class="cards">
+    <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Changes</th></tr></thead>
+    <tbody>
+    {% for e in entries %}
+      <tr>
+        <td data-label="When"><span class="num">{{ e.at }}</span></td>
+        <td data-label="Who">{{ e.username or "The app" }}<br><span class="via">{% if e.via == "admin" %}Admin{% elif e.via == "api" %}API{% elif e.via == "api_key" %}API key{% elif e.via == "app" %}App code{% else %}System{% endif %}</span></td>
+        <td data-label="What"><span class="badge {{ e.action }}">{% if e.action == "create" %}Added{% elif e.action == "update" %}Changed{% elif e.action == "delete" %}Deleted{% else %}{{ e.action }}{% endif %}</span>{% if whole_log %}<br>{{ e.model_label }} {% if e.link %}<a href="{{ e.link }}">{{ e.label or "#" ~ e.object_id }}</a>{% else %}{{ e.label or "#" ~ e.object_id }}{% endif %}{% endif %}</td>
+        <td data-label="Changes">{% if e.changes %}<dl class="changes">{% for c in e.changes %}<dt>{{ c.field }}</dt><dd>{% if e.action == "create" %}{% if c.after %}<ins>{{ c.after }}</ins>{% else %}<span class="none">empty</span>{% endif %}{% elif e.action == "delete" %}{% if c.before %}<del>{{ c.before }}</del>{% else %}<span class="none">empty</span>{% endif %}{% else %}{% if c.before %}<del>{{ c.before }}</del>{% else %}<span class="none">empty</span>{% endif %} → {% if c.after %}<ins>{{ c.after }}</ins>{% else %}<span class="none">empty</span>{% endif %}{% endif %}</dd>{% endfor %}</dl>{% else %}<span class="muted">—</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="empty">
+    <svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>
+    <strong>No changes recorded</strong>
+    <p>{% if whole_log %}Changes appear here as they are made.{% else %}Changes to this record appear here as they are made.{% endif %}</p>
+  </div>
+  {% endif %}
+  {% if pages > 1 %}
+  {% set here = base ~ ("/system/audit" if whole_log else "/" ~ model.slug ~ "/" ~ (id|urlencode) ~ "/history") %}
+  <nav class="pager" aria-label="Pages">
+    <span>Page <span class="num">{{ page }}</span> of <span class="num">{{ pages }}</span></span>
+    <span class="btns">
+      {% if page > 1 %}<a class="btn" href="{{ here }}?{{ filter_qs }}page={{ page - 1 }}" rel="prev"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg>Newer</a>{% endif %}
+      {% if page < pages %}<a class="btn" href="{{ here }}?{{ filter_qs }}page={{ page + 1 }}" rel="next">Older<svg class="i" aria-hidden="true"><use href="#i-right"/></svg></a>{% endif %}
+    </span>
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}
