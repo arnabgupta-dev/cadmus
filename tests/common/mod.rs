@@ -3,12 +3,55 @@
 //! SQLite in memory by default. Set `TEST_DATABASE_URL` to a PostgreSQL or MySQL URL to run
 //! the same tests there.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
+static SWEPT: AtomicBool = AtomicBool::new(false);
+
+/// Drops the schemas (MySQL: databases) that test processes no longer running left behind,
+/// once per process. Left there, they slow PostgreSQL's `information_schema`, which SeaORM
+/// reads when it compares a schema with the models, until a test takes an hour. A process is
+/// told by the id in the name; only Linux can tell whether it still runs, so only there.
+async fn sweep(setup: &DatabaseConnection, mysql: bool) {
+    if !cfg!(target_os = "linux") || SWEPT.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let list = if mysql {
+        "SELECT CAST(schema_name AS CHAR) FROM information_schema.schemata WHERE schema_name LIKE 'test\\_%'"
+    } else {
+        "SELECT nspname::text FROM pg_namespace WHERE nspname LIKE 'test\\_%'"
+    };
+    let Ok(rows) = setup
+        .query_all_raw(sea_orm::Statement::from_string(
+            setup.get_database_backend(),
+            list,
+        ))
+        .await
+    else {
+        return;
+    };
+    let ours = std::process::id().to_string();
+    for row in rows {
+        let Ok(name) = row.try_get_by_index::<String>(0) else {
+            continue;
+        };
+        let pid = name.split('_').nth(1).unwrap_or_default();
+        let gone = pid != ours
+            && pid.parse::<u32>().is_ok()
+            && !std::path::Path::new(&format!("/proc/{pid}")).exists();
+        if gone {
+            let drop = if mysql {
+                format!("DROP DATABASE IF EXISTS {name}")
+            } else {
+                format!("DROP SCHEMA IF EXISTS {name} CASCADE")
+            };
+            let _ = setup.execute_unprepared(&drop).await;
+        }
+    }
+}
 
 /// A fresh, empty database for one test.
 ///
@@ -34,6 +77,7 @@ pub async fn database() -> DatabaseConnection {
     if url.starts_with("mysql:") {
         // MySQL's schemas are databases: make one and connect to it.
         let setup = Database::connect(&url).await.unwrap();
+        sweep(&setup, true).await;
         setup
             .execute_unprepared(&format!("CREATE DATABASE {schema}"))
             .await
@@ -45,6 +89,7 @@ pub async fn database() -> DatabaseConnection {
         return Database::connect(options).await.unwrap();
     }
     let setup = Database::connect(&url).await.unwrap();
+    sweep(&setup, false).await;
     setup
         .execute_unprepared(&format!("CREATE SCHEMA {schema}"))
         .await
