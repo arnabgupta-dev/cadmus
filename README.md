@@ -1074,9 +1074,9 @@ nothing until you implement `UserStore::access`, API keys work only if you imple
 - **Models:** single-column primary keys only; binary fields are read-only. On SQLite,
   decimals are exact to about 15 digits.
 - **Uploads:** completing a resumable upload copies the pieces once inside the storage
-  (no direct-to-S3 multipart yet), and abandoned uploads are not cleaned up automatically.
-- **Server:** admin pages are not compressed (see [Deploying](#deploying)); no request ids or metrics;
-  add them with your own `tower` layers.
+  (no direct-to-S3 multipart yet).
+- **Server:** admin pages are not compressed, on purpose (see [Deploying](#deploying)); no
+  metrics yet; add them with your own `tower` layers.
 - **API documentation:** your own routes are not discovered automatically, and the viewers
   load from a CDN rather than being bundled.
 - **Tested against stand-ins only:** S3, Azure and Google Cloud Storage (SeaweedFS, Azurite,

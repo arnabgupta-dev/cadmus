@@ -21,7 +21,7 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   [Relations](relations.md#in-the-admin). The admin answers the searches at
   `/admin/<model>/_choices`, so a row whose id is `_choices` can no longer be opened there.
 
-## 0.3 (in progress)
+## 0.3
 
 - Cadmus needs Rust 1.94 or later (`rust-version`), as SeaORM and SQLx already did.
 - **`AdminError::Custom` can no longer be built or matched field by field** outside Cadmus;
