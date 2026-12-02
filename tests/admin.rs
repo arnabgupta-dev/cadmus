@@ -4,8 +4,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, Response, StatusCode, header};
 use cadmus::{
-    Admin, AdminError, AdminUser, App, AuthConfig, EnvUserStore, ModelOptions, SeaOrmResource,
-    UiSettings, change_password, create_superuser, hash_password,
+    Access, Admin, AdminError, AdminUser, App, AuthConfig, EnvUserStore, ModelOptions,
+    SeaOrmResource, UiSettings, UserStore, change_password, create_superuser, hash_password,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
@@ -527,6 +527,130 @@ async fn totp_is_enforced_when_the_user_has_a_secret() {
             .status(),
         StatusCode::SEE_OTHER
     );
+}
+
+/// An app's own user store that leaves everything it can out, the replay check included.
+struct PlainStore(AdminUser);
+
+#[async_trait::async_trait]
+impl UserStore for PlainStore {
+    async fn find(&self, username: &str) -> Result<Option<AdminUser>, AdminError> {
+        Ok((username == self.0.username).then(|| self.0.clone()))
+    }
+
+    async fn access(&self, username: &str) -> Result<Option<Access>, AdminError> {
+        Ok((username == self.0.username).then(Access::superuser))
+    }
+}
+
+#[tokio::test]
+async fn a_code_works_once_even_with_a_store_that_does_not_check() {
+    let store = PlainStore(AdminUser {
+        username: "root".into(),
+        password_hash: hash_password(PASSWORD).unwrap(),
+        totp_secret: Some(TOTP_SECRET.to_owned()),
+    });
+    let posts = SeaOrmResource::<post::Entity>::new(database().await);
+    let app = Admin::builder()
+        .auth(AuthConfig::new(SECRET).unwrap(), store)
+        .register(posts)
+        .build()
+        .unwrap()
+        .router();
+    let body = format!(
+        "username=root&password={}&totp={}",
+        PASSWORD.replace(' ', "+"),
+        totp_now()
+    );
+    let first = send(&app, post_form("/admin/login", None, &body)).await.0;
+    assert_eq!(first.status(), StatusCode::SEE_OTHER);
+    let again = send(&app, post_form("/admin/login", None, &body)).await.0;
+    assert_eq!(again.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_cookie_stops_working_at_logout_even_if_the_browser_keeps_it() {
+    let app = app().await;
+    let (cookie, csrf) = login(&app).await;
+    let (response, _) = send(&app, get("/admin/", Some(&cookie))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let (response, _) = send(
+        &app,
+        post_form("/admin/logout", Some(&cookie), &format!("_csrf={csrf}")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    // A copy of the cookie, taken before, is the same as none.
+    let (response, _) = send(&app, get("/admin/", Some(&cookie))).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/admin/login");
+    let token = cookie.split_once('=').unwrap().1;
+    let (response, _) = api(&app, token, "GET", "/api/post", None).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // Other logins of the account go on.
+    let (other, _) = login(&app).await;
+    let (response, _) = send(&app, get("/admin/", Some(&other))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn login_forms_sent_from_another_site_are_refused() {
+    let app = app().await;
+    let body = format!("username=root&password={}", PASSWORD.replace(' ', "+"));
+    let attempt = |headers: &[(&str, &str)]| {
+        let mut request = post_form("/admin/login", None, &body);
+        for (name, value) in headers {
+            request.headers_mut().insert(
+                header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        request
+    };
+
+    for headers in [
+        &[("sec-fetch-site", "cross-site")][..],
+        &[("sec-fetch-site", "same-site")],
+        // A browser too old for `Sec-Fetch-Site` still says where the form came from.
+        &[
+            ("host", "admin.example.com"),
+            ("origin", "https://evil.example"),
+        ],
+        &[("host", "admin.example.com"), ("origin", "null")],
+    ] {
+        let (response, html) = send(&app, attempt(headers)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{headers:?}");
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+        assert!(html.contains("sent from another site"), "{html}");
+    }
+
+    for headers in [
+        &[("sec-fetch-site", "same-origin")][..],
+        &[("sec-fetch-site", "none")],
+        &[
+            ("host", "admin.example.com"),
+            ("origin", "https://admin.example.com"),
+        ],
+        &[
+            ("host", "localhost:8000"),
+            ("origin", "http://localhost:8000"),
+        ],
+        // Not a browser.
+        &[],
+    ] {
+        let (response, _) = send(&app, attempt(headers)).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{headers:?}");
+    }
+
+    // The login page itself still opens from a link on another site.
+    let mut request = get("/admin/login", None);
+    request
+        .headers_mut()
+        .insert("sec-fetch-site", "cross-site".parse().unwrap());
+    assert_eq!(send(&app, request).await.0.status(), StatusCode::OK);
 }
 
 #[tokio::test]

@@ -220,7 +220,23 @@ async fn a_login_link_logs_in_once() {
     assert!(opened.body.contains("Log in to Acme"));
     assert!(opened.cookie("admin_token").is_none());
 
-    let used = post(&site.app, &path, "", None).await;
+    // Another site cannot send a link of its own in the visitor's browser and log them in to
+    // its account; trying does not use the link up either.
+    let forged = Request::post(path.as_str())
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::empty())
+        .unwrap();
+    let forged = send(&site.app, forged).await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN, "{}", forged.body);
+    assert!(forged.cookie("admin_token").is_none());
+
+    // Behind a proxy that changes the host, the site's own address still counts as this site.
+    let request = Request::post(path.as_str())
+        .header(header::HOST, "app-internal:8080")
+        .header(header::ORIGIN, "http://localhost:3000")
+        .body(Body::empty())
+        .unwrap();
+    let used = send(&site.app, request).await;
     assert_eq!(used.status, StatusCode::SEE_OTHER, "{}", used.body);
     assert_eq!(used.location(), "/admin/");
     let session = format!("admin_token={}", used.cookie("admin_token").unwrap());

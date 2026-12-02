@@ -76,7 +76,82 @@ pub(crate) fn router(state: Arc<AdminState>) -> Router {
                 get(reset_page).post(reset_submit),
             );
     }
+    if router.has_routes() {
+        router = router.route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            refuse_cross_site,
+        ));
+    }
     router.with_state(state)
+}
+
+/// Refuses a form sent to a login page from another site.
+///
+/// A page elsewhere could otherwise send its own username and password, login link or
+/// invitation here in the visitor's browser, and log them in to an account that site
+/// controls, so whatever they go on to type is its to read ("login CSRF"). There is no
+/// session yet to hold a CSRF token, so the browser's own word is taken: `Sec-Fetch-Site`,
+/// which current browsers send, or else `Origin`. A request with neither is not from a
+/// browser that could be tricked this way, and goes ahead.
+pub(crate) async fn refuse_cross_site(
+    State(state): Shared,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let safe = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    );
+    if safe || !is_cross_site(&request, &state.auth.methods) {
+        return next.run(request).await;
+    }
+    tracing::warn!(path = %request.uri().path(), "login form sent from another site refused");
+    login_page_as(
+        &state,
+        StatusCode::FORBIDDEN,
+        Mode::Login,
+        Some(
+            "This form was sent from another site. Open the login page here and try again.".into(),
+        ),
+        None,
+    )
+    .unwrap_or_else(IntoResponse::into_response)
+}
+
+/// Whether the browser says `request` comes from a page of another site.
+fn is_cross_site(request: &axum::extract::Request, methods: &crate::oauth::Methods) -> bool {
+    let headers = request.headers();
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    match text("sec-fetch-site") {
+        // `none` is the visitor's own doing, such as a bookmark.
+        Some(site) => !matches!(site, "same-origin" | "none"),
+        None => text(header::ORIGIN.as_str()).is_some_and(|origin| {
+            let here = text(header::HOST.as_str())
+                .or_else(|| request.uri().authority().map(|a| a.as_str()));
+            !same_origin(origin, here, methods)
+        }),
+    }
+}
+
+/// Whether `origin` is this site: the host the request was sent to, or `server.public_url`.
+fn same_origin(origin: &str, host: Option<&str>, methods: &crate::oauth::Methods) -> bool {
+    let Ok(url) = url::Url::parse(origin) else {
+        // Including `null`, from sandboxed pages and some redirects.
+        return false;
+    };
+    let Some(name) = url.host_str() else {
+        return false;
+    };
+    let authority = match url.port() {
+        Some(port) => format!("{name}:{port}"),
+        None => name.to_owned(),
+    };
+    let public = methods
+        .has_public_url()
+        .then(|| url::Url::parse(&methods.absolute("")).ok())
+        .flatten()
+        .is_some_and(|public| public.origin() == url.origin());
+    public || host.is_some_and(|host| host.eq_ignore_ascii_case(&authority))
 }
 
 /// Whether "Forgot your password?" is offered: passwords are on, accounts are the built-in

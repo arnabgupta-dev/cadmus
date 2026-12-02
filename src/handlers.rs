@@ -43,7 +43,15 @@ pub(crate) fn router(state: Arc<AdminState>) -> Router {
     Router::new()
         .route(&b, get(index))
         .route(&format!("{b}/"), get(index))
-        .route(&format!("{b}/login"), get(login_page).post(login_submit))
+        .route(
+            &format!("{b}/login"),
+            get(login_page)
+                .post(login_submit)
+                .layer(axum::middleware::from_fn_with_state(
+                    Arc::clone(&state),
+                    crate::login::refuse_cross_site,
+                )),
+        )
         .route(&format!("{b}/logout"), post(logout))
         .route(&format!("{b}/{{model}}"), get(list))
         .route(
@@ -503,9 +511,15 @@ async fn logout(
     State(state): Shared,
     session: Session,
     jar: CookieJar,
+    parts: Parts,
     Form(form): Form<FormData>,
 ) -> Result<Response, AdminError> {
     session.check_csrf(form.get(CSRF_FIELD).map(String::as_str))?;
+    // Removing the cookie is up to the browser; a copy of it, taken before, must stop working
+    // too.
+    if let Some(claims) = auth::cookie_claims(&parts.headers, &state) {
+        auth::end_login(&state, &claims);
+    }
     let removal = Cookie::build((COOKIE, "")).path(state.base.clone()).build();
     Ok((
         jar.remove(removal),

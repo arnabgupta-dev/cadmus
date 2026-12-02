@@ -15,7 +15,9 @@ it on.
 
 In the admin this happens on the login page. The login is kept in an `HttpOnly`,
 `SameSite=Strict` cookie, and every form carries a CSRF token. It lasts an hour
-(`auth.token_lifetime`).
+(`auth.token_lifetime`). The login forms themselves (password, login link, invitation,
+password reset) refuse a form another site's page sends, so that page cannot log the visitor
+in to an account of its own and read what they then type.
 
 An app that people use, such as a web front end or a mobile app, logs them in through the
 API, with a password or any other method (see [Logins for apps](app-logins.md)), and gets a
@@ -59,9 +61,12 @@ account, so a login ends as soon as any of these happens:
 | Its permissions change | the next request already uses the new ones. |
 | `SECRET_KEY` changes | everyone is logged out. |
 
-**Log out** in the admin removes the cookie from that browser; `POST /api/auth/logout` with
-the refresh token ends an app's login. A login token copied elsewhere keeps working until it
-expires: to end every login of an account at once, change its password (or deactivate it).
+**Log out** in the admin removes the cookie from that browser, and the server refuses its
+token from then on, so a copy taken before is useless too. The server remembers this in
+memory: with several instances, or after a restart, a copied token works again until it
+expires. `POST /api/auth/logout` with the refresh token ends an app's login; its login token
+keeps working until it expires. To end every login of an account at once, change its
+password (or deactivate it).
 
 ## Programs
 

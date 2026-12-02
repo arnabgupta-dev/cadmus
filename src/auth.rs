@@ -456,8 +456,10 @@ pub trait UserStore: Send + Sync {
     /// and says whether that is allowed: `false` if this step or a later one was already
     /// used, which means the code is being replayed.
     ///
-    /// The default allows everything, so a code stays usable until it expires (up to 90
-    /// seconds). Override it, storing the last step per account, to make codes single-use.
+    /// Cadmus also remembers the codes it accepted, in memory, so with one process each code
+    /// works once even with the default, which allows everything. Several processes share
+    /// no memory: override it, storing the last step per account, to make codes single-use
+    /// across all of them and across restarts.
     ///
     /// # Errors
     /// Whatever the store fails with; the login is then refused with a `500`.
@@ -864,8 +866,10 @@ pub(crate) async fn second_factor(
     typed: &str,
 ) -> Result<bool, AdminError> {
     if let Some(step) = totp_step(secret, typed, unix_now()) {
-        // Each code works once, so one read over a shoulder or off the wire is useless.
-        let fresh = state.users.accept_totp_step(username, step).await?;
+        // Each code works once, so one read over a shoulder or off the wire is useless. This
+        // process remembers the codes it took even if the store does not.
+        let fresh = state.used_steps.accept(username, secret, step)
+            && state.users.accept_totp_step(username, step).await?;
         if !fresh {
             tracing::warn!(%username, "authenticator code reused");
         }
@@ -964,6 +968,13 @@ pub(crate) fn credentials(headers: &HeaderMap) -> (Option<&str>, Option<&str>) {
 pub(crate) struct CheckedApiKey {
     pub(crate) digest: String,
     pub(crate) owner: Option<ApiKeyOwner>,
+}
+
+/// Logs out the login `claims` belong to: its token is refused from now on, here, though it
+/// has not expired.
+pub(crate) fn end_login(state: &AdminState, claims: &Claims) {
+    // The CSRF token is drawn at random for each login, so it names one.
+    state.ended_logins.end(&claims.csrf, claims.exp);
 }
 
 /// The verified claims of the admin cookie, without reading the account.
@@ -1131,6 +1142,9 @@ impl Session {
         claims: Claims,
         via_cookie: bool,
     ) -> Result<Option<Self>, AdminError> {
+        if state.ended_logins.is_ended(&claims.csrf) {
+            return Ok(None);
+        }
         let Some(user) = state.users.find(&claims.sub).await? else {
             return Ok(None);
         };

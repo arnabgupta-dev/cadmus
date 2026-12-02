@@ -19,8 +19,12 @@ Cadmus is at version 0.2. These are the gaps known today.
   limits are too, unless you plug in a shared store ([Rate limits](rate-limits.md#several-instances)).
 - Superusers manage accounts and groups in the admin only; through the API, people manage
   only their own account (`/api/auth/me`).
-- Logging out does not end a copied access token before it expires (an hour by default);
-  changing the password ends them all.
+- Logging out of the admin ends its token in the server process that handled it only, until
+  it restarts; elsewhere a copied token works until it expires (an hour by default). Logging
+  out of an app (`/api/auth/logout`) does not end its access token before it expires.
+  Changing the password ends them all.
+- With a `UserStore` of your own, each two-factor code works once per server process, unless
+  the store overrides `accept_totp_step` to remember used codes for all of them.
 - Refresh tokens and e-mailed links for apps need the built-in accounts, not a custom
   `UserStore`.
 - Facebook logins from apps need the `code`: Facebook's mobile SDK access tokens are not

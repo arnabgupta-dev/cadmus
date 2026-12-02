@@ -65,6 +65,7 @@ pub mod settings;
 mod storage;
 mod tables;
 mod uploads;
+mod used;
 mod users;
 
 use std::sync::Arc;
@@ -181,6 +182,10 @@ pub(crate) struct AdminState {
     pub(crate) error_format: Option<error::ErrorFormat>,
     /// The app's own authentication, tried before the built-in one.
     pub(crate) authenticate: Option<auth::AuthenticateFn>,
+    /// Authenticator codes used here, so each works once whatever the user store.
+    pub(crate) used_steps: used::UsedSteps,
+    /// Logins logged out here, refused until their tokens expire.
+    pub(crate) ended_logins: used::EndedLogins,
 }
 
 impl AdminState {
@@ -513,6 +518,8 @@ impl AdminBuilder {
                 rate_limits,
                 error_format: self.error_format,
                 authenticate: self.authenticate,
+                used_steps: used::UsedSteps::default(),
+                ended_logins: used::EndedLogins::default(),
             }),
         })
     }

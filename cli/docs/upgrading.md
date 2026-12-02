@@ -69,6 +69,15 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   even when sent many times at once; a sign-up link could be used again for 15 minutes.
 - Fixed: tokens in paths, such as those of password reset links, are no longer written to
   the log.
+- Fixed: another site's page could send a login form here and log the visitor in to an
+  account of its own. The login forms now refuse forms from other sites (`Sec-Fetch-Site`,
+  or `Origin` in older browsers): a login form of your own on another subdomain, posting to
+  the admin, stops working.
+- Fixed: with a `UserStore` of your own that does not override `accept_totp_step`, a
+  two-factor code could be used again until it expired. Cadmus now remembers used codes
+  itself, in memory, for each server process.
+- Fixed: logging out of the admin left a copy of the cookie working until it expired. Its
+  token is now refused by the server process that handled the logout.
 - Fixed: completing a resumable upload a second time (a client asking again, or two at once)
   could delete the file's bytes; cut-off uploads to S3, Azure and Google Cloud no longer
   leave their parts behind; and files of admin forms cut off before saving are removed.
