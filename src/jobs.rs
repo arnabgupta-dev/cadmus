@@ -12,7 +12,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use futures_util::future::BoxFuture;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -254,6 +254,12 @@ struct Claim {
 /// The runs this server has in progress, by run id, with their jobs.
 type InFlight = Arc<Mutex<HashMap<i32, String>>>;
 
+/// `at` without its fraction of a second. Due times are stored so: MySQL rounds a time to
+/// the column's whole seconds, which would put a job due now half a second ahead.
+fn whole_seconds(at: DateTime<Utc>) -> DateTime<Utc> {
+    at.trunc_subsecs(0)
+}
+
 impl Jobs {
     pub(crate) fn new(db: DatabaseConnection, list: Vec<Job>) -> Self {
         let host = std::env::var("HOSTNAME")
@@ -285,7 +291,7 @@ impl Jobs {
         for job in self.list.iter().filter(|job| !known.contains(&job.name)) {
             let added = schedule::ActiveModel {
                 name: Set(job.name.clone()),
-                next_run: Set(Utc::now()),
+                next_run: Set(whole_seconds(Utc::now())),
                 lease_until: Set(None),
                 lease_owner: Set(None),
                 requested_by: Set(None),
@@ -451,7 +457,7 @@ impl Jobs {
         self.prune(&job.name).await
     }
 
-    /// Gives `job` back, due at `next` (or when it was due before).
+    /// Gives `job` back, due at `next` (or when it was due before), to the second.
     async fn release(&self, job: &Job, next: Option<DateTime<Utc>>) -> Result<(), AdminError> {
         let mut update = schedule::Entity::update_many()
             .col_expr(schedule::Column::LeaseOwner, Expr::value(None::<String>))
@@ -460,7 +466,7 @@ impl Jobs {
                 Expr::value(None::<DateTime<Utc>>),
             );
         if let Some(next) = next {
-            update = update.col_expr(schedule::Column::NextRun, Expr::value(next));
+            update = update.col_expr(schedule::Column::NextRun, Expr::value(whole_seconds(next)));
         }
         update
             .filter(schedule::Column::Name.eq(&job.name))

@@ -1510,7 +1510,6 @@ pub(crate) async fn claim_login(
 
 /// Whether `error` is the database refusing a second row with the same unique value, as when
 /// two requests make the same account at once.
-#[cfg(feature = "magic-link")]
 pub(crate) fn is_duplicate(error: &AdminError) -> bool {
     matches!(
         error,
