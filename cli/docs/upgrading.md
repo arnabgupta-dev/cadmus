@@ -5,7 +5,7 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
-## 0.3 (in progress)
+## 0.3
 
 - Cadmus needs Rust 1.94 or later (`rust-version`), as SeaORM and SQLx already did.
 - **`AdminError::Custom` can no longer be built or matched field by field** outside Cadmus;

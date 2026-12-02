@@ -52,14 +52,14 @@ Cadmus is at version 0.2. These are the gaps known today.
 ## Uploads
 
 - Completing a resumable upload copies the pieces once inside the storage (no direct-to-S3
-  multipart yet), and abandoned uploads are not cleaned up automatically.
+  multipart yet). Abandoned uploads are removed once they expire (a day by default).
 - S3, Azure and Google Cloud Storage have been tested against local stand-ins (SeaweedFS,
   Azurite, fake-gcs-server), not the real services.
 
 ## Server and documentation
 
 - Admin pages are not compressed (on purpose; see [Deploying](deploying.md#compression)).
-- No request ids or metrics; add them with your own `tower` layers.
+- No metrics yet; add them with your own `tower` layers.
 - Your own routes are not added to the API documentation automatically.
 - The API documentation viewers load from a CDN rather than being bundled.
 
