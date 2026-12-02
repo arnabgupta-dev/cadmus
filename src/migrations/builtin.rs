@@ -223,6 +223,37 @@ pub(crate) fn uploads() -> Vec<Migration> {
     ]
 }
 
+/// The job tables, used when the project has jobs.
+pub(crate) fn jobs() -> Vec<Migration> {
+    vec![
+        Migration::new("0001_initial")
+            .create_table(
+                Table::new(crate::tables::name("job_schedule"))
+                    .column(Column::new("name", Type::String(None)).primary_key())
+                    .column(Column::new("next_run", Type::TimestampTz))
+                    .column(Column::new("lease_until", Type::TimestampTz).null())
+                    .column(Column::new("lease_owner", Type::String(None)).null())
+                    .column(Column::new("requested_by", Type::String(None)).null()),
+            )
+            .create_table(
+                Table::new(crate::tables::name("job_run"))
+                    .column(
+                        Column::new("id", Type::Integer)
+                            .primary_key()
+                            .auto_increment(),
+                    )
+                    .column(Column::new("job", Type::String(None)))
+                    .column(Column::new("started", Type::TimestampTz))
+                    .column(Column::new("finished", Type::TimestampTz).null())
+                    .column(Column::new("status", Type::String(None)))
+                    .column(Column::new("error", Type::Text).null())
+                    .column(Column::new("requested_by", Type::String(None)).null())
+                    .column(Column::new("worker", Type::String(None)))
+                    .index(Index::new(crate::tables::index("job_run", "job"), ["job"])),
+            ),
+    ]
+}
+
 pub(crate) fn auth_tables() -> Result<Vec<EntityTable>, String> {
     use crate::users::{
         api_key, group, group_permission, identity, membership, recovery_code, refresh_token, user,
@@ -238,6 +269,14 @@ pub(crate) fn auth_tables() -> Result<Vec<EntityTable>, String> {
         table_of::<group_permission::Entity>()?,
         table_of::<api_key::Entity>()?,
         table_of::<refresh_token::Entity>()?,
+    ])
+}
+
+pub(crate) fn job_tables() -> Result<Vec<EntityTable>, String> {
+    use crate::jobs::{run, schedule};
+    Ok(vec![
+        table_of::<schedule::Entity>()?,
+        table_of::<run::Entity>()?,
     ])
 }
 
@@ -282,6 +321,10 @@ mod tests {
             missing(&uploads(), &upload_tables().unwrap()),
             Vec::<String>::new()
         );
+        assert_eq!(
+            missing(&jobs(), &job_tables().unwrap()),
+            Vec::<String>::new()
+        );
     }
 
     /// Prints a migration for whatever the built-in models have that the migrations lack:
@@ -292,6 +335,7 @@ mod tests {
         for (name, migrations, tables) in [
             ("auth", auth(), auth_tables().unwrap()),
             ("uploads", uploads(), upload_tables().unwrap()),
+            ("jobs", jobs(), job_tables().unwrap()),
         ] {
             let state = State::after(&migrations).unwrap();
             let ops = diff(&state, &tables, &mut Never).unwrap();

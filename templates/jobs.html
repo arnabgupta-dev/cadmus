@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Jobs · {{ site.site_title }}{% endblock %}
+{% block crumbs %}<a href="{{ base }}/">Dashboard</a><span class="sep">/</span><span class="here">Jobs</span>{% endblock %}
+{% block head %}
+<style>
+.badge.failed, .badge.abandoned { background: var(--danger-soft); color: var(--danger); }
+.badge.running { background: var(--accent-soft); color: var(--accent-ink); }
+.job-about { display: block; margin-top: 2px; color: var(--muted); font-size: .9rem; }
+td.act form { margin: 0; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Jobs</h1>
+    <p class="sub">Chores that run on a schedule, each run on one server at a time.</p>
+  </div>
+</div>
+<div class="panel">
+  <table class="cards">
+    <thead><tr><th scope="col">Job</th><th scope="col">Every</th><th scope="col">Last run</th><th scope="col">Now</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>
+    {% for job in jobs %}
+      <tr>
+        <td data-label="Job"><a href="{{ base }}/system/jobs/{{ job.name }}"><strong>{{ job.name }}</strong></a>{% if job.about %}<span class="job-about">{{ job.about }}</span>{% endif %}</td>
+        <td data-label="Every">{{ job.every }}</td>
+        <td data-label="Last run">{% if job.last %}<span class="badge {{ job.last.status }}">{{ job.last.status | capitalize }}</span> <span class="muted">{{ job.last.started }}</span>{% else %}<span class="muted">Never</span>{% endif %}</td>
+        <td data-label="Now">{{ job.state }}</td>
+        <td class="act"><form method="post" action="{{ base }}/system/jobs/{{ job.name }}/run" data-busy><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn" type="submit">Run now</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

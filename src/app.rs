@@ -94,6 +94,10 @@ pub struct App {
     authenticate: Option<crate::auth::AuthenticateFn>,
     /// Management commands of the project: name, description and what they run.
     commands: Vec<(String, String, CommandFn)>,
+    /// The project's jobs.
+    jobs: Vec<crate::Job>,
+    /// Whether `serve` runs the jobs too.
+    jobs_in_server: bool,
 }
 
 type CommandFn = Arc<
@@ -150,6 +154,8 @@ impl App {
             error_format: None,
             authenticate: None,
             commands: Vec::new(),
+            jobs: Vec::new(),
+            jobs_in_server: true,
         }
     }
 
@@ -662,6 +668,98 @@ impl App {
         self
     }
 
+    /// Adds a job: a chore that runs on a schedule, such as closing expired subscriptions
+    /// every minute. Every server started with `serve` runs the jobs that are due, each run on
+    /// one server at a time, and records each run; superusers see them on the admin's Jobs
+    /// page and can run a job again from there. `migrate` adds the two tables jobs need.
+    ///
+    /// ```ignore
+    /// use cadmus::Job;
+    ///
+    /// app.job(
+    ///     Job::every("close_expired", Duration::from_secs(60), |ctx| async move {
+    ///         subscriptions::close_expired(&ctx.db).await?;
+    ///         Ok(())
+    ///     })
+    ///     .about("Close subscriptions whose period ended"),
+    /// )
+    /// ```
+    ///
+    /// See [`App::jobs_in_server`] to run them in processes of their own instead, and
+    /// `cargo run -- runjob <name>` to run one at once.
+    ///
+    /// # Panics
+    /// If the job's name is not made of letters, digits, `_` and `-`, or was given twice, or
+    /// its period is zero or over a year, or its time limit zero or over a week: the program
+    /// could not run then.
+    #[must_use]
+    pub fn job(mut self, job: crate::Job) -> Self {
+        if let Err(error) = job.check() {
+            panic!("{error}");
+        }
+        assert!(
+            !self.jobs.iter().any(|j| j.name == job.name),
+            "the job `{}` exists already",
+            job.name
+        );
+        self.jobs.push(job);
+        self
+    }
+
+    /// Whether `serve` runs the jobs (default `true`). Turn it off to serve requests only,
+    /// with the jobs run by processes started with `cargo run -- jobs`.
+    #[must_use]
+    pub fn jobs_in_server(mut self, enabled: bool) -> Self {
+        self.jobs_in_server = enabled;
+        self
+    }
+
+    /// The project's jobs over its database, if it has any.
+    fn job_runner(&self) -> Option<crate::jobs::Jobs> {
+        (!self.jobs.is_empty()).then(|| crate::jobs::Jobs::new(self.db.clone(), self.jobs.clone()))
+    }
+
+    fn no_jobs() -> AdminError {
+        AdminError::Config("the app has no jobs; add them with App::job".into())
+    }
+
+    /// Runs the job called `name` now, whatever its schedule, and records the run, as the
+    /// `runjob` command does. The next scheduled run is a period after this one, as after
+    /// any other.
+    ///
+    /// # Errors
+    /// [`AdminError::NotFound`] for a job the app does not have, [`AdminError::Conflict`] if a
+    /// server is running it at the moment, and the job's own error if it fails.
+    pub async fn run_job(&self, name: &str) -> Result<(), AdminError> {
+        let jobs = self.job_runner().ok_or_else(Self::no_jobs)?;
+        jobs.run_now(name, "command line").await
+    }
+
+    /// Runs the jobs that are due now, or that a superuser asked for, each to its end, and
+    /// returns their names: what a server does every few seconds. For tests, and for running
+    /// jobs from a scheduler of your own.
+    ///
+    /// # Errors
+    /// If the job tables cannot be read or written. A job that fails is recorded as failed,
+    /// not returned as an error.
+    pub async fn run_due_jobs(&self) -> Result<Vec<String>, AdminError> {
+        let jobs = self.job_runner().ok_or_else(Self::no_jobs)?;
+        jobs.run_due().await
+    }
+
+    /// Runs the jobs as they fall due, without serving requests, until Ctrl-C or the
+    /// termination signal; then lets the runs in progress finish, for as long as
+    /// [`App::shutdown_timeout`] allows. This is the `jobs` command.
+    ///
+    /// # Errors
+    /// [`AdminError::Config`] if the app has no jobs.
+    pub async fn run_jobs(self) -> Result<(), AdminError> {
+        let jobs = self.job_runner().ok_or_else(Self::no_jobs)?;
+        jobs.run_until(shutdown_signal(), self.shutdown_timeout)
+            .await;
+        Ok(())
+    }
+
     /// Authentication of your own, such as API keys in a format of yours, tried before the
     /// built-in login tokens, API keys and admin cookie. The function sees each request that
     /// asks who it is from (the REST API, and your routes taking [`CurrentUser`]) and returns:
@@ -1093,6 +1191,13 @@ impl App {
                 legacy: Some((crate::tables::name("storage_file"), uploads_sync)),
             });
         }
+        if !self.jobs.is_empty() {
+            apps.push(AppMigrations {
+                label: "jobs",
+                migrations: leak(builtin::jobs()),
+                legacy: None,
+            });
+        }
         apps
     }
 
@@ -1227,7 +1332,11 @@ impl App {
     /// The registered models' tables, leaving out the built-in ones.
     fn model_tables(&self) -> Result<Vec<EntityTable>, AdminError> {
         let mut builtin_names: Vec<String> = Vec::new();
-        for tables in [builtin::auth_tables(), builtin::upload_tables()] {
+        for tables in [
+            builtin::auth_tables(),
+            builtin::upload_tables(),
+            builtin::job_tables(),
+        ] {
             builtin_names.extend(
                 tables
                     .map_err(AdminError::Migration)?
@@ -1390,7 +1499,8 @@ impl App {
             .auth_shared(self.auth.clone(), Arc::clone(&self.users))
             .rate_limits(self.rate_limits.clone())
             .error_format_shared(self.error_format.clone())
-            .authenticate_shared(self.authenticate.clone());
+            .authenticate_shared(self.authenticate.clone())
+            .jobs(self.job_runner());
         if let Some(base) = &self.admin_base {
             builder = builder.base_path(base.clone());
         }
@@ -1518,13 +1628,22 @@ impl App {
             idle_timeout: self.idle_timeout,
             shutdown_timeout: self.shutdown_timeout,
         };
-        crate::connections::serve(listener, router, limits, shutdown_signal()).await;
+        let shutdown = futures_util::FutureExt::shared(Box::pin(shutdown_signal()));
+        let jobs = self
+            .job_runner()
+            .filter(|_| self.jobs_in_server)
+            .map(|jobs| tokio::spawn(jobs.run_until(shutdown.clone(), self.shutdown_timeout)));
+        crate::connections::serve(listener, router, limits, shutdown).await;
+        if let Some(jobs) = jobs {
+            let _ = jobs.await;
+        }
         Ok(())
     }
 
     /// Runs the management command given on the command line
     /// (`serve`, `makemigrations`, `migrate`, `showmigrations`, `inspectdb`, `sqlmigrate`, `createsuperuser`,
-    /// `changepassword`, `promote`, `totp`, `apikey`, `openapi`, `routes`, `check`).
+    /// `changepassword`, `promote`, `totp`, `apikey`, `openapi`, `routes`, `check`, `runjob`,
+    /// `jobs`).
     ///
     /// # Errors
     /// Returns whatever the chosen command fails with.
@@ -1841,6 +1960,9 @@ impl App {
                 for resource in &self.resources {
                     add("GET", format!("{admin_base}/{}", resource.slug()));
                 }
+                if !self.jobs.is_empty() {
+                    add("GET", format!("{admin_base}/system/jobs"));
+                }
                 if self.docs.is_enabled() {
                     add("GET", format!("{api}/docs"));
                     add("GET", format!("{api}/redoc"));
@@ -1886,6 +2008,12 @@ impl App {
                 println!("configuration is valid ({} models)", self.resources.len());
                 Ok(())
             }
+            Command::Runjob { name } => {
+                self.run_job(&name).await?;
+                println!("{name} succeeded");
+                Ok(())
+            }
+            Command::Jobs => self.run_jobs().await,
         }
     }
 }
@@ -2288,6 +2416,13 @@ enum Command {
     Routes,
     /// Validate the configuration without starting the server.
     Check,
+    /// Run one of the project's jobs now, whatever its schedule.
+    Runjob {
+        /// The job's name.
+        name: String,
+    },
+    /// Run the project's jobs as they fall due, without serving requests.
+    Jobs,
 }
 
 fn read_password(from_stdin: bool) -> Result<String, AdminError> {

@@ -5,6 +5,14 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
+## 0.4 (in progress)
+
+- New: jobs, chores of your own that the servers run on a schedule, each run on one server,
+  with their runs on the admin's Jobs page; see [Jobs](jobs.md). `App::job`, the `runjob`
+  and `jobs` commands, and two built-in tables, added by `migrate` once a project has jobs.
+  A model with the slug `system` no longer has the address `/admin/system/jobs` for its
+  row `jobs`.
+
 ## 0.3 (in progress)
 
 - Cadmus needs Rust 1.94 or later (`rust-version`), as SeaORM and SQLx already did.

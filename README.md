@@ -16,7 +16,8 @@ Cadmus gives you:
 - **an admin site** where people log in and add, edit, search and delete records;
 - **a REST API** (JSON) so other programs can do the same, with interactive documentation;
 - **accounts and permissions**: users, groups, two-factor login, login with Google and others;
-- **management commands** such as `migrate` and `createsuperuser`;
+- **management commands** such as `migrate` and `createsuperuser`, and **jobs** of your own
+  that the servers run on a schedule;
 - **file uploads**, to your disk or to cloud storage.
 
 It is built on [axum](https://docs.rs/axum) (the web server) and
@@ -43,7 +44,7 @@ databases, but details may still change between versions.
   [e-mail](#e-mail), [two-factor authentication](#two-factor-authentication),
   [login attempt limits](#login-attempt-limits), [rate limits](#rate-limits), [file uploads](#file-uploads),
   [API documentation](#api-documentation), [databases](#databases),
-  [errors and your own code](#errors-and-your-own-code), [home page](#home-page),
+  [errors and your own code](#errors-and-your-own-code), [jobs](#jobs), [home page](#home-page),
   [deploying](#deploying)
 - [Building with AI agents](#building-with-ai-agents)
 - [Reference](#reference): [commands](#management-commands), [settings](#all-settings),
@@ -819,6 +820,27 @@ async fn buy(State(db): State<DatabaseConnection>) -> ApiResult<Json<Receipt>> {
 Log messages go to the terminal (standard error); `log_level` in the settings, or the
 `LOG_LEVEL` variable, sets how much. `debug` also shows every SQL statement.
 
+### Jobs
+
+Chores that should run every so often, such as closing expired subscriptions or sending a
+nightly report, are jobs. The servers run them on a schedule, each run on one server however
+many there are, and superusers see every run, with its error if it failed, on the admin's
+**Jobs** page, where **Run now** runs one again at once:
+
+```rust
+app.job(
+    Job::every("close_expired", Duration::from_secs(60), |ctx| async move {
+        billing::close_expired(&ctx.db).await?;
+        Ok(())
+    })
+    .about("Close subscriptions whose period ended"),
+)
+```
+
+`migrate` adds the two tables jobs need. `cargo run -- runjob close_expired` runs one now, and
+`cargo run -- jobs` runs them in a process of its own, for servers started with
+`App::jobs_in_server(false)`. More in [Jobs](https://arnabgupta-dev.github.io/cadmus/docs/jobs.html).
+
 ### Home page
 
 `/` is a public status page: the service's name, whether it is up, whether the database
@@ -922,6 +944,8 @@ program).
 | `openapi` | print the API description as JSON |
 | `routes` | list the generated addresses |
 | `check` | check the configuration without starting the server |
+| `runjob NAME` | run one of the project's [jobs](#jobs) now |
+| `jobs` | run the project's jobs as they fall due, without serving requests |
 
 And the `cadmus` command:
 

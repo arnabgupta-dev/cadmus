@@ -266,6 +266,7 @@ dialog[open] { animation: pop .18s var(--ease); }
   <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></symbol>
   <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
 </svg>
 <a class="skip" href="#main">Skip to content</a>
 {% if user %}
@@ -290,6 +291,12 @@ dialog[open] { animation: pop .18s var(--ease); }
         <div class="nav-title">Access</div>
         <a href="{{ base }}/auth/users"{% if section == "users" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span class="label">Users</span></a>
         <a href="{{ base }}/auth/groups"{% if section == "groups" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span class="label">Groups</span></a>
+      </div>
+      {% endif %}
+      {% if shows_jobs %}
+      <div class="nav-group">
+        <div class="nav-title">System</div>
+        <a href="{{ base }}/system/jobs"{% if section == "jobs" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span class="label">Jobs</span></a>
       </div>
       {% endif %}
       {% if site.nav_links %}

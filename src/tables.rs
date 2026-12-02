@@ -9,7 +9,7 @@ use crate::error::AdminError;
 static PREFIX: OnceLock<String> = OnceLock::new();
 
 /// The built-in tables, without the prefix.
-pub(crate) const BUILT_IN: [&str; 11] = [
+pub(crate) const BUILT_IN: [&str; 13] = [
     "auth_user",
     "auth_group",
     "auth_user_group",
@@ -21,6 +21,8 @@ pub(crate) const BUILT_IN: [&str; 11] = [
     "auth_refresh_token",
     "storage_file",
     "storage_upload",
+    "job_schedule",
+    "job_run",
 ];
 
 /// Puts `prefix` in front of the names of Cadmus's built-in tables, for a database that

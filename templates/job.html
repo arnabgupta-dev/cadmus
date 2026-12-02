@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}{{ job.name }} · Jobs · {{ site.site_title }}{% endblock %}
+{% block crumbs %}<a href="{{ base }}/">Dashboard</a><span class="sep">/</span><a href="{{ base }}/system/jobs">Jobs</a><span class="sep">/</span><span class="here">{{ job.name }}</span>{% endblock %}
+{% block head %}
+<style>
+.badge.failed, .badge.abandoned { background: var(--danger-soft); color: var(--danger); }
+.badge.running { background: var(--accent-soft); color: var(--accent-ink); }
+.facts { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; }
+.facts div { display: grid; gap: 2px; }
+.facts dt { color: var(--muted); font-size: .85rem; }
+.facts dd { margin: 0; }
+.run-error { margin: 6px 0 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--sunken); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ job.name }}</h1>
+    {% if job.about %}<p class="sub">{{ job.about }}</p>{% endif %}
+  </div>
+  <div class="head-actions"><form method="post" action="{{ base }}/system/jobs/{{ job.name }}/run" data-busy><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn primary" type="submit">Run now</button></form></div>
+</div>
+<div class="panel panel-pad" style="margin-bottom:16px">
+  <dl class="facts">
+    <div><dt>Every</dt><dd>{{ job.every }}</dd></div>
+    <div><dt>Time limit</dt><dd>{{ job.timeout }}</dd></div>
+    <div><dt>Now</dt><dd>{{ job.state }}</dd></div>
+  </dl>
+</div>
+<div class="panel">
+  {% if runs %}
+  <table class="cards">
+    <thead><tr><th scope="col">Started</th><th scope="col">Took</th><th scope="col">Status</th><th scope="col">Asked for by</th><th scope="col">Server</th></tr></thead>
+    <tbody>
+    {% for run in runs %}
+      <tr>
+        <td data-label="Started">{{ run.started }}</td>
+        <td data-label="Took">{{ run.took or "…" }}</td>
+        <td data-label="Status"><span class="badge {{ run.status }}">{{ run.status | capitalize }}</span>{% if run.error %}<pre class="run-error">{{ run.error }}</pre>{% endif %}</td>
+        <td data-label="Asked for by">{{ run.requested_by or "Schedule" }}</td>
+        <td data-label="Server"><span class="muted">{{ run.worker }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="empty">
+    <svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>
+    <strong>No runs yet</strong>
+    <p>It runs when a server that runs jobs starts, then every {{ job.every }}.</p>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

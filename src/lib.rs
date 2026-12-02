@@ -48,6 +48,8 @@ mod handlers;
 mod home;
 mod html;
 mod inspect;
+mod jobs;
+mod jobs_admin;
 mod limit;
 mod login;
 mod login_api;
@@ -81,6 +83,7 @@ pub use docs::DocsConfig;
 pub use error::{AdminError, ApiError, ApiResult, ErrorFormat, ErrorReply};
 pub use home::HomeConfig;
 pub use html::clean_html;
+pub use jobs::{Job, JobContext, run as job_run, schedule as job_schedule};
 pub use login_api::{LoginOutcome, Logins, TokenPair};
 #[cfg(feature = "smtp")]
 pub use mail::SmtpMailer;
@@ -105,7 +108,7 @@ pub use users::{
 };
 
 /// Template names and their built-in sources.
-const TEMPLATES: [(&str, &str); 16] = [
+const TEMPLATES: [(&str, &str); 18] = [
     ("base.html", include_str!("../templates/base.html")),
     ("login.html", include_str!("../templates/login.html")),
     ("index.html", include_str!("../templates/index.html")),
@@ -122,6 +125,8 @@ const TEMPLATES: [(&str, &str); 16] = [
         include_str!("../templates/accounts_list.html"),
     ),
     ("api_keys.html", include_str!("../templates/api_keys.html")),
+    ("jobs.html", include_str!("../templates/jobs.html")),
+    ("job.html", include_str!("../templates/job.html")),
     (
         "user_form.html",
         include_str!("../templates/user_form.html"),
@@ -186,6 +191,8 @@ pub(crate) struct AdminState {
     pub(crate) used_steps: used::UsedSteps,
     /// Logins logged out here, refused until their tokens expire.
     pub(crate) ended_logins: used::EndedLogins,
+    /// The project's jobs, for the admin's Jobs page; `None` when it has none.
+    pub(crate) jobs: Option<jobs::Jobs>,
 }
 
 impl AdminState {
@@ -281,6 +288,9 @@ impl Admin {
             router = router.merge(oauth::router(Arc::clone(&self.state)));
         }
         router = router.merge(login::router(Arc::clone(&self.state)));
+        if self.state.jobs.is_some() {
+            router = router.merge(jobs_admin::router(Arc::clone(&self.state)));
+        }
         if self.state.accounts.is_some() {
             router.merge(accounts::router(Arc::clone(&self.state)))
         } else {
@@ -310,9 +320,16 @@ pub struct AdminBuilder {
     rate_limits: Option<rate_limit::RateLimits>,
     error_format: Option<error::ErrorFormat>,
     authenticate: Option<auth::AuthenticateFn>,
+    jobs: Option<jobs::Jobs>,
 }
 
 impl AdminBuilder {
+    /// The project's jobs, as [`App`] registers them.
+    pub(crate) fn jobs(mut self, jobs: Option<jobs::Jobs>) -> Self {
+        self.jobs = jobs;
+        self
+    }
+
     pub(crate) fn authenticate_shared(
         mut self,
         authenticate: Option<auth::AuthenticateFn>,
@@ -520,6 +537,7 @@ impl AdminBuilder {
                 authenticate: self.authenticate,
                 used_steps: used::UsedSteps::default(),
                 ended_logins: used::EndedLogins::default(),
+                jobs: self.jobs,
             }),
         })
     }

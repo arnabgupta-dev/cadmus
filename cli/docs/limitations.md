@@ -49,6 +49,14 @@ Cadmus is at version 0.2. These are the gaps known today.
 - Migrations do not handle database enums, or changing a primary key.
 - `migrate` takes no lock: run it once per deployment, not in every copy of the server.
 
+## Jobs
+
+- Jobs run every so often (`Job::every`); there are no calendar schedules such as "at 03:00
+  on weekdays" yet. A daily job runs a day after its last run started.
+- There is no queue of one-off tasks (send this e-mail in the background): jobs are
+  recurring chores.
+- A failed run is not retried before the job's next time.
+
 ## Uploads
 
 - Completing a resumable upload copies the pieces once inside the storage (no direct-to-S3

@@ -46,6 +46,8 @@ Every project is also its own command line. Run them as `cargo run -- <command>`
 | `openapi` | print the API description as JSON |
 | `routes` | list the generated addresses |
 | `check` | check the configuration without starting the server |
+| `runjob NAME` | run one of the project's [jobs](jobs.md) now |
+| `jobs` | run the project's [jobs](jobs.md) as they fall due, without serving requests |
 
 Add `--help` to any command for its options.
 
@@ -70,7 +72,9 @@ Add `--help` to any command for its options.
 ## Commands of your own
 
 Chores, reports, imports and anything else you run by hand or from a scheduler (cron, a
-Kubernetes CronJob) can be commands of the same program. Register them in `main.rs`:
+Kubernetes CronJob) can be commands of the same program. (Chores that should simply run
+every so often can be [jobs](jobs.md) instead, run by the servers themselves.) Register
+commands in `main.rs`:
 
 ```rust
 let app = models::register(app)

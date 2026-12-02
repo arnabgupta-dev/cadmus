@@ -164,6 +164,9 @@ pub(crate) fn render(
         // Whether to link to the Users and Groups pages.
         manages_accounts => state.accounts.is_some()
             && session.is_some_and(|s| s.access.is_superuser()),
+        // Whether to link to the Jobs page.
+        shows_jobs => state.jobs.is_some()
+            && session.is_some_and(|s| s.access.is_superuser()),
         // Every `<script>` carries it; see `server::with_csp`.
         csp_nonce => crate::server::csp_nonce(),
     };
@@ -641,6 +644,7 @@ pub(crate) fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "user_invited" => "Account created and invitation sent.",
         "invitation_sent" => "Invitation sent.",
         "recovery_codes_new" => "New recovery codes made; the old ones no longer work.",
+        "job_requested" => "The job runs as soon as a server that runs jobs looks, within seconds.",
         _ => return None,
     })
 }
