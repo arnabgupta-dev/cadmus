@@ -107,11 +107,11 @@ input[type=file] { padding: 8px; min-height: 44px; }
         <input id="f-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}"
           type="{% if f.kind == "integer" or f.kind == "float" %}number{% elif f.kind == "date_time" %}datetime-local{% elif f.kind == "date" %}date{% elif f.kind == "time" %}time{% else %}text{% endif %}"
           {% if f.kind == "float" %}step="any" inputmode="decimal"{% elif f.kind == "decimal" %}inputmode="decimal" pattern="-?[0-9]*[.,]?[0-9]*"{% elif f.kind == "integer" %}inputmode="numeric"{% elif f.kind == "date_time" or f.kind == "time" %}step="1"{% elif f.kind == "uuid" %}spellcheck="false" autocomplete="off" class="code"{% endif %}
-          {% if f.required %}required{% endif %}{% if ro %} readonly{% endif %}>
+          {% if f.required %}required{% endif %}{% if ro %} readonly{% endif %}{% if f.search and not ro %} data-choices="{{ f.search.url }}" data-choice-labels="{{ f.search.labels_json }}"{% endif %}>
       {% endif %}
       {% if f.kind == "json" and not ro %}<p class="muted">Any JSON value, e.g. <code>{"tags": ["a"]}</code>.</p>{% endif %}
     {% endif %}
-      {% if f.hint %}<p class="muted">{{ f.hint }}</p>{% endif %}
+      {% if f.hint %}<p class="muted"{% if f.search and not ro %} data-choices-hint{% endif %}>{{ f.hint }}</p>{% endif %}
       {% if f.readonly and not locked and id is not none %}<p class="muted">Set by the system; it cannot be changed here.</p>{% endif %}
     </div>
   {% endfor %}
@@ -127,9 +127,9 @@ input[type=file] { padding: 8px; min-height: 44px; }
         </div>
         {% else %}<p class="muted">Nothing to choose from yet.</p>{% endif %}
         {% else %}
-        <input id="f-{{ l.name }}" name="{{ l.name }}" value="{{ l.value }}" type="text" autocomplete="off"{% if locked %} readonly{% endif %}>
+        <input id="f-{{ l.name }}" name="{{ l.name }}" value="{{ l.value }}" type="text" autocomplete="off"{% if locked %} readonly{% endif %}{% if l.search and not locked %} data-choices="{{ l.search.url }}" data-choices-multiple data-choice-labels="{{ l.search.labels_json }}"{% endif %}>
         {% endif %}
-        {% if l.hint %}<p class="muted">{{ l.hint }}</p>{% endif %}
+        {% if l.hint %}<p class="muted"{% if l.search and not locked %} data-choices-hint{% endif %}>{{ l.hint }}</p>{% endif %}
       </fieldset>
     </div>
   {% endfor %}
@@ -148,7 +148,7 @@ input[type=file] { padding: 8px; min-height: 44px; }
         <tr{% if row.error %} class="row-error"{% endif %}>
         {% for c in row.cells %}
           {% if c.readonly %}
-          <td class="ro" data-label="{{ c.label }}">{% if c.choices is not none %}{% for o in c.choices %}{% if o.selected %}{{ o.label }}{% endif %}{% endfor %}{% elif c.kind == "boolean" %}{% if c.value == "true" or c.value == "1" %}Yes{% else %}No{% endif %}{% else %}{{ c.value }}{% endif %}</td>
+          <td class="ro" data-label="{{ c.label }}">{% if c.choices is not none %}{% for o in c.choices %}{% if o.selected %}{{ o.label }}{% endif %}{% endfor %}{% elif c.search and c.search.labels %}{{ c.search.labels[0][1] }}{% elif c.kind == "boolean" %}{% if c.value == "true" or c.value == "1" %}Yes{% else %}No{% endif %}{% else %}{{ c.value }}{% endif %}</td>
           {% elif c.kind == "boolean" and c.choices is none %}
           <td class="check"><input type="checkbox" name="{{ p }}{{ c.name }}" value="true" aria-label="{{ c.label }}"{% if c.value == "true" or c.value == "1" %} checked{% endif %}></td>
           {% elif c.choices is not none %}
@@ -161,7 +161,7 @@ input[type=file] { padding: 8px; min-height: 44px; }
           {% else %}
           <td><input name="{{ p }}{{ c.name }}" value="{{ c.value }}" aria-label="{{ c.label }}"
             type="{% if c.kind == "integer" or c.kind == "float" %}number{% elif c.kind == "date_time" %}datetime-local{% elif c.kind == "date" %}date{% elif c.kind == "time" %}time{% else %}text{% endif %}"
-            {% if c.kind == "float" %}step="any" inputmode="decimal"{% elif c.kind == "decimal" %}inputmode="decimal"{% elif c.kind == "integer" %}inputmode="numeric"{% elif c.kind == "date_time" or c.kind == "time" %}step="1"{% endif %}></td>
+            {% if c.kind == "float" %}step="any" inputmode="decimal"{% elif c.kind == "decimal" %}inputmode="decimal"{% elif c.kind == "integer" %}inputmode="numeric"{% elif c.kind == "date_time" or c.kind == "time" %}step="1"{% endif %}{% if c.search %} data-choices="{{ c.search.url }}" data-choice-labels="{{ c.search.labels_json }}"{% endif %}></td>
           {% endif %}
         {% endfor %}
         {% if t.can_delete %}<td class="del">{% if row.deletable %}<input type="checkbox" name="{{ p }}#delete" value="true" aria-label="Delete this row"{% if row.delete %} checked{% endif %}>{% endif %}</td>{% endif %}

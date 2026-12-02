@@ -17,8 +17,8 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use super::{
-    Choice, FormData, display, form_fields, input_value, locked_error, owned_row, pk_name, scoped,
-    stamp_owner, visible_fields,
+    Choice, FormData, Search, display, form_fields, input_value, locked_error, owned_row, pk_name,
+    scoped, search_labels, stamp_owner, visible_fields,
 };
 use crate::AdminState;
 use crate::access::Action;
@@ -264,6 +264,8 @@ struct CellView {
     readonly: bool,
     required: bool,
     choices: Option<Vec<Choice>>,
+    /// A search box, if the column points to more rows than a dropdown lists.
+    search: Option<Search>,
 }
 
 /// The inline tables of `parent`'s form: of the record `parent_id`, or of a new one.
@@ -326,6 +328,7 @@ pub(super) async fn views(
                         kind: f.kind,
                         readonly: !editable || base.is_none_or(|t| t.readonly),
                         required: base.is_some_and(|t| t.required),
+                        search: base.and_then(|t| t.search.clone()),
                         value,
                         choices,
                     }
@@ -406,6 +409,7 @@ pub(super) async fn views(
                 });
             }
         }
+        name_pointed_rows(state, &mut rows).await?;
         let encode =
             |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
         views.push(InlineView {
@@ -422,6 +426,37 @@ pub(super) async fn views(
         });
     }
     Ok(views)
+}
+
+/// Gives each search box in the table the name of the row its cell points to.
+async fn name_pointed_rows(state: &AdminState, rows: &mut [RowView]) -> Result<(), AdminError> {
+    let models: Vec<Option<String>> = match rows.first() {
+        Some(first) => first
+            .cells
+            .iter()
+            .map(|c| c.search.as_ref().map(|s| s.model.clone()))
+            .collect(),
+        None => return Ok(()),
+    };
+    for (column, model) in models.into_iter().enumerate() {
+        let Some(model) = model else {
+            continue;
+        };
+        let target = state.resource(&model)?.as_ref();
+        let ids: Vec<String> = rows.iter().map(|r| r.cells[column].value.clone()).collect();
+        let names: HashMap<String, String> =
+            search_labels(target, &ids).await?.into_iter().collect();
+        for row in rows.iter_mut() {
+            let cell = &mut row.cells[column];
+            if let Some(search) = cell.search.as_mut() {
+                search.labels = names
+                    .get(&cell.value)
+                    .map(|name| vec![(cell.value.clone(), name.clone())])
+                    .unwrap_or_default();
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---- saving them ------------------------------------------------------------------------------

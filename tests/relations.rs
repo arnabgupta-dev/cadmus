@@ -492,7 +492,7 @@ async fn names_are_only_shown_to_accounts_that_may_view_the_related_model() {
 }
 
 #[tokio::test]
-async fn a_long_list_of_related_rows_is_not_put_in_a_dropdown() {
+async fn a_long_list_of_related_rows_is_searched_instead_of_put_in_a_dropdown() {
     let site = setup().await;
     let (app, root) = (&site.app, &site.root);
     // 3 authors exist; 200 is the most a dropdown holds.
@@ -517,8 +517,14 @@ async fn a_long_list_of_related_rows_is_not_put_in_a_dropdown() {
     );
     // An empty optional key has nothing to name.
     assert!(
+        form.body.contains(
+            "<p class=\"muted\" data-choices-hint>There are too many Authors to list here"
+        )
+    );
+    // With JavaScript, a box that looks authors up as they are typed takes its place.
+    assert!(
         form.body
-            .contains("<p class=\"muted\">There are too many Authors to list here")
+            .contains("data-choices=\"&#x2f;admin&#x2f;author&#x2f;_choices\"")
     );
     // The list still names them.
     assert!(

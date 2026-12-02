@@ -36,7 +36,8 @@ Cadmus is at version 0.2. These are the gaps known today.
 ## Admin
 
 - No page listing all uploaded files, and a replaced file is not deleted.
-- No search-as-you-type for long lists of related records: above 200, forms take ids.
+- Search boxes for long lists of related records need JavaScript; without it, forms take
+  ids. A search box shows the first 20 matches.
 - Inlines show the first 50 rows; rich text and file fields are left out of them, and they
   are saved row by row rather than all or nothing (see
   [Relations](relations.md#editing-them-on-the-records-page-inlines)).

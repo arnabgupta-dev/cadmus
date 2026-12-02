@@ -25,8 +25,12 @@ Migrations create the database constraint that keeps the links valid.
 - Lists show the related record's name, linked to it, instead of its number.
 - A record is named by its first text field (`name`, `title`, ...). Choose another with
   `ModelOptions::new().display_field("email")`.
-- Above 200 related records there is no dropdown; the form takes the id and says which
-  record it currently points to.
+- Above 200 related records, a search box takes the dropdown's place: type part of a name
+  (or an id) and pick from the records that match. It looks in the related model's
+  `search_fields`, or its text fields, and offers only the records the account may see; the
+  same box serves `list_filter`, inline tables and many-to-many fields, which collect one
+  record at a time. With JavaScript turned off, the form takes the id and says which record
+  it currently points to.
 - Names are shown only to accounts that may view the related model; others see and edit the
   plain number.
 - `list_filter(["author_id"])` filters by the related records, by name.

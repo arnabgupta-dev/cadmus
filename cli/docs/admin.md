@@ -75,7 +75,8 @@ Actions need the change permission, and at most 1000 rows are done at a time.
   read-only.
 - Deleting asks for confirmation; saving confirms with a short notice.
 - Links to other models are dropdowns of the related records, and many-to-many fields
-  checkboxes (see [Relations](relations.md)).
+  checkboxes; above 200 records, a box that searches them as you type (see
+  [Relations](relations.md)).
 - A record's page lists the records of other models that point to it, with links to see
   them all and to add one.
 - Fields with choices, and database enums, are dropdowns; lists (PostgreSQL arrays) take one

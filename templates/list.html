@@ -11,7 +11,7 @@
 .filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; padding: 0 16px 14px; border-bottom: 1px solid var(--line); }
 .filters .field { display: grid; gap: 4px; min-width: 150px; flex: 1 1 150px; max-width: 240px; }
 .filters label { font-size: .8rem; font-weight: 600; color: var(--muted); }
-.filters select { min-height: 40px; }
+.filters select, .filters input[type=text] { min-height: 40px; }
 .filters select.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .filters .clear-filters { align-self: center; font-size: .9rem; white-space: nowrap; }
 @media (max-width: 640px) { .filters .field { max-width: none; flex-basis: calc(50% - 7px); min-width: 0; } }
@@ -53,9 +53,13 @@ tr.picked td { background: var(--accent-soft); }
     {% for f in filters %}
     <div class="field">
       <label for="filter-{{ f.param }}">{{ f.label }}</label>
+      {% if f.search %}
+      <input id="filter-{{ f.param }}" name="{{ f.param }}" value="{{ f.selected }}" type="text" autocomplete="off" placeholder="All"{% if f.selected %} class="on"{% endif %} data-choices="{{ f.search.url }}" data-choice-labels="{{ f.search.labels_json }}">
+      {% else %}
       <select id="filter-{{ f.param }}" name="{{ f.param }}"{% if f.selected %} class="on"{% endif %}>
         {% for option in f.options %}<option value="{{ option[0] }}"{% if option[0] == f.selected %} selected{% endif %}>{{ option[1] }}</option>{% endfor %}
       </select>
+      {% endif %}
     </div>
     {% endfor %}
     <noscript><button class="btn" type="submit">Filter</button></noscript>
@@ -163,11 +167,12 @@ tr.picked td { background: var(--accent-soft); }
   }
   paint();
 })();
-document.querySelectorAll("[data-filters] select").forEach(function (s) {
+document.querySelectorAll("[data-filters] select, [data-filters] input[data-choices]").forEach(function (s) {
   s.addEventListener("change", function () {
     // Leave out empty choices, so links stay short.
     var form = s.form;
-    form.querySelectorAll("select").forEach(function (x) { x.disabled = x.value === ""; });
+    form.querySelectorAll("select, input[data-choices]").forEach(function (x) { x.disabled = x.value === ""; });
+    form.querySelectorAll("[role=combobox]").forEach(function (x) { x.disabled = true; });
     form.submit();
   });
 });

@@ -16,6 +16,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   author's books; see
   [Relations](relations.md#editing-them-on-the-records-page-inlines).
   `ModelOptions::inline` and `cadmus::Inline`; `ModelOptions` has a new field.
+- New: above 200 related records, forms, filters, inline tables and many-to-many fields
+  offer a box that searches them as you type, where they took a bare id; see
+  [Relations](relations.md#in-the-admin). The admin answers the searches at
+  `/admin/<model>/_choices`, so a row whose id is `_choices` can no longer be opened there.
 
 ## 0.3 (in progress)
 

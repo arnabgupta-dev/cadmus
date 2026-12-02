@@ -482,8 +482,9 @@ related record's name, linked to it, instead of its number.
 
 - **Which name:** a record is named by its first text field (`name`, `title`, ...). Choose
   another with `ModelOptions::new().display_field("email")`.
-- **Long lists:** above 200 related records there is no dropdown; the form takes the id and
-  says which record it currently points to.
+- **Long lists:** above 200 related records, a search box replaces the dropdown (on forms,
+  filters, inline tables and many-to-many fields): type part of a name or an id and pick a
+  match. Without JavaScript the form takes the id.
 - **Permissions:** names are shown only to accounts that may view the related model; others
   see and edit the plain number.
 - **Deleting:** a record that others still point to cannot be deleted (`409`).
@@ -1069,8 +1070,7 @@ nothing until you implement `UserStore::access`, API keys work only if you imple
   limits are per server process (request rate limits too, unless you plug in a shared
   store). Superusers manage accounts and groups in the admin only; through the API people
   manage only their own account. A copied access token works until it expires.
-- **Admin:** no page listing all uploaded files, and a replaced file is not deleted. No
-  search-as-you-type for long lists of related records.
+- **Admin:** no page listing all uploaded files, and a replaced file is not deleted.
 - **Models:** single-column primary keys only; binary fields are read-only. On SQLite,
   decimals are exact to about 15 digits.
 - **Uploads:** completing a resumable upload copies the pieces once inside the storage

@@ -233,6 +233,19 @@ dialog[open] { animation: pop .18s var(--ease); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 22px; border-top: 1px solid var(--line); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+/* Search boxes over id inputs (data-choices). */
+.combo { position: relative; min-width: 0; }
+.combo-list { position: fixed; z-index: 60; margin: 0; padding: 4px; list-style: none; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-md); box-shadow: var(--shadow-lift); max-height: 280px; overflow: auto; }
+.combo-list li { padding: 7px 10px; border-radius: var(--r-sm); cursor: pointer; overflow-wrap: anywhere; }
+.combo-list li[role=option]:hover, .combo-list li.active { background: var(--accent-soft); color: var(--accent-ink); }
+.combo-list li[aria-selected=true] { font-weight: 600; }
+.combo-list .combo-note { cursor: default; color: var(--muted); font-size: .85rem; }
+.combo-list .combo-id { color: var(--muted); font-size: .85rem; margin-left: 6px; }
+.combo-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.combo-chips:empty { display: none; }
+.chip { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: .9rem; max-width: 100%; overflow-wrap: anywhere; }
+.chip button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 1rem; line-height: 1; padding: 2px 6px; border-radius: 999px; }
+.chip button:hover { background: var(--surface); }
 </style>
 {% if site.custom_css_url %}<link rel="stylesheet" href="{{ site.custom_css_url }}">{% endif %}
 {% block head %}{% endblock %}
@@ -373,6 +386,115 @@ dialog[open] { animation: pop .18s var(--ease); }
   /* One submission per click: the button says what is happening. */
   document.querySelectorAll("form[data-busy]").forEach(function (f) {
     f.addEventListener("submit", function () { var b = f.querySelector("[type=submit][data-busy-text]"); if (b) { b.setAttribute("aria-disabled", "true"); b.textContent = b.dataset.busyText; setTimeout(function () { b.disabled = true; }, 0); } });
+  });
+  /* A search box over an id input with too many rows for a dropdown: what is typed is looked
+     up as it is typed. Without scripts, the input takes ids. */
+  document.querySelectorAll("input[data-choices]").forEach(function (input, k) {
+    var multiple = input.hasAttribute("data-choices-multiple");
+    var picked = [];
+    try { picked = JSON.parse(input.dataset.choiceLabels || "[]"); } catch (e) {}
+    var wrap = document.createElement("div"), box = document.createElement("input"), list = document.createElement("ul"), status = document.createElement("span"), chips = null;
+    wrap.className = "combo";
+    box.type = "text"; box.autocomplete = "off"; box.spellcheck = false;
+    box.setAttribute("role", "combobox"); box.setAttribute("aria-autocomplete", "list"); box.setAttribute("aria-expanded", "false");
+    list.className = "combo-list"; list.id = "combo-" + k; list.setAttribute("role", "listbox"); list.hidden = true;
+    box.setAttribute("aria-controls", list.id);
+    box.placeholder = input.getAttribute("placeholder") || (multiple ? "Type to add…" : "Type to search…");
+    if (input.id) { box.id = input.id; input.removeAttribute("id"); }
+    if (input.hasAttribute("aria-label")) box.setAttribute("aria-label", input.getAttribute("aria-label"));
+    if (input.required && !multiple) box.required = true;
+    if (input.classList.contains("on")) box.classList.add("on");
+    input.required = false; input.type = "hidden";
+    status.className = "sr-only"; status.setAttribute("aria-live", "polite");
+    input.parentNode.insertBefore(wrap, input);
+    wrap.appendChild(input);
+    if (multiple) { chips = document.createElement("div"); chips.className = "combo-chips"; wrap.appendChild(chips); }
+    wrap.appendChild(box); wrap.appendChild(list); wrap.appendChild(status);
+    var field = wrap.closest(".field"), hint = field && field.querySelector("[data-choices-hint]");
+    if (hint) hint.hidden = true;
+    var found = [], active = -1, timer = null, asked = 0;
+    function name() { return !multiple && picked[0] ? picked[0][1] : ""; }
+    function has(id) { return picked.some(function (p) { return p[0] === id; }); }
+    function paint() {
+      if (!multiple) { box.value = name(); return; }
+      chips.textContent = "";
+      picked.forEach(function (p, i) {
+        var chip = document.createElement("span"), x = document.createElement("button");
+        chip.className = "chip"; chip.textContent = p[1];
+        x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "Remove " + p[1]);
+        x.addEventListener("click", function () { picked.splice(i, 1); save(); box.focus(); });
+        chip.appendChild(x); chips.appendChild(chip);
+      });
+    }
+    function save() {
+      input.value = picked.map(function (p) { return p[0]; }).join(", ");
+      paint();
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    function place() {
+      var r = box.getBoundingClientRect();
+      list.style.left = r.left + "px"; list.style.top = (r.bottom + 4) + "px"; list.style.width = Math.max(r.width, 220) + "px";
+    }
+    function close() {
+      list.hidden = true; active = -1;
+      box.setAttribute("aria-expanded", "false"); box.removeAttribute("aria-activedescendant");
+    }
+    function note(text) { var li = document.createElement("li"); li.className = "combo-note"; li.textContent = text; list.appendChild(li); }
+    function show(items, more) {
+      list.textContent = ""; found = items; active = -1;
+      items.forEach(function (item, i) {
+        var li = document.createElement("li");
+        li.id = list.id + "-" + i; li.setAttribute("role", "option"); li.textContent = item.label;
+        if (item.label !== "#" + item.value) { var id = document.createElement("span"); id.className = "combo-id"; id.textContent = "#" + item.value; li.appendChild(id); }
+        if (has(item.value)) li.setAttribute("aria-selected", "true");
+        li.addEventListener("mousedown", function (e) { e.preventDefault(); pick(i); });
+        list.appendChild(li);
+      });
+      if (!items.length) note("No matches");
+      else if (more) note("Type more to see others");
+      status.textContent = items.length ? items.length + (more ? " or more" : "") + " found" : "No matches";
+      place(); list.hidden = false; box.setAttribute("aria-expanded", "true");
+    }
+    function ask() {
+      var n = ++asked;
+      fetch(input.dataset.choices + "?q=" + encodeURIComponent(box.value.trim()), { credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(function (data) { if (n === asked && document.activeElement === box) show(data.results, data.more); })
+        .catch(function () { if (n === asked) { close(); status.textContent = "The search did not work"; } });
+    }
+    function pick(i) {
+      var item = found[i];
+      if (!item) return;
+      if (multiple) { if (!has(item.value)) picked.push([item.value, item.label]); box.value = ""; }
+      else picked = [[item.value, item.label]];
+      close(); save();
+    }
+    function move(step) {
+      if (list.hidden) { ask(); return; }
+      if (!found.length) return;
+      active = (active + step + found.length) % found.length;
+      list.querySelectorAll("[role=option]").forEach(function (li, i) { li.classList.toggle("active", i === active); });
+      var li = document.getElementById(list.id + "-" + active);
+      box.setAttribute("aria-activedescendant", li.id); li.scrollIntoView({ block: "nearest" });
+    }
+    /* Emptying the box clears the choice once it is left, or the form sent. */
+    function settle() {
+      if (!multiple && picked.length && box.value.trim() === "") { picked = []; save(); }
+      else paint();
+      if (multiple) box.value = "";
+    }
+    box.addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(ask, 200); });
+    box.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); move(e.key === "ArrowDown" ? 1 : -1); }
+      else if (e.key === "Enter" && !list.hidden) { e.preventDefault(); if (active >= 0) pick(active); else if (found.length === 1) pick(0); }
+      else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); e.stopPropagation(); close(); paint(); }
+      else if (e.key === "Backspace" && multiple && box.value === "" && picked.length) { picked.pop(); save(); }
+    });
+    box.addEventListener("blur", function () { clearTimeout(timer); asked++; close(); settle(); });
+    if (input.form) input.form.addEventListener("submit", function () { if (!multiple && box.value.trim() === "") { picked = []; input.value = ""; } });
+    window.addEventListener("resize", function () { if (!list.hidden) place(); });
+    window.addEventListener("scroll", function () { if (!list.hidden) place(); }, true);
+    paint();
   });
   var toast = document.querySelector("[data-toast]");
   if (toast) setTimeout(function () { toast.classList.add("leaving"); setTimeout(function () { toast.remove(); }, 250); }, 4500);

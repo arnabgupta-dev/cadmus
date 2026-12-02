@@ -61,6 +61,7 @@ pub(crate) fn router(state: Arc<AdminState>) -> Router {
             get(new_form).post(create).layer(limit),
         )
         .route(&format!("{b}/{{model}}/bulk"), post(bulk))
+        .route(&format!("{b}/{{model}}/_choices"), get(choices))
         .route(
             &format!("{b}/{{model}}/{{id}}"),
             get(edit_form).post(update).layer(limit),
@@ -899,22 +900,7 @@ fn link_target<'a>(
 /// first text column, or else the start of the first long text), or `#id` if that is empty
 /// or there is none.
 fn row_label(resource: &dyn Resource, row: &Row) -> String {
-    let chosen = resource.options().display_field.as_deref();
-    let field = visible_fields(resource)
-        .find(|f| match chosen {
-            Some(name) => f.name == name,
-            None => f.kind == FieldKind::Text && f.reference.is_none(),
-        })
-        .or_else(|| {
-            chosen
-                .is_none()
-                .then(|| {
-                    visible_fields(resource)
-                        .find(|f| matches!(f.kind, FieldKind::LongText | FieldKind::Html))
-                })
-                .flatten()
-        });
-    field
+    label_field(resource)
         .map(|f| {
             let text = display(row.get(&f.name));
             let text = if f.kind == FieldKind::Html {
@@ -934,6 +920,96 @@ fn row_label(resource: &dyn Resource, row: &Row) -> String {
             let id = pk_name(resource).map(|pk| display(row.get(pk)));
             format!("#{}", id.unwrap_or_default())
         })
+}
+
+/// The column [`row_label`] names rows by, if any.
+fn label_field(resource: &dyn Resource) -> Option<&Field> {
+    let chosen = resource.options().display_field.as_deref();
+    visible_fields(resource)
+        .find(|f| match chosen {
+            Some(name) => f.name == name,
+            None => f.kind == FieldKind::Text && f.reference.is_none(),
+        })
+        .or_else(|| {
+            chosen
+                .is_none()
+                .then(|| {
+                    visible_fields(resource)
+                        .find(|f| matches!(f.kind, FieldKind::LongText | FieldKind::Html))
+                })
+                .flatten()
+        })
+}
+
+/// How many rows a search box suggests at a time.
+const SUGGESTIONS: u64 = 20;
+
+#[derive(Deserialize)]
+struct ChoicesQuery {
+    #[serde(default)]
+    q: String,
+}
+
+/// The rows of a model matching what was typed in a search box, as
+/// `{"results": [{"value": id, "label": name}], "more": bool}`: a row whose id is the text
+/// typed first, then rows whose searched columns contain it, by name.
+async fn choices(
+    State(state): Shared,
+    session: Session,
+    Path(model): Path<String>,
+    Query(query): Query<ChoicesQuery>,
+) -> Result<Response, AdminError> {
+    let target = state.resource(&model)?.as_ref();
+    session.require(&model, Action::View)?;
+    let pk = pk_name(target)
+        .ok_or_else(|| AdminError::NotFound(format!("model `{model}` has no single key")))?;
+    let term: String = query.q.trim().chars().take(100).collect();
+    let mut rows = Vec::new();
+    if !term.is_empty() {
+        let mut by_id = ListQuery::first(1);
+        by_id.filters.push(Filter {
+            field: pk.to_owned(),
+            op: FilterOp::Equal,
+            value: term.clone(),
+        });
+        // Text that cannot be an id of this model matches no row by id.
+        if let Ok(page) = target.list(&scoped(by_id, target, &session)).await {
+            rows.extend(page.rows);
+        }
+    }
+    let searchable = !target.options().search_fields.is_empty()
+        || visible_fields(target).any(|f| {
+            matches!(
+                f.kind,
+                FieldKind::Text | FieldKind::LongText | FieldKind::Html
+            )
+        });
+    let mut more = false;
+    if term.is_empty() || searchable {
+        let mut search = ListQuery::first(SUGGESTIONS);
+        search.search = (!term.is_empty()).then(|| term.clone());
+        search.sort = label_field(target).map(|f| f.name.clone());
+        let page = target.list(&scoped(search, target, &session)).await?;
+        more = page.total > SUGGESTIONS;
+        let first = rows.first().map(|row| display(row.get(pk)));
+        rows.extend(
+            page.rows
+                .into_iter()
+                .filter(|row| Some(display(row.get(pk))) != first),
+        );
+    }
+    let results: Vec<serde_json::Value> = rows
+        .iter()
+        .take(SUGGESTIONS as usize)
+        .map(|row| serde_json::json!({ "value": display(row.get(pk)), "label": row_label(target, row) }))
+        .collect();
+    let mut response =
+        axum::Json(serde_json::json!({ "results": results, "more": more })).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
 
 /// A related model with the names of some of its rows, keyed by id.
@@ -965,6 +1041,8 @@ struct FilterView {
     label: String,
     options: Vec<(String, String)>,
     selected: String,
+    /// In place of the dropdown, if there are too many rows to list.
+    search: Option<Search>,
 }
 
 /// The dropdowns for a model's `list_filter` columns.
@@ -981,16 +1059,23 @@ async fn filter_views(
             let Some(target) = link_target(state, session, &link) else {
                 continue;
             };
-            let Some(choices) = reference_input(target, session, "").await?.0 else {
-                continue;
-            };
+            let selected = raw.get(name).cloned().unwrap_or_default();
+            let input = reference_input(&state.base, target, session, &selected).await?;
             let mut options = vec![(String::new(), "All".to_owned())];
-            options.extend(choices.into_iter().map(|c| (c.value, c.label)));
+            let search = match (input.choices, input.search) {
+                (Some(choices), _) => {
+                    options.extend(choices.into_iter().map(|c| (c.value, c.label)));
+                    None
+                }
+                (None, search @ Some(_)) => search,
+                (None, None) => continue,
+            };
             views.push(FilterView {
-                selected: raw.get(name).cloned().unwrap_or_default(),
+                selected,
                 label: link.label.clone(),
                 param: name.clone(),
                 options,
+                search,
             });
             continue;
         }
@@ -1004,12 +1089,20 @@ async fn filter_views(
         };
         let mut param = field.name.clone();
         let mut options = vec![(String::new(), "All".to_owned())];
+        let mut search = None;
         if let Some(target) = related(state, session, field) {
-            let (choices, _) = reference_input(target, session, "").await?;
-            match choices {
-                Some(choices) => options.extend(choices.into_iter().map(|c| (c.value, c.label))),
-                // Too many rows to list.
-                None => continue,
+            let selected = raw.get(&param).cloned().unwrap_or_default();
+            let input = reference_input(&state.base, target, session, "").await?;
+            match (input.choices, input.search) {
+                (Some(choices), _) => {
+                    options.extend(choices.into_iter().map(|c| (c.value, c.label)));
+                }
+                (None, Some(_)) => {
+                    let selected = (selected != NULL_CHOICE).then_some(selected);
+                    let labels = search_labels(target, selected.as_slice()).await?;
+                    search = Some(Search::new(&state.base, target, labels));
+                }
+                (None, None) => continue,
             }
         } else {
             match field.kind {
@@ -1047,6 +1140,7 @@ async fn filter_views(
             label: field.label.clone(),
             param,
             options,
+            search,
         });
     }
     Ok(views)
@@ -1288,6 +1382,8 @@ struct FormField<'a> {
     readonly: bool,
     /// For a foreign key: the rows it can point to, as a dropdown.
     choices: Option<Vec<Choice>>,
+    /// For a foreign key to more rows than a dropdown lists: a search box.
+    search: Option<Search>,
     /// Extra line under the input.
     hint: Option<String>,
     /// For a file field: a file picker, and the current file if there is one.
@@ -1322,30 +1418,104 @@ struct Choice {
     selected: bool,
 }
 
+/// A search box offered in place of a dropdown with too many rows to list. Without
+/// JavaScript, the plain input it enhances takes ids.
+#[derive(Clone)]
+pub(crate) struct Search {
+    /// Where the box asks for matches.
+    url: String,
+    /// The names of the rows the input points to now, by id.
+    pub(super) labels: Vec<(String, String)>,
+    /// The model searched.
+    pub(super) model: String,
+}
+
+impl Serialize for Search {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("Search", 3)?;
+        s.serialize_field("url", &self.url)?;
+        s.serialize_field("labels", &self.labels)?;
+        // For the page's script, escaped like any other attribute.
+        let json = serde_json::to_string(&self.labels).map_err(serde::ser::Error::custom)?;
+        s.serialize_field("labels_json", &json)?;
+        s.end()
+    }
+}
+
+impl Search {
+    fn new(base: &str, target: &dyn Resource, labels: Vec<(String, String)>) -> Self {
+        Self {
+            url: format!("{base}/{}/_choices", target.slug()),
+            labels,
+            model: target.slug().to_owned(),
+        }
+    }
+}
+
+/// Names of the rows of `target` with these ids, in their order; `#id (not found)` for those
+/// missing.
+pub(super) async fn search_labels(
+    target: &dyn Resource,
+    ids: &[String],
+) -> Result<Vec<(String, String)>, AdminError> {
+    let ids: Vec<String> = ids.iter().filter(|id| !id.is_empty()).cloned().collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = related_labels(target, ids.clone()).await?;
+    Ok(ids
+        .into_iter()
+        .map(|id| {
+            let label = found
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| format!("#{id} (not found)"));
+            (id, label)
+        })
+        .collect())
+}
+
+/// How a foreign-key field is offered.
+#[derive(Default)]
+struct RefInput {
+    /// A dropdown of the related rows.
+    choices: Option<Vec<Choice>>,
+    hint: Option<String>,
+    /// If there are too many to list, a search box.
+    search: Option<Search>,
+}
+
 /// How a foreign-key field is offered: a dropdown of the related rows, or, if there are too
-/// many to list, the plain input with a hint naming the row it currently points to.
+/// many to list, a search box over the plain input, with a hint naming the row it currently
+/// points to for when JavaScript is off.
 async fn reference_input(
+    base: &str,
     target: &dyn Resource,
     session: &Session,
     current: &str,
-) -> Result<(Option<Vec<Choice>>, Option<String>), AdminError> {
+) -> Result<RefInput, AdminError> {
     let Some(pk) = pk_name(target) else {
-        return Ok((None, None));
+        return Ok(RefInput::default());
     };
     let page = target
         .list(&scoped(ListQuery::first(MAX_CHOICES), target, session))
         .await?;
     if page.total > MAX_CHOICES {
-        let labels = related_labels(target, vec![current.to_owned()]).await?;
+        let labels = search_labels(target, &[current.to_owned()]).await?;
         let pointing = labels
-            .get(current)
-            .map(|label| format!("Currently: {label}. "))
+            .first()
+            .map(|(_, label)| format!("Currently: {label}. "))
             .unwrap_or_default();
         let hint = format!(
             "{pointing}There are too many {} to list here; enter an id.",
             target.label()
         );
-        return Ok((None, Some(hint)));
+        return Ok(RefInput {
+            choices: None,
+            hint: Some(hint),
+            search: Some(Search::new(base, target, labels)),
+        });
     }
     let mut choices: Vec<Choice> = page
         .rows
@@ -1368,7 +1538,10 @@ async fn reference_input(
             selected: true,
         });
     }
-    Ok((Some(choices), None))
+    Ok(RefInput {
+        choices: Some(choices),
+        ..RefInput::default()
+    })
 }
 
 fn input_value(field: &Field, value: Option<&serde_json::Value>) -> String {
@@ -1427,8 +1600,13 @@ async fn form_fields<'a>(
         }
         let file_field = resource.options().file_fields.contains(&f.name);
         let made_up = creating && f.primary_key && f.kind == FieldKind::Uuid;
+        let mut search = None;
         let (choices, mut hint) = match related(state, session, f) {
-            Some(target) if !file_field => reference_input(target, session, &value).await?,
+            Some(target) if !file_field => {
+                let input = reference_input(&state.base, target, session, &value).await?;
+                search = input.search;
+                (input.choices, input.hint)
+            }
             _ if f.kind == FieldKind::Choice => {
                 let mut choices: Vec<Choice> = f
                     .choices
@@ -1499,6 +1677,7 @@ async fn form_fields<'a>(
                 ),
             readonly,
             choices,
+            search,
             hint,
             file_field,
             file,
@@ -1514,6 +1693,8 @@ struct LinkInput {
     name: String,
     label: String,
     choices: Option<Vec<Choice>>,
+    /// If there are too many to list, a search box adding them one by one.
+    search: Option<Search>,
     /// The linked ids, for the plain input.
     value: String,
     hint: Option<String>,
@@ -1539,21 +1720,35 @@ async fn link_inputs(
             _ => Vec::new(),
         };
         let value = selected.join(", ");
+        let mut search = None;
         let (choices, hint) = match link_target(state, session, &link) {
-            Some(target) => match reference_input(target, session, "").await? {
-                (Some(mut choices), _) => {
+            Some(target) => match reference_input(&state.base, target, session, "").await? {
+                RefInput {
+                    choices: Some(mut choices),
+                    ..
+                } => {
                     for choice in &mut choices {
                         choice.selected = selected.contains(&choice.value);
                     }
                     (Some(choices), None)
                 }
-                (None, _) => (
-                    None,
-                    Some(format!(
-                        "There are too many {} to list here; enter their ids, separated by commas.",
-                        target.label()
-                    )),
-                ),
+                RefInput { search: found, .. } => {
+                    search = match found {
+                        Some(_) => Some(Search::new(
+                            &state.base,
+                            target,
+                            search_labels(target, &selected).await?,
+                        )),
+                        None => None,
+                    };
+                    (
+                        None,
+                        Some(format!(
+                            "There are too many {} to list here; enter their ids, separated by commas.",
+                            target.label()
+                        )),
+                    )
+                }
             },
             None => (None, Some("Ids, separated by commas.".to_owned())),
         };
@@ -1561,6 +1756,7 @@ async fn link_inputs(
             name: link.name,
             label: link.label,
             choices,
+            search,
             value,
             hint,
         });
