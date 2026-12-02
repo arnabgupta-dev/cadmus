@@ -743,8 +743,10 @@ async fn abandoned_form() -> Site {
     let db = common::database().await;
     // Only the form is cut off so soon: logging in checks a password, which takes longer
     // than that on a slow machine (as CI's are) in a debug build.
-    let app = app(&db, 1 << 20)
-        .path_timeout("/admin/product", Some(std::time::Duration::from_millis(500)));
+    let app = app(&db, 1 << 20).path_timeout(
+        "/admin/product",
+        Some(std::time::Duration::from_millis(500)),
+    );
     app.migrate().await.unwrap();
     create_superuser(&db, "root", PASSWORD).await.unwrap();
     let router = app.router().unwrap();
