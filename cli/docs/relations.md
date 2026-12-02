@@ -34,6 +34,39 @@ Migrations create the database constraint that keeps the links valid.
   posts, with **See all** (the post list filtered to that author) and **Add** (a new post
   already pointing to the author).
 
+## Editing them on the record's page (inlines)
+
+To add, change and delete an author's books on the author's own page, make them an inline
+of the author:
+
+```rust
+.model::<author::Entity>(
+    ModelOptions::new().inline(Inline::new("book").fields(["title", "year", "in_print"])),
+)
+```
+
+The author's form then has a table of their books, with a **Delete** box on each row and an
+empty row to add one (`.extra(3)` offers three; `.extra(0)` none). Saving the form saves the
+author and every row that changed. The table replaces the list of books under the form.
+
+- `Inline::new("book")` names the other model; `.via("author_id")` the column pointing to
+  the record, needed only if it has more than one pointing here (`author_id` and
+  `editor_id`).
+- `.fields([...])` chooses the columns, in order. By default every column of the book form is
+  shown, except its primary key, the column pointing to the author, rich text and files,
+  which inlines leave out. `.label("Published books")` changes the heading.
+- Each row goes through the books' own rules: the account needs the permissions on books to
+  add, change or delete rows there (with view only, the table is read-only), locked rows
+  and read-only columns are shown but not editable, the books' save hooks run, and an
+  account that only sees its own books sees only those. A row can only be one of this
+  author's: the form cannot reach other rows.
+- The author is saved first, then the rows one by one. A row the book model refuses, such
+  as a year that is not a number, is shown again with its error and what was typed, while
+  the others are saved; the page says which rows were not. If the author itself is refused,
+  nothing is saved and every row is shown as typed.
+- A table shows the first 50 rows, with **See all** for more; **Open** goes to a row's own
+  page.
+
 ## In the API
 
 The API reads and writes the id itself: `"author_id": 3`. Filter with `?author_id=3`.

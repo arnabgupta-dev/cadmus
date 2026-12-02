@@ -159,6 +159,67 @@ pub struct ModelOptions {
     pub(crate) unique_where: Vec<(String, Vec<String>, String)>,
     /// Kept out of the REST API and its documentation.
     pub(crate) no_api: bool,
+    /// Rows of other models edited inside this model's form.
+    pub(crate) inlines: Vec<Inline>,
+}
+
+/// Rows of another model that point to a record, edited in a table inside the record's form,
+/// added with [`ModelOptions::inline`]: an author's books on the author's page.
+#[derive(Debug, Clone)]
+pub struct Inline {
+    pub(crate) model: String,
+    pub(crate) via: Option<String>,
+    pub(crate) fields: Vec<String>,
+    pub(crate) extra: usize,
+    pub(crate) label: Option<String>,
+}
+
+impl Inline {
+    /// The rows of `model` (its URL name, such as `book`) that point to the record.
+    #[must_use]
+    pub fn new(model: impl Into<String>) -> Self {
+        Self {
+            model: model.into(),
+            via: None,
+            fields: Vec::new(),
+            extra: 1,
+            label: None,
+        }
+    }
+
+    /// The foreign key of the other model that points to the record, such as `author_id`.
+    /// Needed only when it has more than one pointing to this model.
+    #[must_use]
+    pub fn via(mut self, field: impl Into<String>) -> Self {
+        self.via = Some(field.into());
+        self
+    }
+
+    /// The columns shown, in order (default: every column the form of the other model shows,
+    /// except its primary key, the foreign key, rich text and files).
+    #[must_use]
+    pub fn fields<I, S>(mut self, fields: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.fields = fields.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// How many empty rows are offered for adding (default 1); `0` offers none.
+    #[must_use]
+    pub fn extra(mut self, rows: usize) -> Self {
+        self.extra = rows;
+        self
+    }
+
+    /// The table's heading (default: the other model's name).
+    #[must_use]
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
 }
 
 /// A test for rows that can no longer be changed, set with [`ModelOptions::locked_when`].
@@ -452,6 +513,20 @@ impl ModelOptions {
     #[must_use]
     pub fn api(mut self, enabled: bool) -> Self {
         self.no_api = !enabled;
+        self
+    }
+
+    /// Rows of another model that point to this one, edited in a table inside its form: on
+    /// an author's page, their books. Each row can be changed, deleted or added there, with the
+    /// other model's permissions, hooks and locks, and saved with the record.
+    ///
+    /// ```
+    /// # use cadmus::{Inline, ModelOptions};
+    /// let authors = ModelOptions::new().inline(Inline::new("book").fields(["title", "year"]));
+    /// ```
+    #[must_use]
+    pub fn inline(mut self, inline: Inline) -> Self {
+        self.inlines.push(inline);
         self
     }
 

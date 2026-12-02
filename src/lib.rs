@@ -94,8 +94,8 @@ pub use rate_limit::{
 };
 pub use request_id::RequestId;
 pub use resource::{
-    Field, FieldKind, Filter, FilterOp, Input, LinkField, ListQuery, ModelOptions, Page, Reference,
-    Resource, Row, WriteMode,
+    Field, FieldKind, Filter, FilterOp, Inline, Input, LinkField, ListQuery, ModelOptions, Page,
+    Reference, Resource, Row, WriteMode,
 };
 pub use seaorm::{SeaOrmResource, invalid};
 pub use settings::{NavLink, Settings, Theme, UiSettings};
@@ -482,6 +482,9 @@ impl AdminBuilder {
                 )));
             }
             check_actions(resource.as_ref())?;
+        }
+        handlers::inlines::check(&self.resources)?;
+        for resource in &self.resources {
             check_file_fields(resource.as_ref(), self.uploads.is_some())?;
             check_rich_text(resource.as_ref())?;
         }

@@ -37,7 +37,9 @@ Cadmus is at version 0.2. These are the gaps known today.
 
 - No page listing all uploaded files, and a replaced file is not deleted.
 - No search-as-you-type for long lists of related records: above 200, forms take ids.
-- No editing of related records inside another record's form (inlines).
+- Inlines show the first 50 rows; rich text and file fields are left out of them, and they
+  are saved row by row rather than all or nothing (see
+  [Relations](relations.md#editing-them-on-the-records-page-inlines)).
 - Images in rich text are linked by address; they cannot be uploaded from the editor.
 
 ## Models and migrations

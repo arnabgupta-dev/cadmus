@@ -25,6 +25,8 @@ use crate::resource::{
     Row, WriteMode,
 };
 
+pub(crate) mod inlines;
+
 type Shared = State<Arc<AdminState>>;
 
 /// Longest cell text shown on a list page.
@@ -1313,7 +1315,7 @@ fn human_size(bytes: i64) -> String {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Choice {
     value: String,
     label: String,
@@ -1594,6 +1596,8 @@ async fn related_lists(
     if pk_name(resource).is_none() {
         return Ok(lists);
     }
+    // Those edited in the form instead.
+    let inlined = inlines::pairs(state, resource);
     for other in &state.resources {
         let other = other.as_ref();
         if !session.can(other.slug(), Action::View) || pk_name(other).is_none() {
@@ -1603,7 +1607,11 @@ async fn related_lists(
             let points_here = field.reference.as_ref().is_some_and(|r| {
                 r.model == resource.slug() && Some(r.column.as_str()) == pk_name(resource)
             });
-            if !points_here {
+            if !points_here
+                || inlined
+                    .iter()
+                    .any(|(model, column)| model == other.slug() && *column == field.name)
+            {
                 continue;
             }
             let mut query = ListQuery::first(RELATED_ROWS);
@@ -1654,6 +1662,7 @@ async fn render_form(
     id: Option<&str>,
     row: Option<&Row>,
     error: Option<String>,
+    echo: Option<&inlines::Echo>,
 ) -> Result<Html<String>, AdminError> {
     let fields = form_fields(state, session, resource, row, id.is_none()).await?;
     let links = link_inputs(state, session, resource, row).await?;
@@ -1662,6 +1671,9 @@ async fn render_form(
         Some(id) => related_lists(state, session, resource, id).await?,
         None => Vec::new(),
     };
+    // A new record can always be saved here: the page itself required `add`.
+    let can_save = id.is_none() || (session.can(resource.slug(), Action::Change) && !locked);
+    let inline_tables = inlines::views(state, session, resource, id, echo, can_save).await?;
     render(
         state,
         "form.html",
@@ -1672,10 +1684,10 @@ async fn render_form(
             fields => Value::from(Serde(fields)),
             links => Value::from(Serde(links)),
             related => Value::from(Serde(related)),
+            inlines => Value::from(Serde(inline_tables)),
             id => id,
             error => error,
-            // A new record can always be saved here: the page itself required `add`.
-            can_save => id.is_none() || (session.can(resource.slug(), Action::Change) && !locked),
+            can_save,
             can_delete => session.can(resource.slug(), Action::Delete) && !locked,
             multipart => !resource.options().file_fields.is_empty(),
             // Loads the editor's script and styles.
@@ -1689,7 +1701,7 @@ async fn render_form(
 fn form_input(resource: &dyn Resource, form: &FormData) -> Input {
     let mut input: Input = form
         .iter()
-        .filter(|(name, _)| name.as_str() != CSRF_FIELD)
+        .filter(|(name, _)| name.as_str() != CSRF_FIELD && !inlines::is_inline_input(name))
         .map(|(name, value)| (name.clone(), Some(value.clone())))
         .collect();
     // Browsers omit unchecked checkboxes entirely, so absence means false here.
@@ -1731,7 +1743,11 @@ fn checked_links(resource: &dyn Resource, form: &FormData) -> Vec<(String, Vec<S
 fn echo_row(resource: &dyn Resource, form: &FormData) -> Row {
     let mut row: Row = form
         .iter()
-        .filter(|(name, _)| name.as_str() != CSRF_FIELD && !name.contains("__link"))
+        .filter(|(name, _)| {
+            name.as_str() != CSRF_FIELD
+                && !name.contains("__link")
+                && !inlines::is_inline_input(name)
+        })
         .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
         .collect();
     for (name, ids) in checked_links(resource, form) {
@@ -1756,7 +1772,7 @@ async fn new_form(
         })
         .collect();
     let row = (!start.is_empty()).then_some(&start);
-    render_form(&state, &session, resource, None, row, None).await
+    render_form(&state, &session, resource, None, row, None, None).await
 }
 
 /// Re-renders the form for errors the user can fix; passes everything else up.
@@ -1780,7 +1796,18 @@ async fn form_error(
     if let (Some(id), Some(pk)) = (id, pk_name(resource)) {
         row.insert(pk.to_owned(), serde_json::Value::String(id.to_owned()));
     }
-    let page = render_form(state, session, resource, id, Some(&row), Some(message)).await?;
+    // Nothing was saved, so the rows below are shown as typed too.
+    let echo = inlines::Echo::unsaved(form);
+    let page = render_form(
+        state,
+        session,
+        resource,
+        id,
+        Some(&row),
+        Some(message),
+        Some(&echo),
+    )
+    .await?;
     Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
 }
 
@@ -1795,24 +1822,76 @@ async fn create(
     let (form, stored) = read_form(&state, &session, resource, request).await?;
     let mut input = form_input(resource, &form);
     stamp_owner(resource, &session, &mut input, true);
+    // Before anything is saved: what the rows below may do.
+    let plan = match inlines::plan(&state, &session, resource, None, &form).await {
+        Ok(plan) => plan,
+        Err(error) => {
+            stored.discard().await;
+            return Err(error);
+        }
+    };
     let created = match check_file_ids(&state, resource, &session, &input, None).await {
         Ok(()) => {
-            crate::acting::scope(&session, crate::acting::Via::Admin, resource.create(&input))
-                .await
-                .map(|_| ())
+            crate::acting::scope(&session, crate::acting::Via::Admin, resource.create(&input)).await
         }
         Err(error) => Err(error),
     };
-    match created {
-        Ok(()) => {
+    let created = match created {
+        Ok(created) => {
             stored.keep();
-            Ok(Redirect::to(&format!("{}/{model}?notice=created", state.base)).into_response())
+            created
         }
         Err(error) => {
             stored.discard().await;
-            form_error(&state, &session, resource, None, &form, error).await
+            return form_error(&state, &session, resource, None, &form, error).await;
         }
+    };
+    if plan.is_empty() {
+        return Ok(Redirect::to(&format!("{}/{model}?notice=created", state.base)).into_response());
     }
+    let id = created
+        .zip(pk_name(resource))
+        .map(|(row, pk)| display(row.get(pk)))
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            AdminError::Config(format!(
+                "the new `{model}` could not be read back, so its rows below were not added"
+            ))
+        })?;
+    inline_outcome(&state, &session, resource, &id, plan, &form, "created").await
+}
+
+/// Saves the rows below a saved record: back to the list, or the record's page again with
+/// the rows that were refused.
+async fn inline_outcome(
+    state: &AdminState,
+    session: &Session,
+    resource: &dyn Resource,
+    id: &str,
+    plan: inlines::Plan<'_>,
+    form: &FormData,
+    notice: &str,
+) -> Result<Response, AdminError> {
+    let Some((echo, message)) = inlines::apply(plan, session, id, form).await? else {
+        return Ok(Redirect::to(&format!(
+            "{}/{}?notice={notice}",
+            state.base,
+            resource.slug()
+        ))
+        .into_response());
+    };
+    let row = owned_row(resource, session, id).await?;
+    let page = render_form(
+        state,
+        session,
+        resource,
+        Some(id),
+        Some(&row),
+        Some(message),
+        Some(&echo),
+    )
+    .await?;
+    Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
 }
 
 /// Reads a form, ordinary or multipart. Files picked for file fields are stored and their
@@ -1938,7 +2017,16 @@ async fn edit_form(
     let resource = state.resource(&model)?.as_ref();
     session.require(&model, Action::View)?;
     let row = owned_row(resource, &session, &id).await?;
-    render_form(&state, &session, resource, Some(&id), Some(&row), None).await
+    render_form(
+        &state,
+        &session,
+        resource,
+        Some(&id),
+        Some(&row),
+        None,
+        None,
+    )
+    .await
 }
 
 async fn update(
@@ -1953,6 +2041,13 @@ async fn update(
     let (form, stored) = read_form(&state, &session, resource, request).await?;
     let mut input = form_input(resource, &form);
     stamp_owner(resource, &session, &mut input, false);
+    let plan = match inlines::plan(&state, &session, resource, Some(&id), &form).await {
+        Ok(plan) => plan,
+        Err(error) => {
+            stored.discard().await;
+            return Err(error);
+        }
+    };
     let saved = match check_file_ids(&state, resource, &session, &input, Some(&current)).await {
         Ok(()) => {
             crate::acting::scope(
@@ -1967,7 +2062,7 @@ async fn update(
     match saved {
         Ok(()) => {
             stored.keep();
-            Ok(Redirect::to(&format!("{}/{model}?notice=saved", state.base)).into_response())
+            inline_outcome(&state, &session, resource, &id, plan, &form, "saved").await
         }
         Err(error) => {
             stored.discard().await;

@@ -12,6 +12,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   and `jobs` commands, and two built-in tables, added by `migrate` once a project has jobs.
   A model with the slug `system` no longer has the address `/admin/system/jobs` for its
   row `jobs`.
+- New: inlines, rows of another model edited in a table on a record's page, such as an
+  author's books; see
+  [Relations](relations.md#editing-them-on-the-records-page-inlines).
+  `ModelOptions::inline` and `cadmus::Inline`; `ModelOptions` has a new field.
 
 ## 0.3 (in progress)
 

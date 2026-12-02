@@ -489,7 +489,9 @@ related record's name, linked to it, instead of its number.
 - **Deleting:** a record that others still point to cannot be deleted (`409`).
 - **Hand-written entities:** any `belongs_to` relation in an entity is picked up the same way.
 - **What points here:** a record's page lists the records that point to it (an author's
-  posts), with links to see them all and to add one.
+  posts), with links to see them all and to add one. With
+  `ModelOptions::new().inline(Inline::new("post"))` they are a table in the author's form
+  instead, to add, change and delete there.
 
 The API reads and writes the id itself (`author_id`).
 
@@ -1068,8 +1070,7 @@ nothing until you implement `UserStore::access`, API keys work only if you imple
   store). Superusers manage accounts and groups in the admin only; through the API people
   manage only their own account. A copied access token works until it expires.
 - **Admin:** no page listing all uploaded files, and a replaced file is not deleted. No
-  search-as-you-type for long lists of related records, and no editing of related records
-  inside another record's form.
+  search-as-you-type for long lists of related records.
 - **Models:** single-column primary keys only; binary fields are read-only. On SQLite,
   decimals are exact to about 15 digits.
 - **Uploads:** completing a resumable upload copies the pieces once inside the storage

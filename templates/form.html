@@ -20,6 +20,19 @@ input[type=file] { padding: 8px; min-height: 44px; }
 .related li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .related li:first-child { border-top: 0; }
 .related .row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.inline { margin: 0; padding: 18px 20px; border: 0; border-top: 1px solid var(--line); min-width: 0; }
+.inline h2 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 10px; font-size: 1.05rem; }
+.inline h2 .num { font-weight: 500; }
+.inline-scroll { overflow-x: auto; }
+.inline table { width: 100%; border-collapse: collapse; }
+.inline th { text-align: left; font-size: .85rem; font-weight: 500; color: var(--muted); padding: 0 8px 6px 0; white-space: nowrap; }
+.inline td { padding: 4px 8px 4px 0; vertical-align: top; }
+.inline td input:not([type=checkbox]), .inline td select, .inline td textarea { width: 100%; min-width: 120px; }
+.inline td.ro { padding-top: 12px; overflow-wrap: anywhere; }
+.inline td.del, .inline td.open, .inline td.check { width: 1%; white-space: nowrap; padding-top: 14px; }
+.inline tr.row-error td { background: var(--danger-soft); }
+.inline .row-message { color: var(--danger); font-size: .9rem; padding: 0 0 8px; }
+.inline .more { margin: 10px 0 0; }
 {% if rich_text %}
 .ql-toolbar.ql-snow, .ql-container.ql-snow { border-color: var(--line-strong); font-family: var(--font); }
 .ql-toolbar.ql-snow { border-radius: var(--r-md) var(--r-md) 0 0; background: var(--sunken); }
@@ -121,6 +134,49 @@ input[type=file] { padding: 8px; min-height: 44px; }
     </div>
   {% endfor %}
   </div>
+  {% for t in inlines %}
+  <fieldset class="inline" aria-labelledby="inline-{{ t.index }}">
+    <h2 id="inline-{{ t.index }}">{{ t.label }}{% if id is not none %} <span class="num muted">{{ t.total }}</span>{% endif %}</h2>
+    {% if t.rows %}
+    <div class="inline-scroll">
+    <table>
+      <thead><tr>{% for c in t.columns %}<th scope="col"{% if c.required %} class="required"{% endif %}>{{ c.label }}</th>{% endfor %}{% if t.can_delete %}<th scope="col">Delete</th>{% endif %}<th scope="col"><span class="sr-only">Open</span></th></tr></thead>
+      <tbody>
+      {% for row in t.rows %}
+        {% set p = "inline." ~ t.index ~ "." ~ row.n ~ "." %}
+        {% if row.error %}<tr class="row-error"><td colspan="{{ t.columns|length + 2 }}" class="row-message" role="alert">{{ row.error }}</td></tr>{% endif %}
+        <tr{% if row.error %} class="row-error"{% endif %}>
+        {% for c in row.cells %}
+          {% if c.readonly %}
+          <td class="ro" data-label="{{ c.label }}">{% if c.choices is not none %}{% for o in c.choices %}{% if o.selected %}{{ o.label }}{% endif %}{% endfor %}{% elif c.kind == "boolean" %}{% if c.value == "true" or c.value == "1" %}Yes{% else %}No{% endif %}{% else %}{{ c.value }}{% endif %}</td>
+          {% elif c.kind == "boolean" and c.choices is none %}
+          <td class="check"><input type="checkbox" name="{{ p }}{{ c.name }}" value="true" aria-label="{{ c.label }}"{% if c.value == "true" or c.value == "1" %} checked{% endif %}></td>
+          {% elif c.choices is not none %}
+          <td><select name="{{ p }}{{ c.name }}" aria-label="{{ c.label }}">
+            <option value="">{% if c.required %}Choose…{% else %}— none —{% endif %}</option>
+            {% for o in c.choices %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+          </select></td>
+          {% elif c.kind == "long_text" or c.kind == "json" or c.kind == "list" %}
+          <td><textarea name="{{ p }}{{ c.name }}" rows="2" aria-label="{{ c.label }}"{% if c.kind != "long_text" %} class="code" spellcheck="false"{% endif %}>{{ c.value }}</textarea></td>
+          {% else %}
+          <td><input name="{{ p }}{{ c.name }}" value="{{ c.value }}" aria-label="{{ c.label }}"
+            type="{% if c.kind == "integer" or c.kind == "float" %}number{% elif c.kind == "date_time" %}datetime-local{% elif c.kind == "date" %}date{% elif c.kind == "time" %}time{% else %}text{% endif %}"
+            {% if c.kind == "float" %}step="any" inputmode="decimal"{% elif c.kind == "decimal" %}inputmode="decimal"{% elif c.kind == "integer" %}inputmode="numeric"{% elif c.kind == "date_time" or c.kind == "time" %}step="1"{% endif %}></td>
+          {% endif %}
+        {% endfor %}
+        {% if t.can_delete %}<td class="del">{% if row.deletable %}<input type="checkbox" name="{{ p }}#delete" value="true" aria-label="Delete this row"{% if row.delete %} checked{% endif %}>{% endif %}</td>{% endif %}
+        <td class="open">{% if row.id is not none %}<a href="{{ base }}/{{ t.model }}/{{ row.id|urlencode }}">Open</a>{% endif %}
+          {% if row.id is not none and (row.editable or row.deletable) %}<input type="hidden" name="{{ p }}#id" value="{{ row.id }}">{% endif %}
+          {% if row.editable %}<input type="hidden" name="{{ p }}#edit" value="1">{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}<p class="muted">None yet.</p>{% endif %}
+    {% if t.total > t.rows|selectattr("id")|list|length %}<p class="more muted">Showing the first {{ t.rows|selectattr("id")|list|length }} of {{ t.total }}. <a href="{{ base }}/{{ t.model }}?{{ t.query }}">See all</a></p>{% endif %}
+  </fieldset>
+  {% endfor %}
   <div class="actions-bar">
     {% if can_save %}<button class="btn primary" type="submit" data-busy-text="Saving…">Save</button>{% endif %}
     <a class="btn ghost" href="{{ base }}/{{ model.slug }}">{% if can_save %}Cancel{% else %}Back{% endif %}</a>
