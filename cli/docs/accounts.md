@@ -31,6 +31,34 @@ model may also view it, and file uploads count as a model named `files`.
 The same rules apply in the admin and the API (`403` with code `forbidden`), and the admin
 hides links and buttons an account cannot use.
 
+### Permissions of your own
+
+Some things people may do are not adding, changing or deleting: settling an invoice,
+re-running a failed job, impersonating an account. Declare them on the model:
+
+```rust
+app.model::<invoice::Entity>(
+    ModelOptions::new()
+        .permission("settle", "Settle invoices")
+        .permission("refund", "Refund invoices"),
+)
+```
+
+They appear on the account and group forms, in an **Other** column next to the four actions,
+and are given the same way; superusers have them all. Check one in your own routes:
+
+```rust
+async fn settle(user: CurrentUser, Path(id): Path<i32>) -> ApiResult<StatusCode> {
+    user.require_permission("invoice", "settle")?; // 403 if not
+    ...
+}
+```
+
+`has_permission(model, name)` answers the same without refusing, and takes `view`, `add`,
+`change` and `delete` too. Having one of a model's own permissions gives nothing else: an
+account that may settle invoices cannot change them unless it may also **change**. A
+read-only API key has none of them.
+
 ### Rows owned by accounts
 
 Permissions are per model. To let accounts see and change only **their own** rows, give the

@@ -167,6 +167,8 @@ pub struct ModelOptions {
     pub(crate) no_api: bool,
     /// Rows of other models edited inside this model's form.
     pub(crate) inlines: Vec<Inline>,
+    /// Permissions of the model's own: name and label.
+    pub(crate) permissions: Vec<(String, String)>,
 }
 
 /// Rows of another model that point to a record, edited in a table inside the record's form,
@@ -360,6 +362,17 @@ impl ModelOptions {
         S: Into<String>,
     {
         self.encrypted_fields = columns.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// A permission of this model's own, beyond view, add, change and delete: settling an
+    /// invoice, re-running a job, impersonating an account. `name` is how code refers to it
+    /// (lower case letters, digits and `_`), `label` how the account forms show it. Grant it
+    /// to groups or accounts on their forms; superusers have it. Check it with
+    /// [`crate::CurrentUser::has_permission`], or require it for an action or a page.
+    #[must_use]
+    pub fn permission(mut self, name: impl Into<String>, label: impl Into<String>) -> Self {
+        self.permissions.push((name.into(), label.into()));
         self
     }
 

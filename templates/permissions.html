@@ -4,13 +4,15 @@
     <p class="muted" style="margin-top:4px">{{ perm_intro }} Whoever may change a model may also view it.</p>
   </div>
   {% if permissions %}
+  {% set ns = namespace(own=false) %}{% for row in permissions %}{% if row.own %}{% set ns.own = true %}{% endif %}{% endfor %}
   <table class="cards perms">
-    <thead><tr><th scope="col">Model</th>{% for a in actions %}<th scope="col" class="c">{{ a|capitalize }}</th>{% endfor %}</tr></thead>
+    <thead><tr><th scope="col">Model</th>{% for a in actions %}<th scope="col" class="c">{{ a|capitalize }}</th>{% endfor %}{% if ns.own %}<th scope="col">Other</th>{% endif %}</tr></thead>
     <tbody>
     {% for row in permissions %}
       <tr>
         <td data-label="Model"><span class="perm-model"><strong>{{ row.label }}</strong><button class="btn ghost mini" type="button" data-row-all>All</button></span></td>
         {% for cell in row.cells %}<td class="c" data-label="{{ actions[loop.index0]|capitalize }}"><input type="checkbox" name="perm" value="{{ cell.value }}" aria-label="{{ row.label }}: {{ actions[loop.index0] }}"{% if cell.checked %} checked{% endif %}></td>{% endfor %}
+        {% if ns.own %}<td class="own" data-label="Other">{% for cell in row.own %}<label class="option-inline"><input type="checkbox" name="perm" value="{{ cell.value }}"{% if cell.checked %} checked{% endif %}> {{ cell.label }}</label>{% endfor %}</td>{% endif %}
       </tr>
     {% endfor %}
     </tbody>

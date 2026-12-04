@@ -201,6 +201,7 @@ app.model::<post::Entity>(
 | `choices(field, [...])` | a dropdown of these values, and no others, for a text or number field; database enums get theirs automatically |
 | `many_to_many::<link::Entity>(name, from, to)` | a many-to-many field kept in a link table (set by `field:many`; see [Relations](relations.md#many-to-many)) |
 | `owned_by(field)` | rows belong to the account named in `field` (set by `field:owner`; see [Rows owned by accounts](accounts.md#rows-owned-by-accounts)) |
+| `permission(name, label)` | a permission of the model's own beyond view, add, change and delete; see [Permissions of your own](accounts.md#permissions-of-your-own) |
 | `set_action(name, label, field, value)` | a bulk action setting a field on the selected rows |
 | `action(name, label, \|ids\| async move { ... })` | a bulk action running your own code with the selected ids |
 | `read_only()` | nobody may add, change or delete rows through the admin or the API, superusers included; see [Read-only models and locked rows](#read-only-models-and-locked-rows) |

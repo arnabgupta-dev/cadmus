@@ -4,9 +4,10 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use axum::routing::post;
 use cadmus::{
-    AdminUser, App, AuthConfig, EnvUserStore, ModelOptions, Storage, create_superuser,
-    hash_password, promote,
+    AdminUser, ApiResult, App, AuthConfig, CurrentUser, EnvUserStore, ModelOptions, Storage,
+    create_superuser, hash_password, promote,
 };
 use http_body_util::BodyExt;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend};
@@ -54,9 +55,20 @@ const PASSWORD: &str = "correct horse battery staple";
 
 fn new_app(db: &DatabaseConnection) -> App {
     App::new(db.clone(), AuthConfig::new(SECRET).unwrap())
-        .model::<note::Entity>(ModelOptions::new().label("Notes"))
+        .model::<note::Entity>(
+            ModelOptions::new()
+                .label("Notes")
+                .permission("publish", "Publish notes"),
+        )
         .model::<task::Entity>(ModelOptions::new().label("Tasks"))
         .storage(Storage::memory())
+        .routes(Router::new().route("/notes/publish", post(publish)))
+}
+
+/// A route of the project's own, behind a permission of the note model's own.
+async fn publish(user: CurrentUser) -> ApiResult<&'static str> {
+    user.require_permission("note", "publish")?;
+    Ok("published")
 }
 
 /// An app with two models, uploads, a superuser `root` and one note and one task.
@@ -832,5 +844,96 @@ async fn a_custom_account_store_gets_full_access_and_no_account_pages() {
     assert_eq!(
         browser.get(&app, "/admin/auth/users").await.status,
         StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn a_models_own_permission_is_granted_like_the_others_and_checked_by_name() {
+    let (app, _db, root) = setup().await;
+    // The forms offer it next to the four actions.
+    let form = root.get(&app, "/admin/auth/groups/new").await;
+    assert!(form.body.contains(">Other</th>"), "{}", form.body);
+    assert!(
+        form.body.contains(r#"value="note:publish"> Publish notes"#),
+        "{}",
+        form.body
+    );
+
+    // A forged box for a permission nobody declared is dropped.
+    let reply = root
+        .post(
+            &app,
+            "/admin/auth/groups/new",
+            "name=Publishers&perm=note:publish&perm=note:bogus&perm=task:publish",
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let groups = root.get(&app, "/admin/auth/groups").await;
+    let group = id_of(&groups.body, "groups", "Publishers");
+    let form = root.get(&app, &format!("/admin/auth/groups/{group}")).await;
+    assert!(
+        form.body
+            .contains(r#"value="note:publish" checked> Publish notes"#),
+        "{}",
+        form.body
+    );
+    assert!(!form.body.contains("bogus") && !form.body.contains("task:publish"));
+
+    root.add_user(&app, "pat", &format!("group={group}")).await;
+    root.add_user(&app, "sam", "perm=note:change").await;
+    let pat = token(&app, "pat", PASSWORD).await.unwrap();
+    let sam = token(&app, "sam", PASSWORD).await.unwrap();
+    let root_token = token(&app, "root", PASSWORD).await.unwrap();
+    assert_eq!(
+        status(&app, &pat, "POST", "/notes/publish", None).await,
+        200
+    );
+    // Changing notes is not publishing them; superusers may do both.
+    assert_eq!(
+        status(&app, &sam, "POST", "/notes/publish", None).await,
+        403
+    );
+    assert_eq!(
+        status(&app, &root_token, "POST", "/notes/publish", None).await,
+        200
+    );
+    // The permission alone does not let pat change notes.
+    assert_eq!(
+        status(
+            &app,
+            &pat,
+            "PATCH",
+            "/api/note/1",
+            Some(json!({ "text": "x" }))
+        )
+        .await,
+        403
+    );
+}
+
+#[tokio::test]
+async fn a_models_own_permission_needs_a_proper_name() {
+    let db = common::database().await;
+    for (name, expected) in [
+        ("Publish", "lower case"),
+        ("change", "built in"),
+        ("", "lower case"),
+    ] {
+        let app = App::new(db.clone(), AuthConfig::new(SECRET).unwrap())
+            .model::<note::Entity>(ModelOptions::new().permission(name, "A label"));
+        let error = app.router().expect_err("refused").to_string();
+        assert!(error.contains(expected), "{name}: {error}");
+    }
+    let twice = App::new(db.clone(), AuthConfig::new(SECRET).unwrap()).model::<note::Entity>(
+        ModelOptions::new()
+            .permission("publish", "A")
+            .permission("publish", "B"),
+    );
+    assert!(
+        twice
+            .router()
+            .expect_err("refused")
+            .to_string()
+            .contains("twice")
     );
 }

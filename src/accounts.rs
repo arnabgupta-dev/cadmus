@@ -117,66 +117,102 @@ impl Submitted {
         self.get(name).is_some()
     }
 
-    /// The ticked permission boxes, dropping anything that is not a known model and action.
-    fn grants(&self, state: &AdminState) -> Vec<(String, Action)> {
-        let known: Vec<&str> = subjects(state).into_iter().map(|(slug, _)| slug).collect();
+    /// The ticked permission boxes, dropping anything that is not a known model and one of
+    /// its permissions.
+    fn grants(&self, state: &AdminState) -> Vec<(String, String)> {
+        let subjects = subjects(state);
         self.all("perm")
             .filter_map(|value| value.rsplit_once(':'))
-            .filter(|(model, _)| known.contains(model))
-            .filter_map(|(model, action)| Some((model.to_owned(), Action::parse(action)?)))
+            .filter(|(model, name)| {
+                subjects.iter().any(|subject| {
+                    subject.slug == *model
+                        && (Action::parse(name).is_some()
+                            || subject.own.iter().any(|(own, _)| own == name))
+                })
+            })
+            .map(|(model, name)| (model.to_owned(), name.to_owned()))
             .collect()
     }
 }
 
+/// Something a permission can be about: a model, or file uploads.
+struct Subject<'a> {
+    slug: &'a str,
+    label: &'a str,
+    /// The model's own permissions: name and label.
+    own: &'a [(String, String)],
+}
+
 /// Everything a permission can be about: each model, and file uploads if they are enabled.
-fn subjects(state: &AdminState) -> Vec<(&str, &str)> {
-    let mut all: Vec<(&str, &str)> = state
+fn subjects(state: &AdminState) -> Vec<Subject<'_>> {
+    let mut all: Vec<Subject<'_>> = state
         .resources
         .iter()
-        .map(|r| (r.slug(), r.label()))
+        .map(|r| Subject {
+            slug: r.slug(),
+            label: r.label(),
+            own: &r.options().permissions,
+        })
         .collect();
     if state.uploads.is_some() {
-        all.push((FILES, "Files"));
+        all.push(Subject {
+            slug: FILES,
+            label: "Files",
+            own: &[],
+        });
     }
     all
 }
 
 #[derive(Serialize)]
 struct PermissionCell {
-    /// Form value: `model:action`.
+    /// Form value: `model:permission`.
     value: String,
     checked: bool,
+    /// For a model's own permission, what it is called.
+    label: Option<String>,
 }
 
 #[derive(Serialize)]
 struct PermissionRow<'a> {
     label: &'a str,
     cells: Vec<PermissionCell>,
+    /// The model's own permissions, shown after the four actions.
+    own: Vec<PermissionCell>,
 }
 
-/// The grid of tick boxes, one row per model and one column per action.
+/// The grid of tick boxes, one row per model and one column per action, then the model's
+/// own permissions.
 fn permission_grid<'a>(state: &'a AdminState, granted: &Access) -> Vec<PermissionRow<'a>> {
     subjects(state)
         .into_iter()
-        .map(|(slug, label)| PermissionRow {
-            label,
+        .map(|subject| PermissionRow {
+            label: subject.label,
             cells: Action::ALL
                 .into_iter()
                 .map(|action| PermissionCell {
-                    value: format!("{slug}:{}", action.as_str()),
-                    checked: granted.granted(slug, action),
+                    value: format!("{}:{}", subject.slug, action.as_str()),
+                    checked: granted.granted(subject.slug, action.as_str()),
+                    label: None,
+                })
+                .collect(),
+            own: subject
+                .own
+                .iter()
+                .map(|(name, label)| PermissionCell {
+                    value: format!("{}:{name}", subject.slug),
+                    checked: granted.granted(subject.slug, name),
+                    label: Some(label.clone()),
                 })
                 .collect(),
         })
         .collect()
 }
 
-fn as_access(grants: &[(String, Action)]) -> Access {
-    grants
-        .iter()
-        .fold(Access::none(), |access, (model, action)| {
-            access.grant(model.clone(), *action)
-        })
+fn as_access(grants: &[(String, String)]) -> Access {
+    grants.iter().fold(Access::none(), |access, (model, name)| {
+        access.grant_permission(model.clone(), name)
+    })
 }
 
 fn action_names() -> Vec<&'static str> {

@@ -94,8 +94,10 @@ async fn publish(user: CurrentUser) -> ApiResult<&'static str> {
 | The admin's session cookie | sent by the browser | Only to paths under the admin (such as `/admin/reports`). Requests that change something must send `user.csrf_token()` back in an `X-CSRF-Token` header. |
 
 `CurrentUser` has `username()`, `is_superuser()`, `access()`, `can(model, action)`,
-`require(model, action)`, `require_superuser()` and `csrf_token()`. Permissions are read
-again on every request, so a deactivated account is refused at once.
+`require(model, action)`, `has_permission(model, name)` and `require_permission(model, name)`
+(for [permissions of your own](accounts.md#permissions-of-your-own)), `require_superuser()`
+and `csrf_token()`. Permissions are read again on every request, so a deactivated account
+is refused at once.
 
 Being logged in is not the same as being allowed: check permissions with `require` or `can`.
 Ownership (`owned_by`) is not applied for you here either: filter on `user.username()` in

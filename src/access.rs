@@ -1,6 +1,6 @@
 //! Permissions: what an account may do to each model.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Something an account can be allowed to do to a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,6 +69,9 @@ pub struct Access {
     grants: HashMap<String, u8>,
     /// Model slug to actions nobody may take, superusers included (read-only models).
     withheld: HashMap<String, u8>,
+    /// Model slug to the custom permissions granted on it (see
+    /// [`crate::ModelOptions::permission`]).
+    custom: HashMap<String, BTreeSet<String>>,
 }
 
 impl Access {
@@ -93,6 +96,51 @@ impl Access {
     pub fn grant(mut self, model: impl Into<String>, action: Action) -> Self {
         *self.grants.entry(model.into()).or_default() |= action.bit();
         self
+    }
+
+    /// Adds a permission by name: `view`, `add`, `change` or `delete` as with
+    /// [`Access::grant`], or one of the model's own (see [`crate::ModelOptions::permission`]).
+    ///
+    /// ```
+    /// use cadmus::{Access, Action};
+    ///
+    /// let billing = Access::none().grant_permission("invoice", "settle");
+    /// assert!(billing.has_permission("invoice", "settle"));
+    /// assert!(!billing.has_permission("invoice", "refund"));
+    /// assert!(!billing.allows("invoice", Action::Change));
+    /// assert!(Access::superuser().has_permission("invoice", "refund"));
+    /// ```
+    #[must_use]
+    pub fn grant_permission(self, model: impl Into<String>, name: &str) -> Self {
+        match Action::parse(name) {
+            Some(action) => self.grant(model, action),
+            None => {
+                let mut access = self;
+                access
+                    .custom
+                    .entry(model.into())
+                    .or_default()
+                    .insert(name.to_owned());
+                access
+            }
+        }
+    }
+
+    /// Whether the permission named `name` on `model` is allowed: a built-in action as
+    /// [`Access::allows`] decides, or one of the model's own, which superusers have and
+    /// others only if granted.
+    #[must_use]
+    pub fn has_permission(&self, model: &str, name: &str) -> bool {
+        match Action::parse(name) {
+            Some(action) => self.allows(model, action),
+            None => {
+                self.superuser
+                    || self
+                        .custom
+                        .get(model)
+                        .is_some_and(|names| names.contains(name))
+            }
+        }
     }
 
     /// Keeps the account out of the admin: it may still log in through the REST API and your
@@ -139,9 +187,15 @@ impl Access {
             Action::Add.bit() | Action::Change.bit() | Action::Delete.bit();
     }
 
-    /// Whether `action` was granted directly, ignoring superuser status and implied
-    /// permissions. This is what the account forms show.
-    pub(crate) fn granted(&self, model: &str, action: Action) -> bool {
-        self.grants.get(model).copied().unwrap_or(0) & action.bit() != 0
+    /// Whether the permission named `name` was granted directly, ignoring superuser status
+    /// and implied permissions. This is what the account forms show.
+    pub(crate) fn granted(&self, model: &str, name: &str) -> bool {
+        match Action::parse(name) {
+            Some(action) => self.grants.get(model).copied().unwrap_or(0) & action.bit() != 0,
+            None => self
+                .custom
+                .get(model)
+                .is_some_and(|names| names.contains(name)),
+        }
     }
 }

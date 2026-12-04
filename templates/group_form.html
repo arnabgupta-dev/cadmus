@@ -7,6 +7,7 @@
 .stack > .panel > h2, .stack .panel-pad > h2 { margin-bottom: 4px; }
 .perms th.c, .perms td.c { text-align: center; width: 96px; }
 .perm-model { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.perms td.own .option-inline { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin: 0 16px 0 0; font-weight: 400; color: var(--ink); }
 .btn.mini { min-height: 32px; padding: 0 10px; font-size: .82rem; }
 .chips { display: flex; flex-wrap: wrap; gap: 10px; }
 .chip { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 999px; cursor: pointer; font-weight: 500; margin: 0; color: var(--ink); }
@@ -18,6 +19,8 @@
   .perms td:first-child::before { content: none !important; }
   .perms td.c { display: flex !important; width: auto !important; justify-content: space-between; align-items: center; min-height: 44px; padding: 0 12px !important; border: 1px solid var(--line) !important; border-radius: var(--r-md); }
   .perms td.c::before { font-size: .95rem !important; color: var(--ink-2) !important; }
+  .perms td.own { grid-column: 1 / -1; display: flex !important; flex-wrap: wrap; padding: 0 !important; }
+  .perms td.own::before { content: none !important; }
 }
 </style>
 {% endblock %}

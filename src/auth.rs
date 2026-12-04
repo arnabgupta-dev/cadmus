@@ -1059,6 +1059,31 @@ pub(crate) fn credentials(headers: &HeaderMap) -> (Option<&str>, Option<&str>) {
     (token, api_key)
 }
 
+/// Whether `access` has the permission `name` on `model`; a read-only API key has only
+/// `view`.
+fn permitted(access: &Access, read_only: bool, model: &str, name: &str) -> bool {
+    (!read_only || name == Action::View.as_str()) && access.has_permission(model, name)
+}
+
+fn require_permission(
+    access: &Access,
+    read_only: bool,
+    model: &str,
+    name: &str,
+) -> Result<(), AdminError> {
+    if permitted(access, read_only, model, name) {
+        return Ok(());
+    }
+    if read_only && access.has_permission(model, name) {
+        return Err(AdminError::Forbidden(
+            "this API key is read-only: it can view but do nothing else".into(),
+        ));
+    }
+    Err(AdminError::Forbidden(format!(
+        "you do not have the `{name}` permission on `{model}`"
+    )))
+}
+
 /// An API key the rate limiter has already looked up, kept on the request so that the
 /// handler does not look it up again.
 #[derive(Clone)]
@@ -1557,6 +1582,31 @@ impl CurrentUser {
             "you do not have permission to {} `{model}`",
             action.as_str()
         )))
+    }
+
+    /// Whether the account has the permission named `name` on `model`: `view`, `add`,
+    /// `change` or `delete`, as [`CurrentUser::can`] decides, or one of the model's own
+    /// ([`crate::ModelOptions::permission`]), which superusers have and others only if
+    /// granted to them or a group of theirs. A read-only API key has only `view`.
+    #[must_use]
+    pub fn has_permission(&self, model: &str, name: &str) -> bool {
+        permitted(&self.access, self.read_only, model, name)
+    }
+
+    /// Refuses with `403` unless the account has the permission named `name` on `model`
+    /// (see [`CurrentUser::has_permission`]).
+    ///
+    /// ```ignore
+    /// async fn settle(user: CurrentUser, Path(id): Path<i32>) -> ApiResult<StatusCode> {
+    ///     user.require_permission("invoice", "settle")?;
+    ///     ...
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// [`AdminError::Forbidden`] if it has not.
+    pub fn require_permission(&self, model: &str, name: &str) -> Result<(), AdminError> {
+        require_permission(&self.access, self.read_only, model, name)
     }
 
     /// Refuses with `403` unless the account is a superuser.

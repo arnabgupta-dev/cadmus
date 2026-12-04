@@ -12,7 +12,7 @@ use sea_orm::{
     QueryFilter, QueryOrder, Set, SqlErr, TransactionTrait,
 };
 
-use crate::access::{Access, Action};
+use crate::access::Access;
 use crate::auth::{AdminUser, ApiKeyOwner, UserStore, hash_password_async};
 use crate::error::AdminError;
 
@@ -398,14 +398,11 @@ pub(crate) fn register_schema(builder: SchemaBuilder) -> SchemaBuilder {
         .register(group_permission::Entity)
 }
 
-/// Adds stored `(model, action)` pairs to `access`, ignoring action names this version does
-/// not know.
+/// Adds stored `(model, permission)` pairs to `access`: built-in actions and permissions of
+/// the models' own.
 fn with_grants(access: Access, rows: impl IntoIterator<Item = (String, String)>) -> Access {
-    rows.into_iter().fold(access, |access, (model, action)| {
-        match Action::parse(&action) {
-            Some(action) => access.grant(model, action),
-            None => access,
-        }
+    rows.into_iter().fold(access, |access, (model, name)| {
+        access.grant_permission(model, &name)
     })
 }
 
@@ -789,7 +786,8 @@ pub(crate) struct AccountInput {
     pub(crate) is_staff: bool,
     pub(crate) is_superuser: bool,
     pub(crate) groups: Vec<i32>,
-    pub(crate) grants: Vec<(String, Action)>,
+    /// Model and permission name.
+    pub(crate) grants: Vec<(String, String)>,
     /// Turns the account's two-factor authentication off.
     pub(crate) reset_totp: bool,
     /// Empty text is stored as no value.
@@ -1051,7 +1049,7 @@ pub(crate) async fn save_user(
         user_permission::ActiveModel {
             user_id: Set(user_id),
             model: Set(model),
-            action: Set(action.as_str().to_owned()),
+            action: Set(action),
             ..Default::default()
         }
         .insert(&txn)
@@ -1442,7 +1440,7 @@ pub(crate) async fn save_group(
     db: &DatabaseConnection,
     id: Option<i32>,
     name: &str,
-    grants: Vec<(String, Action)>,
+    grants: Vec<(String, String)>,
     audit: bool,
 ) -> Result<i32, AdminError> {
     let name = name.trim();
@@ -1477,7 +1475,7 @@ pub(crate) async fn save_group(
         group_permission::ActiveModel {
             group_id: Set(group_id),
             model: Set(model),
-            action: Set(action.as_str().to_owned()),
+            action: Set(action),
             ..Default::default()
         }
         .insert(&txn)

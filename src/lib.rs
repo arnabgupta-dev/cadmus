@@ -515,6 +515,7 @@ impl AdminBuilder {
         for resource in &self.resources {
             check_file_fields(resource.as_ref(), self.uploads.is_some())?;
             check_rich_text(resource.as_ref())?;
+            check_permissions(resource.as_ref())?;
             check_write_only_fields(
                 resource.as_ref(),
                 self.cipher.as_ref().is_some_and(|c| c.get().is_some()),
@@ -621,6 +622,36 @@ fn check_actions(resource: &dyn Resource) -> Result<(), AdminError> {
                     "`{field}` is not a column the admin can edit"
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Checks a model's own permissions: well-formed names, distinct, and not a built-in action.
+fn check_permissions(resource: &dyn Resource) -> Result<(), AdminError> {
+    let permissions = &resource.options().permissions;
+    for (i, (name, label)) in permissions.iter().enumerate() {
+        let error = |message: &str| {
+            AdminError::Config(format!(
+                "model `{}`, permission `{name}`: {message}",
+                resource.slug()
+            ))
+        };
+        let well_formed = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !well_formed {
+            return Err(error("use lower case letters, digits and `_`"));
+        }
+        if Action::parse(name).is_some() {
+            return Err(error("view, add, change and delete are built in"));
+        }
+        if label.trim().is_empty() {
+            return Err(error("needs a label"));
+        }
+        if permissions[..i].iter().any(|(other, _)| other == name) {
+            return Err(error("listed twice"));
         }
     }
     Ok(())

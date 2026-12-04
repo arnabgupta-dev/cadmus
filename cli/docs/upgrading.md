@@ -22,6 +22,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   `encrypted_fields`, with `encryption_keys` in the settings, `FieldCipher` for your own code
   and a `reencrypt` command. See [Secrets](models.md#secrets). `Resource` has a new method,
   `reencrypt`, with a default.
+- **Permissions of your own**: `ModelOptions::permission(name, label)` adds one to a model,
+  given on the account and group forms, checked with `CurrentUser::has_permission` and
+  `require_permission`. `Access` has `grant_permission` and `has_permission`. See
+  [Permissions of your own](accounts.md#permissions-of-your-own).
 - `Settings` and `AuthSettings` have new fields, so build them with `..Default::default()`.
 
 ## 0.4
