@@ -76,6 +76,8 @@ pub struct App {
     max_connections: u32,
     shutdown_timeout: Option<Duration>,
     cors_origins: Vec<String>,
+    /// Cross-origin rules for some paths, in place of `cors_origins`.
+    cors_paths: Vec<(String, crate::Cors)>,
     hsts: Option<Duration>,
     compress_api: bool,
     browser_redirect: bool,
@@ -149,6 +151,7 @@ impl App {
             max_connections: crate::settings::MAX_CONNECTIONS_DEFAULT,
             shutdown_timeout: Some(crate::settings::SHUTDOWN_TIMEOUT_DEFAULT),
             cors_origins: Vec::new(),
+            cors_paths: Vec::new(),
             hsts: Some(crate::settings::HSTS_DEFAULT),
             compress_api: true,
             browser_redirect: true,
@@ -1077,6 +1080,15 @@ impl App {
         Ok(self)
     }
 
+    /// A cross-origin rule for paths starting with `prefix` (whole segments: `/api/v1` covers
+    /// `/api/v1/x` but not `/api/v10`), in place of [`App::cors_origins`]; the longest
+    /// matching prefix wins. See [`crate::Cors`].
+    #[must_use]
+    pub fn path_cors(mut self, prefix: impl Into<String>, rule: crate::Cors) -> Self {
+        self.cors_paths.push((prefix.into(), rule));
+        self
+    }
+
     /// The keys that encrypt the models' encrypted fields
     /// ([`ModelOptions::encrypted_fields`]): the first encrypts, and every one decrypts, so
     /// to rotate, put a new key first, run the `reencrypt` command, then remove the old one.
@@ -1701,8 +1713,16 @@ impl App {
         }
         // Outside that, so that error responses carry the cross-origin headers too and
         // preflight requests are answered before anything asks for a login.
-        if !self.cors_origins.is_empty() {
-            router = router.layer(server::cors(&self.cors_origins, &self.rate_limits.headers));
+        let everywhere = crate::Cors::with_origins(self.cors_origins.clone());
+        if !self.cors_paths.is_empty() {
+            let rules =
+                crate::cors::rules(&everywhere, &self.cors_paths, &self.rate_limits.headers)?;
+            router = router.layer(middleware::from_fn_with_state(
+                Arc::new(rules),
+                crate::cors::by_path,
+            ));
+        } else if let Some(layer) = everywhere.layer(&self.rate_limits.headers)? {
+            router = router.layer(layer);
         }
         if self.home.is_enabled() && self.browser_redirect {
             let api = base_path(self.api_base.clone(), "/api")?;

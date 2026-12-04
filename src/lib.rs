@@ -46,6 +46,7 @@ mod audit_admin;
 mod auth;
 mod columns;
 mod connections;
+mod cors;
 mod docs;
 mod encryption;
 mod error;
@@ -88,6 +89,7 @@ pub use auth::{
     UserStore, hash_password, hash_password_async, totp_uri, verify_totp,
 };
 pub use columns::{ListColumn, ListFilter};
+pub use cors::Cors;
 pub use docs::DocsConfig;
 pub use encryption::FieldCipher;
 pub use error::{AdminError, ApiError, ApiResult, ErrorFormat, ErrorReply};

@@ -9,16 +9,14 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State};
 use axum::http::header::{
-    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, LOCATION,
-    REFERRER_POLICY, RETRY_AFTER, STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS,
-    X_FRAME_OPTIONS,
+    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY,
+    STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, Predicate};
-use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::error::AdminError;
 
@@ -353,47 +351,6 @@ pub(crate) fn parse_origins(value: &str) -> Result<Vec<String>, AdminError> {
         origins.push(origin.to_owned());
     }
     Ok(origins)
-}
-
-/// Lets pages served from `origins` call this app from the browser.
-///
-/// Cookies are never allowed across origins: browser clients authenticate with the bearer
-/// token, and the admin's cookie stays usable from the admin's own pages only.
-pub(crate) fn cors(origins: &[String], rate_headers: &[HeaderName; 3]) -> CorsLayer {
-    let allowed = if origins.iter().any(|o| o == "*") {
-        AllowOrigin::any()
-    } else {
-        AllowOrigin::list(origins.iter().filter_map(|o| HeaderValue::from_str(o).ok()))
-    };
-    let upload_offset = HeaderName::from_static("upload-offset");
-    CorsLayer::new()
-        .allow_origin(allowed)
-        .allow_methods([
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::PATCH,
-            Method::DELETE,
-        ])
-        .allow_headers([
-            AUTHORIZATION,
-            CONTENT_TYPE,
-            upload_offset.clone(),
-            HeaderName::from_static("x-api-key"),
-        ])
-        .expose_headers({
-            let [limit, remaining, reset] = rate_headers.clone();
-            [
-                LOCATION,
-                RETRY_AFTER,
-                upload_offset,
-                limit,
-                remaining,
-                reset,
-                crate::request_id::HEADER.clone(),
-            ]
-        })
-        .max_age(Duration::from_secs(600))
 }
 
 #[cfg(test)]

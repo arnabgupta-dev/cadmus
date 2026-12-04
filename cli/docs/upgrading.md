@@ -36,6 +36,8 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - **List columns of your own** (`ModelOptions::list_column`) and **filters of your own**
   (`ModelOptions::custom_filter`). See [Columns of your own](admin.md#columns-of-your-own)
   and [Filters of your own](admin.md#filters-of-your-own).
+- **CORS rules per path** (`App::path_cors` with `Cors`). See
+  [Other rules for some paths](rest-api.md#other-rules-for-some-paths).
 - `Settings` and `AuthSettings` have new fields, so build them with `..Default::default()`.
 
 ## 0.4

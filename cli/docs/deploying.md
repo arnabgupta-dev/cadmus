@@ -59,7 +59,9 @@ export SECRET_KEY=...
   not get in the way on your machine; but once a browser has seen it over HTTPS, it will not
   go back to HTTP for that site for a year.
 - **Compression** of REST API responses (see [Compression](#compression)).
-- **Cross-origin access (CORS)** is off until you set `server.cors_origins`.
+- **Cross-origin access (CORS)** is off until you set `server.cors_origins`, and
+  `App::path_cors` gives some paths rules of their own (see
+  [Other rules for some paths](rest-api.md#other-rules-for-some-paths)).
 - **Graceful shutdown** on Ctrl-C and on the stop signal sent by `docker stop`, systemd
   and Kubernetes: requests in progress finish first, for up to 25 seconds
   (`server.shutdown_timeout`; `None` for as long as they take), and connections still busy

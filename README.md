@@ -901,7 +901,8 @@ A generated project is ready to run behind HTTPS as it is:
 - **Compression** (gzip or Brotli) of REST API responses (`server.compress_api`).
 - **Cross-origin access (CORS)** is off. To let a browser app on another domain call the API,
   set `server.cors_origins: vec!["https://app.example.com".into()]` (or `"*"`). Such apps use
-  a token or key; the login cookie is never accepted from another domain.
+  a token or key; the login cookie is never accepted from another domain. `App::path_cors`
+  gives some paths rules of their own: other origins, methods and headers, or none.
 - **Graceful shutdown** on Ctrl-C and on the stop signal: requests in progress finish first,
   for up to 25 seconds (`server.shutdown_timeout`).
 

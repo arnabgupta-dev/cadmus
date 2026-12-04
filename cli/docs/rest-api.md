@@ -109,6 +109,28 @@ A web app on another domain needs permission to call the API: set
 `server.cors_origins: vec!["https://app.example.com".into()]` in the settings. Such apps
 send a token or an API key; the admin's login cookie is never accepted by the API.
 
+### Other rules for some paths
+
+`App::path_cors` gives paths starting with a prefix a rule of their own, in place of
+`cors_origins`; the longest matching prefix wins, matching whole segments (`/api/v1` covers
+`/api/v1/x`, not `/api/v10`):
+
+```rust
+app.path_cors("/api/catalogue", Cors::allow(["*"])?.methods([Method::GET]))
+    .path_cors(
+        "/partner",
+        Cors::allow(["https://partner.example"])?
+            .allow_headers(["x-partner-id"])      // besides Authorization, Content-Type, X-Api-Key
+            .expose_headers(["x-quota-left"])     // besides Location, Retry-After, rate limits
+            .max_age(Duration::from_secs(3600)),  // how long browsers keep the preflight's answer
+    )
+    .path_cors("/hooks", Cors::deny())            // called by servers only
+```
+
+Cookies are refused across origins on every path, whatever the rule. Mistakes (an entry that
+is not an origin, a header name that is not one, a path not starting with `/`) stop the app
+at start-up.
+
 ## Documentation
 
 Every project documents its own API at `/api/docs` (Swagger UI), `/api/redoc` and

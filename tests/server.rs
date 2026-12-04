@@ -8,7 +8,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::routing::get;
-use cadmus::{App, AuthConfig, ModelOptions, Storage, create_superuser};
+use cadmus::{App, AuthConfig, Cors, ModelOptions, Storage, create_superuser};
 use http_body_util::BodyExt;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
@@ -291,6 +291,161 @@ async fn cross_origin_access_is_off_unless_origins_are_named() {
     ] {
         assert!(new_app(&db).cors_origins([bad]).is_err(), "{bad}");
     }
+}
+
+#[tokio::test]
+async fn some_paths_have_cross_origin_rules_of_their_own() {
+    let db = database().await;
+    let app = new_app(&db)
+        .cors_origins(["https://app.example.com"])
+        .unwrap()
+        .path_cors("/hello", Cors::allow(["*"]).unwrap().methods([Method::GET]))
+        .path_cors(
+            "/api/note",
+            Cors::allow(["https://partner.example"])
+                .unwrap()
+                .allow_headers(["x-partner-id"])
+                .expose_headers(["x-quota-left"])
+                .max_age(Duration::from_secs(60)),
+        )
+        .path_cors("/api/slow", Cors::deny())
+        .router()
+        .unwrap();
+    let from = |origin| [("origin", origin)];
+
+    // The open path: every origin, GET only.
+    let reply = fetch(&app, Method::GET, "/hello", &from("https://evil.example")).await;
+    assert_eq!(reply.header("access-control-allow-origin"), Some("*"));
+    let preflight = [
+        ("origin", "https://evil.example"),
+        ("access-control-request-method", "GET"),
+    ];
+    let reply = fetch(&app, Method::OPTIONS, "/hello", &preflight).await;
+    assert_eq!(reply.header("access-control-allow-methods"), Some("GET"));
+
+    // The partner's paths: the partner, not the app's own origin, with its header.
+    let preflight = [
+        ("origin", "https://partner.example"),
+        ("access-control-request-method", "PATCH"),
+        (
+            "access-control-request-headers",
+            "authorization, x-partner-id",
+        ),
+    ];
+    let reply = fetch(&app, Method::OPTIONS, "/api/note/1", &preflight).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        reply.header("access-control-allow-origin"),
+        Some("https://partner.example")
+    );
+    let headers = reply
+        .header("access-control-allow-headers")
+        .unwrap()
+        .to_lowercase();
+    assert!(
+        headers.contains("x-partner-id") && headers.contains("authorization"),
+        "{headers}"
+    );
+    assert_eq!(reply.header("access-control-max-age"), Some("60"));
+    assert!(reply.header("access-control-allow-credentials").is_none());
+    let reply = fetch(
+        &app,
+        Method::GET,
+        "/api/note",
+        &from("https://partner.example"),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reply.header("access-control-allow-origin"),
+        Some("https://partner.example"),
+        "errors carry it too"
+    );
+    let exposed = reply
+        .header("access-control-expose-headers")
+        .unwrap()
+        .to_lowercase();
+    assert!(
+        exposed.contains("x-quota-left") && exposed.contains("retry-after"),
+        "{exposed}"
+    );
+    let reply = fetch(
+        &app,
+        Method::GET,
+        "/api/note",
+        &from("https://app.example.com"),
+    )
+    .await;
+    assert!(reply.header("access-control-allow-origin").is_none());
+    // Whole segments: `/api/notes` is not under `/api/note`, so the app-wide rule applies.
+    let reply = fetch(
+        &app,
+        Method::GET,
+        "/api/notes",
+        &from("https://app.example.com"),
+    )
+    .await;
+    assert_eq!(
+        reply.header("access-control-allow-origin"),
+        Some("https://app.example.com")
+    );
+
+    // The closed path: nobody, not even the app's own origin.
+    let reply = fetch(
+        &app,
+        Method::GET,
+        "/api/slow",
+        &from("https://app.example.com"),
+    )
+    .await;
+    assert!(reply.header("access-control-allow-origin").is_none());
+    // Everywhere else: the app-wide rule.
+    let reply = fetch(
+        &app,
+        Method::GET,
+        "/api/openapi.json",
+        &from("https://app.example.com"),
+    )
+    .await;
+    assert_eq!(
+        reply.header("access-control-allow-origin"),
+        Some("https://app.example.com")
+    );
+
+    // Without an app-wide rule, only the paths named are open.
+    let only = new_app(&db)
+        .path_cors("/hello", Cors::allow(["https://a.example"]).unwrap())
+        .router()
+        .unwrap();
+    let reply = fetch(&only, Method::GET, "/hello", &from("https://a.example")).await;
+    assert_eq!(
+        reply.header("access-control-allow-origin"),
+        Some("https://a.example")
+    );
+    let reply = fetch(&only, Method::GET, "/api/note", &from("https://a.example")).await;
+    assert!(reply.header("access-control-allow-origin").is_none());
+
+    // Mistakes are found at start-up.
+    assert!(Cors::allow(["https://a.example/"]).is_err());
+    let bad_header = new_app(&db).path_cors(
+        "/x",
+        Cors::allow(["*"]).unwrap().allow_headers(["bad header"]),
+    );
+    assert!(
+        bad_header
+            .router()
+            .expect_err("refused")
+            .to_string()
+            .contains("not a header name")
+    );
+    let bad_path = new_app(&db).path_cors("api", Cors::deny());
+    assert!(
+        bad_path
+            .router()
+            .expect_err("refused")
+            .to_string()
+            .contains("start with `/`")
+    );
 }
 
 #[tokio::test]
