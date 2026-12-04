@@ -820,7 +820,7 @@ pub(crate) async fn login(
     state.auth.issue(&user.username, &user.password_hash)
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -1375,6 +1375,17 @@ impl Session {
     /// Whether the login is recent enough to stand in for typing the password again.
     pub(crate) fn is_fresh(&self) -> bool {
         unix_now().saturating_sub(self.issued_at) <= FRESH_LOGIN_SECS
+    }
+
+    /// Whether this account has the permission `name` on `model` (see
+    /// [`CurrentUser::has_permission`]).
+    pub(crate) fn has_permission(&self, model: &str, name: &str) -> bool {
+        permitted(&self.access, self.read_only, model, name)
+    }
+
+    /// Refuses the request unless this account has the permission `name` on `model`.
+    pub(crate) fn require_permission(&self, model: &str, name: &str) -> Result<(), AdminError> {
+        require_permission(&self.access, self.read_only, model, name)
     }
 
     /// Whether this account may do `action` on `model`.

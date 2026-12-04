@@ -62,7 +62,10 @@ input[type=file] { padding: 8px; min-height: 44px; }
     <h1>{% if id is none %}Add to {{ model.label }}{% else %}{{ model.label }} <span class="num">#{{ id }}</span>{% endif %}</h1>
     <p class="sub">{% if id is none %}A new record.{% elif locked %}Read only.{% else %}Edit the fields and save.{% endif %}</p>
   </div>
-  {% if history and id is not none %}<div class="head-actions"><a class="btn" href="{{ base }}/{{ model.slug }}/{{ id|urlencode }}/history"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>History</a></div>{% endif %}
+  {% if (history and id is not none) or record_actions %}<div class="head-actions">
+    {% for a in record_actions %}{% if a.asks %}<a class="btn{% if a.danger %} danger{% endif %}" href="{{ base }}/{{ model.slug }}/actions/{{ a.name|urlencode }}?id={{ id|urlencode }}">{{ a.label }}</a>{% else %}<form method="post" action="{{ base }}/{{ model.slug }}/actions/{{ a.name|urlencode }}" class="inline-form"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="ids" value="{{ id }}"><input type="hidden" name="record" value="{{ id }}"><button class="btn{% if a.danger %} danger{% endif %}" type="submit">{{ a.label }}</button></form>{% endif %}{% endfor %}
+    {% if history and id is not none %}<a class="btn" href="{{ base }}/{{ model.slug }}/{{ id|urlencode }}/history"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>History</a>{% endif %}
+  </div>{% endif %}
 </div>
 
 {% if locked %}<div class="alert info" role="note"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg><span>You can view this record, but your account cannot change it.</span></div>{% endif %}

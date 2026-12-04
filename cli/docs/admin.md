@@ -69,6 +69,57 @@ ModelOptions::new().action("archive", "Archive", move |ids| {
 
 Actions need the change permission, and at most 1000 rows are done at a time.
 
+## Actions with a page of their own
+
+`add_action(ModelAction::new(...))` adds an action that can do more: ask for values, ask
+for confirmation, run on one record from its page or on the whole model from the list, need
+a permission of its own, and answer with a message or a page of results.
+
+```rust
+ModelOptions::new()
+    .permission("refund", "Refund invoices")
+    .add_action(
+        ModelAction::new("refund", "Refund", move |ctx| {
+            let db = db.clone();
+            async move {
+                let amount: Decimal = ctx.parse("amount")?;
+                for id in ctx.ids() {
+                    billing::refund(&db, id, amount, ctx.value("reason"), ctx.username()).await?;
+                }
+                Ok(ActionOutcome::message(format!("Refunded {} invoices.", ctx.ids().len())))
+            }
+        })
+        .on_record()                    // a button on each invoice's page
+        .on_selected()                  // and for the rows ticked on the list
+        .permission("refund")           // instead of `change`
+        .field(ActionField::decimal("amount", "Amount").required())
+        .field(ActionField::long_text("reason", "Reason"))
+        .confirm("Refund the customer? This cannot be undone.")
+        .danger(),                      // a red button
+    )
+```
+
+- **Where it is offered:** for the rows selected on the list (the default), `on_record()` as
+  a button on each record's page, `on_list()` as a button above the list for no record in
+  particular (an import, a sweep). Call several to offer it in several places.
+- **What it asks first:** `field(...)` adds a value to fill in: `ActionField::text`,
+  `long_text`, `integer`, `decimal`, `boolean` and `choice`, each optionally `required()`,
+  with a `hint` and a `default`. `confirm(question)` asks a question. Either gives the
+  action a page of its own, listing the records it will run on; otherwise the button runs it
+  at once.
+- **Who may run it:** the account needs `permission(name)` on the model: `change` by
+  default, any of the four actions, or one of the model's own (see
+  [Permissions of your own](accounts.md#permissions-of-your-own)). Others don't see it, and
+  are refused if they try.
+- **What it runs with:** `ctx.ids()`, the values with `ctx.value(name)` or
+  `ctx.parse::<T>(name)`, and who asked with `ctx.username()` and `ctx.actor()`
+  (`acting_user()` works too, so save hooks know).
+- **What it answers:** `ActionOutcome::done()` for the usual "Refund: done for 2 records.",
+  `ActionOutcome::message(text)` for your own, or `ActionOutcome::show(title)` with
+  `.text(...)` and `.value(label, value)` for a page of results, each value with a Copy
+  button. That page is not kept anywhere, which suits what must be seen once, such as a new
+  key. Returning `AdminError::BadInput` shows the action's page again with the message.
+
 ## Forms
 
 - Buttons appear only for what the account may do; a record it cannot change opens

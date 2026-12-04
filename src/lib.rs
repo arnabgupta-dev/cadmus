@@ -38,6 +38,7 @@ mod access;
 mod account_api;
 mod accounts;
 mod acting;
+mod actions;
 mod api;
 mod app;
 pub mod audit;
@@ -77,6 +78,7 @@ use std::sync::Arc;
 
 pub use access::{Access, Action};
 pub use acting::{Actor, Via, act_as, acting_user};
+pub use actions::{ActionContext, ActionField, ActionOutcome, ModelAction};
 pub use app::{App, CommandContext};
 pub use audit::AuditEntry;
 pub use auth::{
@@ -113,12 +115,17 @@ pub use users::{
 };
 
 /// Template names and their built-in sources.
-const TEMPLATES: [(&str, &str); 19] = [
+const TEMPLATES: [(&str, &str); 21] = [
     ("base.html", include_str!("../templates/base.html")),
     ("login.html", include_str!("../templates/login.html")),
     ("index.html", include_str!("../templates/index.html")),
     ("list.html", include_str!("../templates/list.html")),
     ("form.html", include_str!("../templates/form.html")),
+    ("action.html", include_str!("../templates/action.html")),
+    (
+        "action_result.html",
+        include_str!("../templates/action_result.html"),
+    ),
     ("error.html", include_str!("../templates/error.html")),
     ("home.html", include_str!("../templates/home.html")),
     (
@@ -621,6 +628,56 @@ fn check_actions(resource: &dyn Resource) -> Result<(), AdminError> {
                 return Err(error(format!(
                     "`{field}` is not a column the admin can edit"
                 )));
+            }
+        }
+    }
+    let options = resource.options();
+    for (i, action) in options.model_actions.iter().enumerate() {
+        let error = |message: String| {
+            AdminError::Config(format!(
+                "model `{slug}`, action `{}`: {message}",
+                action.name
+            ))
+        };
+        let valid = !action.name.is_empty()
+            && action
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+        if !valid || action.name == "delete" {
+            return Err(error(
+                "names use letters, digits, `_` and `-`, and `delete` is built in".into(),
+            ));
+        }
+        if actions.iter().any(|other| other.name == action.name)
+            || options.model_actions[..i]
+                .iter()
+                .any(|other| other.name == action.name)
+        {
+            return Err(error("listed twice".into()));
+        }
+        let known = Action::parse(&action.permission).is_some()
+            || options
+                .permissions
+                .iter()
+                .any(|(name, _)| *name == action.permission);
+        if !known {
+            return Err(error(format!(
+                "needs the permission `{}`, which the model does not have; add it with \
+                 ModelOptions::permission",
+                action.permission
+            )));
+        }
+        for (j, field) in action.fields.iter().enumerate() {
+            let reserved = matches!(field.name.as_str(), "ids" | "back" | "record" | "_csrf");
+            if field.name.is_empty() || reserved {
+                return Err(error(format!(
+                    "field `{}`: `ids`, `back`, `record` and `_csrf` are taken",
+                    field.name
+                )));
+            }
+            if action.fields[..j].iter().any(|f| f.name == field.name) {
+                return Err(error(format!("field `{}` is listed twice", field.name)));
             }
         }
     }

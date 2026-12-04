@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}{{ result.title }} · {{ model.label }} · {{ site.site_title }}{% endblock %}
+{% block crumbs %}<a href="{{ base }}/">Dashboard</a><span class="sep">/</span><a href="{{ base }}/{{ model.slug }}">{{ model.label }}</a><span class="sep">/</span><span class="here">{{ action }}</span>{% endblock %}
+{% block head %}
+<style>
+.result { max-width: 760px; display: grid; gap: 14px; }
+.result > * { min-width: 0; }
+.result .value { display: grid; gap: 6px; }
+.result .secret { display: block; padding: 12px 14px; border-radius: var(--r-sm); background: var(--sunken); overflow-wrap: anywhere; user-select: all; font-size: .95rem; }
+.result .value-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ result.title }}</h1>{% if result["values"] %}<p class="sub"><strong>Shown only now:</strong> it is not kept, so copy what you need before leaving this page.</p>{% endif %}</div></div>
+<section class="panel panel-pad result" aria-label="{{ result.title }}">
+  {% for p in result.paragraphs %}<p>{{ p }}</p>{% endfor %}
+  {% for v in result["values"] %}
+  <div class="value">
+    <div class="value-head"><strong>{{ v[0] }}</strong><button class="btn mini" type="button" data-copy="v-{{ loop.index }}">Copy</button></div>
+    <code class="secret" id="v-{{ loop.index }}">{{ v[1] }}</code>
+  </div>
+  {% endfor %}
+  <div><a class="btn primary" href="{{ back }}">Done</a></div>
+</section>
+{% endblock %}
+{% block scripts %}<script nonce="{{ csp_nonce }}">
+document.querySelectorAll("[data-copy]").forEach(function (b) {
+  b.addEventListener("click", function () {
+    navigator.clipboard.writeText(document.getElementById(b.getAttribute("data-copy")).textContent).then(function () { b.textContent = "Copied"; });
+  });
+});
+</script>{% endblock %}

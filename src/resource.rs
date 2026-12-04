@@ -169,6 +169,8 @@ pub struct ModelOptions {
     pub(crate) inlines: Vec<Inline>,
     /// Permissions of the model's own: name and label.
     pub(crate) permissions: Vec<(String, String)>,
+    /// Actions with pages of their own, on rows, records or the list.
+    pub(crate) model_actions: Vec<crate::actions::ModelAction>,
 }
 
 /// Rows of another model that point to a record, edited in a table inside the record's form,
@@ -478,6 +480,16 @@ impl ModelOptions {
             label: label.into(),
             kind: ActionKind::Custom(run),
         });
+        self
+    }
+
+    /// Adds an action of the admin that runs your code: on the rows selected on the list
+    /// page, as a button on each record's page, or as a button on the list page, with a form
+    /// or a question first, a permission it needs, and a message or a page of results after.
+    /// See [`crate::ModelAction`].
+    #[must_use]
+    pub fn add_action(mut self, action: crate::actions::ModelAction) -> Self {
+        self.model_actions.push(action);
         self
     }
 

@@ -26,6 +26,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   given on the account and group forms, checked with `CurrentUser::has_permission` and
   `require_permission`. `Access` has `grant_permission` and `has_permission`. See
   [Permissions of your own](accounts.md#permissions-of-your-own).
+- **Actions with a page of their own**: `ModelOptions::add_action(ModelAction::new(...))`,
+  with fields, a confirmation, a permission, buttons on records and above the list, and a
+  message or a page of results. `action` and `set_action` work as before. See
+  [Actions with a page of their own](admin.md#actions-with-a-page-of-their-own).
 - `Settings` and `AuthSettings` have new fields, so build them with `..Default::default()`.
 
 ## 0.4

@@ -204,6 +204,7 @@ app.model::<post::Entity>(
 | `permission(name, label)` | a permission of the model's own beyond view, add, change and delete; see [Permissions of your own](accounts.md#permissions-of-your-own) |
 | `set_action(name, label, field, value)` | a bulk action setting a field on the selected rows |
 | `action(name, label, \|ids\| async move { ... })` | a bulk action running your own code with the selected ids |
+| `add_action(ModelAction::new(...))` | an action with fields, a confirmation, a permission, on records or the list; see [Actions with a page of their own](admin.md#actions-with-a-page-of-their-own) |
 | `read_only()` | nobody may add, change or delete rows through the admin or the API, superusers included; see [Read-only models and locked rows](#read-only-models-and-locked-rows) |
 | `locked_when(\|row\| ...)` | rows for which the test holds can no longer be changed or deleted, by anyone |
 | `check(name, condition)` | a check constraint the database keeps; see [Rules the database keeps](#rules-the-database-keeps) |

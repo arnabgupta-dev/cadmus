@@ -245,6 +245,9 @@ desktops, has light and dark themes, and shows each account only what it may do.
   `set_action(name, label, column, value)` adds an action that sets a column on every
   selected row; `action(name, label, |ids| async move { ... })` runs your own code with the
   selected ids. Both need the change permission; at most 1000 rows at a time.
+  `add_action(ModelAction::new(...))` does more: fields to fill in, a confirmation, a button
+  on each record's page or above the list, a permission of its own, and a message or a page
+  of results (see [The admin site](cli/docs/admin.md#actions-with-a-page-of-their-own)).
 - **Forms:** buttons appear only for what the account may do, a record it cannot change opens
   read-only, and deleting asks for confirmation. Links to other models are dropdowns, and file
   fields have a file picker with a preview for images.

@@ -25,6 +25,7 @@ use crate::resource::{
     Row, WriteMode,
 };
 
+pub(crate) mod actions;
 pub(crate) mod inlines;
 
 type Shared = State<Arc<AdminState>>;
@@ -61,6 +62,10 @@ pub(crate) fn router(state: Arc<AdminState>) -> Router {
             get(new_form).post(create).layer(limit),
         )
         .route(&format!("{b}/{{model}}/bulk"), post(bulk))
+        .route(
+            &format!("{b}/{{model}}/actions/{{name}}"),
+            get(actions::show).post(actions::submit),
+        )
         .route(&format!("{b}/{{model}}/_choices"), get(choices))
         .route(
             &format!("{b}/{{model}}/{{id}}"),
@@ -627,6 +632,9 @@ pub(crate) struct ListParams {
     /// What just happened, from a redirect after a change; see [`notice_text`].
     #[serde(default)]
     pub(crate) notice: Option<String>,
+    /// What an action said it did, sealed (see [`actions::opened_message`]).
+    #[serde(default)]
+    pub(crate) message: Option<String>,
     /// The bulk action just done, how many rows it did, and how many failed.
     #[serde(default)]
     pub(crate) done: Option<String>,
@@ -675,8 +683,8 @@ pub(crate) fn notice_text(code: Option<&str>) -> Option<&'static str> {
 }
 
 /// Query parameters of a list that are not filters.
-const LIST_PARAMS: [&str; 8] = [
-    "page", "per_page", "q", "sort", "notice", "done", "n", "failed",
+const LIST_PARAMS: [&str; 9] = [
+    "page", "per_page", "q", "sort", "notice", "done", "n", "failed", "message",
 ];
 /// The choice in a filter's dropdown that means "empty".
 const NULL_CHOICE: &str = "__null";
@@ -1377,8 +1385,10 @@ async fn list(
             can_change => session.can(&model, Action::Change),
             columns => Value::from(Serde(&heads)),
             sort,
-            notice => bulk_message(resource, &params)
+            notice => actions::opened_message(&state, params.message.as_deref())
+                .or_else(|| bulk_message(resource, &params))
                 .or_else(|| notice_text(params.notice.as_deref()).map(str::to_owned)),
+            list_actions => Value::from(Serde(actions::buttons(resource, &session, |a| a.list))),
             rows => Value::from(Serde(&rows)),
             total => page.total,
             page => query.page + 1,
@@ -1905,6 +1915,7 @@ async fn related_lists(
     Ok(lists)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn render_form(
     state: &AdminState,
     session: &Session,
@@ -1913,6 +1924,7 @@ async fn render_form(
     row: Option<&Row>,
     error: Option<String>,
     echo: Option<&inlines::Echo>,
+    notice: Option<String>,
 ) -> Result<Html<String>, AdminError> {
     let fields = form_fields(state, session, resource, row, id.is_none()).await?;
     let links = link_inputs(state, session, resource, row).await?;
@@ -1940,6 +1952,12 @@ async fn render_form(
             can_save,
             can_delete => session.can(resource.slug(), Action::Delete) && !locked,
             history => state.audit.is_some() && !resource.options().not_audited,
+            record_actions => Value::from(Serde(if id.is_some() {
+                actions::buttons(resource, session, |a| a.record)
+            } else {
+                Vec::new()
+            })),
+            notice,
             multipart => !resource.options().file_fields.is_empty(),
             // Loads the editor's script and styles.
             rich_text => visible_fields(resource).any(|f| f.kind == FieldKind::Html),
@@ -2045,7 +2063,7 @@ async fn new_form(
         })
         .collect();
     let row = (!start.is_empty()).then_some(&start);
-    render_form(&state, &session, resource, None, row, None, None).await
+    render_form(&state, &session, resource, None, row, None, None, None).await
 }
 
 /// Re-renders the form for errors the user can fix; passes everything else up.
@@ -2094,6 +2112,7 @@ async fn form_error(
         Some(&row),
         Some(message),
         Some(&echo),
+        None,
     )
     .await?;
     Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
@@ -2177,6 +2196,7 @@ async fn inline_outcome(
         Some(&row),
         Some(message),
         Some(&echo),
+        None,
     )
     .await?;
     Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
@@ -2297,10 +2317,18 @@ async fn file_content(
     uploads.respond(&found, params.inline.is_some()).await
 }
 
+#[derive(Deserialize)]
+struct EditParams {
+    /// What an action said it did, sealed (see [`actions::opened_message`]).
+    #[serde(default)]
+    message: Option<String>,
+}
+
 async fn edit_form(
     State(state): Shared,
     session: Session,
     Path((model, id)): Path<(String, String)>,
+    Query(params): Query<EditParams>,
 ) -> Result<Html<String>, AdminError> {
     let resource = state.resource(&model)?.as_ref();
     session.require(&model, Action::View)?;
@@ -2313,6 +2341,7 @@ async fn edit_form(
         Some(&row),
         None,
         None,
+        actions::opened_message(&state, params.message.as_deref()),
     )
     .await
 }
@@ -2392,6 +2421,14 @@ fn bulk_choices(resource: &dyn Resource, session: &Session) -> Vec<(String, Stri
                 .map(|a| (a.name.clone(), a.label.clone())),
         );
     }
+    choices.extend(
+        actions::offered(
+            resource,
+            session,
+            crate::actions::ModelAction::on_selected_rows,
+        )
+        .map(|a| (a.name.clone(), a.label.clone())),
+    );
     if session.can(slug, Action::Delete) {
         choices.push(("delete".to_owned(), "Delete selected".to_owned()));
     }
@@ -2402,7 +2439,12 @@ fn bulk_choices(resource: &dyn Resource, session: &Session) -> Vec<(String, Stri
 fn back_query(raw: &HashMap<String, String>) -> String {
     let mut pairs: Vec<(&String, &String)> = raw
         .iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "notice" | "done" | "n" | "failed" | "page"))
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "notice" | "done" | "n" | "failed" | "page" | "message"
+            )
+        })
         .collect();
     pairs.sort();
     let mut query = url::form_urlencoded::Serializer::new(String::new());
@@ -2474,7 +2516,10 @@ async fn bulk(
         for (key, value) in
             url::form_urlencoded::parse(value("back").unwrap_or_default().as_bytes())
         {
-            if !matches!(key.as_ref(), "notice" | "done" | "n" | "failed" | "page") {
+            if !matches!(
+                key.as_ref(),
+                "notice" | "done" | "n" | "failed" | "page" | "message"
+            ) {
                 query.append_pair(&key, &value);
             }
         }
@@ -2491,6 +2536,14 @@ async fn bulk(
         return Ok(Redirect::to(&target).into_response());
     }
 
+    if let Some(action) = resource
+        .options()
+        .model_actions
+        .iter()
+        .find(|a| a.name == name)
+    {
+        return actions::from_bulk(&state, &session, resource, action, ids, back).await;
+    }
     let (mut done, mut failed) = (0_u64, 0_u64);
     // Rows of other accounts are left out, as if they had not been picked.
     if owner_filter(resource, &session).is_some() {
