@@ -11,8 +11,8 @@ PostgreSQL server, sent the same requests by the same load generator. Every serv
 the same JSON and does the same work for each request: checks the login, loads the account,
 checks its permission, then counts and fetches rows.
 
-These numbers come from one machine and one run (4 December 2026, Cadmus 0.4 in development,
-commit `6d498a5`). They show how the servers compare with each other, not what your app will
+These numbers come from one machine and one run (4 December 2026, Cadmus 0.4.0, commit
+`8d799aa`). They show how the servers compare with each other, not what your app will
 do in production: run it on your own hardware (see [Run it yourself](#run-it-yourself)).
 The full report, with every setting and the raw results, is in the repository's
 `bench/results/` folder.
@@ -40,19 +40,14 @@ The most requests a second each server answered with 99% of them within 50 ms, f
 
 | Request | Cadmus | Express | Fastify | FastAPI |
 |---|---:|---:|---:|---:|
-| A route answering `hello` | 144,000 | 192,000 | 224,000 | 112,000 |
-| A page of 25 items (login token) | 15,000 | 14,000 | 14,000 | 3,000 |
-| One item (API key) | 30,000 | 32,000 | 36,000 | 5,500 |
-| The admin's list page (HTML) | 12,000 | 13,000 | 13,000 | 2,750 |
-| Adding an item | 32,000 | 28,000 | 30,000 | 5,000 |
+| A route answering `hello` | 208,000 | 192,000 | 208,000 | 112,000 |
+| A page of 25 items (login token) | 14,000 | 13,000 | 14,000 | 3,000 |
+| One item (API key) | 30,000 | 30,000 | 36,000 | 4,000 |
+| The admin's list page (HTML) | 12,000 | 13,000 | 13,000 | 2,500 |
+| Adding an item | 32,000 | 26,000 | 28,000 | 4,000 |
 
-At those rates, 99% of Cadmus's answers took 2 to 26 ms. For the requests that use the
-database, the Node.js servers' took 20 to 44 ms, and FastAPI's 25 to 50 ms.
-
-Cadmus's `hello` capacity varies the most between runs (144,000 to 208,000 a second
-today): the load generator opens connections in bursts, and past Cadmus's limit of 1000
-the newest wait until older ones have been idle for half a second. The others have no
-limit.
+At those rates, 99% of Cadmus's answers took 3 to 8 ms. For the requests that use the
+database, the Node.js servers' took 7 to 50 ms, and FastAPI's 32 to 45 ms.
 
 ## Latency at a steady rate
 
@@ -61,15 +56,15 @@ waits on a normal day. Lower is better.
 
 | Request | Rate | Cadmus | Express | Fastify | FastAPI |
 |---|---:|---:|---:|---:|---:|
-| `hello` | 2,000/s | 0.09 | 0.15 | 0.12 | 0.20 |
-| A page of 25 items | 500/s | 0.83 | 1.09 | 1.07 | 2.58 |
-| A filtered, sorted page | 500/s | 1.46 | 1.70 | 1.70 | 3.54 |
-| A text search over every item | 200/s | 4.92 | 9.22 | 9.29 | 11.86 |
-| One item (API key) | 500/s | 0.39 | 0.59 | 0.55 | 1.95 |
-| The admin's list page | 200/s | 1.20 | 1.25 | 1.18 | 2.37 |
-| Adding an item | 200/s | 0.85 | 0.92 | 0.88 | 1.80 |
-| Logging in (Argon2id) | 20/s | 14.3 | 16.6 | 17.0 | 15.7 |
-| `hello`, while 1,200 connections send headers that never end | 1,000/s | 0.11 | 0.12 | 0.10 | 0.18 |
+| `hello` | 2,000/s | 0.10 | 0.16 | 0.13 | 0.19 |
+| A page of 25 items | 500/s | 0.80 | 1.06 | 1.02 | 2.90 |
+| A filtered, sorted page | 500/s | 1.54 | 1.77 | 1.74 | 3.55 |
+| A text search over every item | 200/s | 5.32 | 9.22 | 8.53 | 11.94 |
+| One item (API key) | 500/s | 0.40 | 0.63 | 0.57 | 2.15 |
+| The admin's list page | 200/s | 1.35 | 1.14 | 1.05 | 2.51 |
+| Adding an item | 200/s | 0.97 | 1.04 | 0.74 | 2.16 |
+| Logging in (Argon2id) | 20/s | 14.8 | 17.8 | 16.5 | 16.4 |
+| `hello`, while 1,200 connections send headers that never end | 1,000/s | 0.10 | 0.14 | 0.11 | 0.18 |
 
 ## Memory
 
@@ -78,9 +73,9 @@ share (so memory the workers share is counted once):
 
 | | Cadmus | Express | Fastify | FastAPI |
 |---|---:|---:|---:|---:|
-| Peak memory | 38 MiB | 510–650 MiB | 630–840 MiB | 1,450 MiB |
+| Peak memory | 37 MiB | 530–650 MiB | 640–820 MiB | 1,450 MiB |
 
-Holding 1,200 slow connections took Cadmus to 66 MiB.
+Holding 1,200 slow connections took Cadmus to 55 MiB.
 
 ## Reading the numbers
 
@@ -89,16 +84,14 @@ Holding 1,200 slow connections took Cadmus to 66 MiB.
   other apps do only what the comparison needs.
 - **The admin page differs.** Cadmus's is its real admin, about 54 KB with navigation,
   filters and bulk actions; the others render a simple 8 KB page.
-- **Past capacity**, every server slows down, and none of them fails requests (Cadmus at
-  most 0.02%). Held at 16,000 page requests a second for ten seconds, past its capacity,
-  Cadmus kept answering 14,000 a second with no errors. The capacity search's own attempts
-  past the limit show less, as each starts while the last one's backlog is still being
-  answered.
-- **Slow clients**: at its connection limit (1000 by default), Cadmus closes connections
-  that send nothing, so 1,200 of them cannot shut out other clients; the others have no
-  limit and keep them all open.
-- **Runs vary.** FastAPI's capacity for adding an item ranged from 3,750 to 8,000 a second
-  across runs, and Cadmus's `hello` as above; the rest stayed within about 10%.
+- **Past capacity**, every server slows down, and none of them failed a request. Sent
+  more than it could handle, Cadmus kept answering at 89 to 100% of its capacity.
+- **Slow clients**: every server kept the 1,200 connections that never finish their
+  headers, and answered everyone else as quickly as usual. Cadmus holds up to 10,000
+  connections by default and closes the idle ones to make room past that; the others
+  have no limit.
+- **Runs vary.** Across today's runs most results stayed within about 10%; FastAPI's
+  capacity for adding an item ranged from 3,750 to 8,000 a second.
 - **One machine**: the load generator, the server and PostgreSQL share 24 CPU threads, so
   a server that uses less CPU leaves more for the database.
 

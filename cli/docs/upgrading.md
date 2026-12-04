@@ -5,7 +5,7 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
-## 0.4 (in progress)
+## 0.4
 
 - Faster under load:
   - **Database pools** made by `App::from_env` and `App::from_settings` no longer check
