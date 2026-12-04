@@ -34,8 +34,10 @@ export SECRET_KEY=...
 - **Slow and silent connections:** a new connection has 30 seconds to send its first
   request's headers (`server.header_timeout`), and one kept open after a request is closed
   after 620 seconds without another (`server.idle_timeout`). At most 1000 connections are
-  open at once (`server.max_connections`); at the limit, idle ones are closed to make room.
-  A client sending nothing, or its headers a byte at a time, cannot hold connections.
+  open at once (`server.max_connections`); at the limit, connections with no request in
+  progress for half a second are closed to make room, and new ones wait for it, while busy
+  ones are left alone. A client sending nothing, or its headers a byte at a time, cannot hold
+  connections, and a burst of traffic slows down rather than failing.
 - **Request log:** one line per request with method, address, status and duration (the
   query string is left out, and so are tokens in paths, such as those of password reset links),
   and a request id on every line, sent back in `X-Request-Id`.

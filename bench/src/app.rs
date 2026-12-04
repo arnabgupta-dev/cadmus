@@ -55,7 +55,11 @@ pub fn bare() -> Router {
 /// If the database cannot be reached.
 pub async fn connect(url: &str, pool: u32) -> Result<DatabaseConnection, sea_orm::DbErr> {
     let mut options = ConnectOptions::new(url);
-    options.max_connections(pool).sqlx_logging(false);
+    // As Cadmus's own pools: only connections that sat unused are checked before use.
+    options
+        .max_connections(pool)
+        .sqlx_logging(false)
+        .test_before_acquire_if_idle_for(std::time::Duration::from_secs(30));
     Database::connect(options).await
 }
 

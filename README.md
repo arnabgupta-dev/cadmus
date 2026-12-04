@@ -878,8 +878,8 @@ A generated project is ready to run behind HTTPS as it is:
   (`server.request_timeout`; `None` for no limit). Uploads and downloads are exempt.
 - **Slow and silent connections:** a new connection has 30 seconds to send its first
   request's headers, one kept open after a request is closed after 620 idle seconds, and at
-  most 1000 are open at once, idle ones closed to make room (`server.header_timeout`,
-  `idle_timeout`, `max_connections`).
+  most 1000 are open at once, idle ones closed to make room while busy ones are left alone
+  (`server.header_timeout`, `idle_timeout`, `max_connections`).
 - **Request log:** one line per request with method, address, status and duration (the query
   string is left out, and so are tokens in paths, such as those of password reset links).
 - **Protective headers** on every admin and API response: no embedding in other sites, no

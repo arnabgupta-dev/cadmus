@@ -178,6 +178,7 @@ impl App {
         check_settings(&settings)?;
         let database = &settings.database;
         let mut options = ConnectOptions::new(database.url.clone());
+        check_idle_only(&mut options);
         if let Some(max) = database.max_connections {
             options.max_connections(max);
         }
@@ -584,8 +585,9 @@ impl App {
     }
 
     /// Most connections `serve` holds open at once (default 1000). At the limit, connections
-    /// kept open for later requests are closed (idle ones at once, the others after their
-    /// current request) to make room, and new ones wait until there is.
+    /// with no request in progress for half a second (kept open for later requests, or never
+    /// finishing one) are closed to make room; busy ones are left alone, and new connections
+    /// wait until there is room.
     ///
     /// Keep it below the number of files the process may open (`ulimit -n`, often 1024),
     /// less what the database pool and file uploads need.
@@ -2312,6 +2314,16 @@ fn init_logging(configured: Option<tracing::Level>) -> Result<(), AdminError> {
     Ok(())
 }
 
+/// How long a pooled connection may sit unused before it is checked (pinged) on its next use.
+pub(crate) const CHECK_IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Checks only connections that have sat unused for a while, rather than every connection
+/// on every use: a check is a round trip to the database, which would double the round trips
+/// of every query. Connections a server, proxy or firewall dropped are idle ones.
+fn check_idle_only(options: &mut ConnectOptions) {
+    options.test_before_acquire_if_idle_for(CHECK_IDLE_AFTER);
+}
+
 /// Connection-pool settings from the environment.
 fn pool_options(url: String) -> Result<ConnectOptions, AdminError> {
     let number = |key: &str| -> Result<Option<u64>, AdminError> {
@@ -2324,6 +2336,7 @@ fn pool_options(url: String) -> Result<ConnectOptions, AdminError> {
         }
     };
     let mut options = ConnectOptions::new(url);
+    check_idle_only(&mut options);
     if let Some(max) = number("DB_MAX_CONNECTIONS")? {
         options.max_connections(u32::try_from(max).unwrap_or(u32::MAX));
     }
@@ -2474,4 +2487,22 @@ fn read_password(from_stdin: bool) -> Result<String, AdminError> {
         });
     }
     Ok(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pools_check_only_connections_that_sat_unused() {
+        let options = pool_options("sqlite::memory:".into()).unwrap();
+        assert!(
+            !options.get_test_before_acquire(),
+            "no round trip before every query"
+        );
+        assert_eq!(
+            options.get_test_before_acquire_if_idle_for(),
+            Some(CHECK_IDLE_AFTER)
+        );
+    }
 }

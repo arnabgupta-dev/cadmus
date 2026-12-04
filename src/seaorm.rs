@@ -763,7 +763,17 @@ where
     async fn create(&self, input: &Input) -> Result<Option<Row>, AdminError> {
         let mut model = <E::ActiveModel as ActiveModelTrait>::default();
         self.apply_input(&mut model, input, true, WriteMode::Replace)?;
-        // One transaction, so a row is never left without the links it was saved with.
+        if self.options.many_to_many.is_empty() && !self.auditing() {
+            // One statement, which needs no transaction around it: that would be two more
+            // round trips to the database.
+            let saved = model.insert(&self.db).await.map_err(db_error)?;
+            return match self.pk.and_then(|i| id_text(&saved.get(self.columns[i]))) {
+                Some(id) => self.get(&id).await,
+                None => Ok(None),
+            };
+        }
+        // One transaction, so a row is never left without the links it was saved with, nor
+        // without its audit entry.
         let txn = self.db.begin().await?;
         let links = self.link_input(&txn, input).await?;
         let saved = model.insert(&txn).await.map_err(db_error)?;

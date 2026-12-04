@@ -430,6 +430,28 @@ pub trait UserStore: Send + Sync {
         Ok(self.find(username).await?.map(|_| Access::none()))
     }
 
+    /// The account named exactly `username`, and what it may do: [`UserStore::find`] and
+    /// [`UserStore::access`] together, as every authenticated request asks.
+    ///
+    /// The default asks [`UserStore::find`], then [`UserStore::access`]. Override it when the
+    /// store can answer both with one lookup.
+    ///
+    /// # Errors
+    /// Whatever the lookups fail with; the request is then answered with a `500`.
+    async fn find_with_access(
+        &self,
+        username: &str,
+    ) -> Result<Option<(AdminUser, Option<Access>)>, AdminError> {
+        let Some(user) = self.find(username).await? else {
+            return Ok(None);
+        };
+        if user.username != username {
+            return Ok(None);
+        }
+        let access = self.access(username).await?;
+        Ok(Some((user, access)))
+    }
+
     /// Called after each successful login with the account's username, e.g. to record the
     /// time. The default does nothing.
     ///
@@ -485,6 +507,26 @@ pub trait UserStore: Send + Sync {
     /// Whatever the store fails with; the request is then answered with a `500`.
     async fn api_key(&self, _digest: &str) -> Result<Option<ApiKeyOwner>, AdminError> {
         Ok(None)
+    }
+
+    /// The account owning the API key with this digest, and what it may do:
+    /// [`UserStore::api_key`] and [`UserStore::access`] together, as every request made with
+    /// a key asks.
+    ///
+    /// The default asks [`UserStore::api_key`], then [`UserStore::access`]. Override it when
+    /// the store can answer both with one lookup of the account.
+    ///
+    /// # Errors
+    /// Whatever the lookups fail with; the request is then answered with a `500`.
+    async fn api_key_with_access(
+        &self,
+        digest: &str,
+    ) -> Result<Option<(ApiKeyOwner, Option<Access>)>, AdminError> {
+        let Some(owner) = self.api_key(digest).await? else {
+            return Ok(None);
+        };
+        let access = self.access(&owner.username).await?;
+        Ok(Some((owner, access)))
     }
 }
 
@@ -1145,10 +1187,10 @@ impl Session {
         if state.ended_logins.is_ended(&claims.csrf) {
             return Ok(None);
         }
-        let Some(user) = state.users.find(&claims.sub).await? else {
+        let Some((user, access)) = state.users.find_with_access(&claims.sub).await? else {
             return Ok(None);
         };
-        // Compare usernames too: `find` may also accept an e-mail address.
+        // Compare usernames too: a store's `find` may also accept an e-mail address.
         if user.username != claims.sub
             || !constant_time_eq(
                 fingerprint(&user.password_hash).as_bytes(),
@@ -1157,7 +1199,7 @@ impl Session {
         {
             return Ok(None);
         }
-        Ok(state.users.access(&claims.sub).await?.map(|access| Self {
+        Ok(access.map(|access| Self {
             username: claims.sub,
             access: state.restrict(access),
             csrf: claims.csrf,
@@ -1202,27 +1244,30 @@ impl Session {
         let Some(digest) = api_key_digest(key) else {
             return Ok(None);
         };
-        let owner = match checked {
-            Some(checked) if checked.digest == digest => checked.owner.clone(),
-            _ => state.users.api_key(&digest).await?,
+        let found = match checked {
+            // Already looked up, for its own limits: only the permissions are left to read.
+            Some(checked) if checked.digest == digest => match checked.owner.clone() {
+                Some(owner) => {
+                    let access = state.users.access(&owner.username).await?;
+                    Some((owner, access))
+                }
+                None => None,
+            },
+            _ => state.users.api_key_with_access(&digest).await?,
         };
-        let Some(owner) = owner else {
+        let Some((owner, access)) = found else {
             return Ok(None);
         };
-        Ok(state
-            .users
-            .access(&owner.username)
-            .await?
-            .map(|access| Self {
-                username: owner.username,
-                access: state.restrict(access),
-                csrf: String::new(),
-                via_cookie: false,
-                issued_at: 0,
-                read_only: owner.read_only,
-                api_key: true,
-                data: None,
-            }))
+        Ok(access.map(|access| Self {
+            username: owner.username,
+            access: state.restrict(access),
+            csrf: String::new(),
+            via_cookie: false,
+            issued_at: 0,
+            read_only: owner.read_only,
+            api_key: true,
+            data: None,
+        }))
     }
 
     /// The session carried by the admin cookie, if there is a valid one.

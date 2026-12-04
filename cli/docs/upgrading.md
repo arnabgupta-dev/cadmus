@@ -7,6 +7,24 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 
 ## 0.4 (in progress)
 
+- Faster under load:
+  - **Database pools** made by `App::from_env` and `App::from_settings` no longer check
+    (ping) a connection every time a query takes one; only connections that sat unused for
+    30 seconds are checked. That was a round trip to the database before every query.
+    Building `App::new` with a `DatabaseConnection` of your own? Do the same with
+    `ConnectOptions::test_before_acquire_if_idle_for(Duration::from_secs(30))`.
+  - **Logged-in requests**, with a login token, the admin's cookie or an API key, read the
+    account once rather than twice. `UserStore` has two new methods, `find_with_access` and
+    `api_key_with_access`, which the built-in store answers with one lookup. Their defaults
+    ask `find` (or `api_key`), then `access`, as before, so stores of your own need no
+    change; override them to answer both with one lookup.
+  - **Adding a record** to a model with no many-to-many fields, with the audit log off, is
+    one `INSERT` without a transaction around it, which was two more round trips.
+  - **At the connection limit** (`server.max_connections`), only connections with no
+    request in progress for half a second are closed to make room, and new connections wait
+    until there is room. Before, every open connection was asked to close, busy ones after
+    their current request, so a burst of traffic past the limit made clients' next requests
+    fail; now it slows down instead.
 - New: the audit log, `App::audit_log()`: who changed what and when, with a History page per
   record, an Audit log page for superusers and `GET /api/<model>/<id>/history`; see
   [Audit log](audit-log.md). `migrate` adds its table once it is on. `ModelOptions` has a

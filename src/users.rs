@@ -481,6 +481,64 @@ impl UserStore for DbUserStore {
     }
 
     async fn api_key(&self, digest: &str) -> Result<Option<ApiKeyOwner>, AdminError> {
+        Ok(self.key_owner(digest).await?.map(|(owner, _)| owner))
+    }
+
+    /// One lookup of the key's account, rather than one for each half.
+    async fn api_key_with_access(
+        &self,
+        digest: &str,
+    ) -> Result<Option<(ApiKeyOwner, Option<Access>)>, AdminError> {
+        let Some((owner, account)) = self.key_owner(digest).await? else {
+            return Ok(None);
+        };
+        let access = if account.is_active {
+            Some(self.access_of(&account).await?)
+        } else {
+            None
+        };
+        Ok(Some((owner, access)))
+    }
+
+    /// Read on every request, so a change to an account takes effect at once: a deactivated
+    /// or deleted account is locked out even while its token is still valid.
+    async fn access(&self, username: &str) -> Result<Option<Access>, AdminError> {
+        let account = find_account(&self.db, username).await?;
+        match account.filter(|a| a.is_active) {
+            Some(account) => Ok(Some(self.access_of(&account).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// One lookup of the account, rather than one for each half.
+    async fn find_with_access(
+        &self,
+        username: &str,
+    ) -> Result<Option<(AdminUser, Option<Access>)>, AdminError> {
+        let Some(account) = find_account(&self.db, username)
+            .await?
+            .filter(|a| a.is_active)
+        else {
+            return Ok(None);
+        };
+        let access = self.access_of(&account).await?;
+        Ok(Some((
+            AdminUser {
+                username: account.username,
+                password_hash: account.password_hash,
+                totp_secret: account.totp_secret,
+            },
+            Some(access),
+        )))
+    }
+}
+
+impl DbUserStore {
+    /// The key with this digest, if it exists and has not expired, and its account.
+    async fn key_owner(
+        &self,
+        digest: &str,
+    ) -> Result<Option<(ApiKeyOwner, user::Model)>, AdminError> {
         let Some(key) = api_key::Entity::find()
             .filter(api_key::Column::Digest.eq(digest))
             .one(&self.db)
@@ -506,22 +564,15 @@ impl UserStore for DbUserStore {
                 .exec(&self.db)
                 .await?;
         }
-        Ok(Some(ApiKeyOwner {
-            username: account.username,
+        let owner = ApiKeyOwner {
+            username: account.username.clone(),
             read_only: key.read_only,
-        }))
+        };
+        Ok(Some((owner, account)))
     }
 
-    /// Read on every request, so a change to an account takes effect at once: a deactivated
-    /// or deleted account is locked out even while its token is still valid.
-    async fn access(&self, username: &str) -> Result<Option<Access>, AdminError> {
-        let account = user::Entity::find()
-            .filter(user::Column::Username.eq(username))
-            .one(&self.db)
-            .await?;
-        let Some(account) = account.filter(|a| a.is_active) else {
-            return Ok(None);
-        };
+    /// What an active account may do.
+    async fn access_of(&self, account: &user::Model) -> Result<Access, AdminError> {
         let access = if account.is_superuser {
             Access::superuser()
         } else {
@@ -538,11 +589,11 @@ impl UserStore for DbUserStore {
             }
         };
         // Accounts that are not staff log in through the API only.
-        Ok(Some(if account.is_staff {
+        Ok(if account.is_staff {
             access
         } else {
             access.api_only()
-        }))
+        })
     }
 }
 

@@ -8,7 +8,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -38,13 +38,34 @@ pub(crate) struct Limits {
 /// How often the log says that the connection limit was reached, at most.
 const FULL_WARNING_EVERY: Duration = Duration::from_secs(60);
 
+/// At the connection limit, how long a connection must have sat without a request in progress
+/// before it is closed to make room. A client between two requests on a kept-alive connection
+/// is idle for far less; closing its connection just as it sends the next request would fail
+/// that request.
+const IDLE_ENOUGH: Duration = Duration::from_millis(500);
+
+/// While the server is full, how often it looks again for connections idle enough to close.
+const FULL_RECHECK: Duration = Duration::from_millis(100);
+
+/// What the server asks of its connections.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Close {
+    /// Nothing yet.
+    No,
+    /// The server is full: close if idle for [`IDLE_ENOUGH`]. Sent again while it stays full.
+    IfIdle,
+    /// Shutting down: close once the request in progress, if any, is answered.
+    All,
+}
+
 /// Serves `router` on `listener` until `shutdown` finishes, then waits for the requests in
 /// progress, for at most `limits.shutdown_timeout`; connections still open then are closed.
 ///
-/// At the connection limit, open connections are asked to close once their current request
-/// is answered, idle ones at once, so that connections kept open for later requests do not
-/// keep new clients out. Handlers see each connection's address as
-/// `ConnectInfo<SocketAddr>`.
+/// At the connection limit, connections that have had no request in progress for a moment,
+/// such as ones kept open for later requests or ones that never finish sending one, are closed
+/// so that they do not keep new clients out. Busy connections are left alone: if every
+/// connection is busy, new clients wait to be accepted, rather than anyone's request failing.
+/// Handlers see each connection's address as `ConnectInfo<SocketAddr>`.
 pub(crate) async fn serve(
     listener: TcpListener,
     router: Router,
@@ -52,13 +73,12 @@ pub(crate) async fn serve(
     shutdown: impl Future<Output = ()>,
 ) {
     let permits = Arc::new(Semaphore::new(limits.max as usize));
-    // A change asks every connection to close when it is next idle.
-    let (close, _) = watch::channel(());
+    let (close, _) = watch::channel(Close::No);
     // A change closes every connection at once, whatever it is doing.
     let (kill, _) = watch::channel(());
     let mut shutdown = pin!(shutdown);
     let mut warned: Option<Instant> = None;
-    loop {
+    'accept: loop {
         let permit = match Arc::clone(&permits).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
@@ -69,14 +89,20 @@ pub(crate) async fn serve(
                     );
                     warned = Some(Instant::now());
                 }
-                close.send_replace(());
-                tokio::select! {
-                    permit = Arc::clone(&permits).acquire_owned() => match permit {
-                        Ok(permit) => permit,
-                        // Never closed.
-                        Err(_) => break,
-                    },
-                    () = &mut shutdown => break,
+                // Ask again and again: connections busy now may be idle a moment later.
+                let mut recheck = tokio::time::interval(FULL_RECHECK);
+                loop {
+                    tokio::select! {
+                        permit = Arc::clone(&permits).acquire_owned() => match permit {
+                            Ok(permit) => break permit,
+                            // Never closed.
+                            Err(_) => break 'accept,
+                        },
+                        _ = recheck.tick() => {
+                            close.send_replace(Close::IfIdle);
+                        }
+                        () = &mut shutdown => break 'accept,
+                    }
                 }
             }
         };
@@ -101,7 +127,7 @@ pub(crate) async fn serve(
         ));
     }
     drop(listener);
-    close.send_replace(());
+    close.send_replace(Close::All);
     // Each connection holds a permit until it closes: all of them back means all are done.
     let all_closed = permits.acquire_many(limits.max);
     let Some(deadline) = limits.shutdown_timeout else {
@@ -122,26 +148,85 @@ pub(crate) async fn serve(
     }
 }
 
+/// What a connection is doing, as its requests come and go.
+struct Activity {
+    /// When the connection opened.
+    opened: Instant,
+    /// Requests in progress (more than one only with HTTP/2).
+    busy: AtomicU32,
+    /// Requests seen so far.
+    requests: AtomicU64,
+    /// When the last request in progress was answered, in milliseconds since `opened`.
+    last_done_ms: AtomicU64,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            opened: Instant::now(),
+            busy: AtomicU32::new(0),
+            requests: AtomicU64::new(0),
+            last_done_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.opened.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Whether no request is in progress and none was for [`IDLE_ENOUGH`].
+    fn idle_enough(&self) -> bool {
+        let idle_ms = self
+            .now_ms()
+            .saturating_sub(self.last_done_ms.load(Ordering::Acquire));
+        self.busy.load(Ordering::Acquire) == 0 && u128::from(idle_ms) >= IDLE_ENOUGH.as_millis()
+    }
+}
+
+/// Marks a request in progress until dropped, when the response is ready.
+struct InProgress(Arc<Activity>);
+
+impl InProgress {
+    fn start(activity: &Arc<Activity>) -> Self {
+        activity.requests.fetch_add(1, Ordering::AcqRel);
+        activity.busy.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(activity))
+    }
+}
+
+impl Drop for InProgress {
+    fn drop(&mut self) {
+        self.0
+            .last_done_ms
+            .store(self.0.now_ms(), Ordering::Release);
+        self.0.busy.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Serves one connection, holding `permit` until it closes.
 async fn connection(
     stream: TcpStream,
     address: SocketAddr,
     router: Router,
     limits: Limits,
-    mut close: watch::Receiver<()>,
+    mut close: watch::Receiver<Close>,
     mut kill: watch::Receiver<()>,
     permit: OwnedSemaphorePermit,
 ) {
-    let started = Arc::new(AtomicBool::new(false));
+    let activity = Arc::new(Activity::new());
     let service = {
-        let started = Arc::clone(&started);
+        let activity = Arc::clone(&activity);
         hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
-            started.store(true, Ordering::Relaxed);
+            let in_progress = InProgress::start(&activity);
             let mut request = request.map(Body::new);
             request.extensions_mut().insert(ConnectInfo(address));
             // A router is always ready, so it can be called without waiting.
             let mut router = router.clone();
-            async move { Ok::<_, Infallible>(router.call(request).await.unwrap_or_else(|e| match e {})) }
+            async move {
+                let response = router.call(request).await.unwrap_or_else(|e| match e {});
+                drop(in_progress);
+                Ok::<_, Infallible>(response)
+            }
         })
     };
 
@@ -172,16 +257,19 @@ async fn connection(
                 break;
             }
             _ = close.changed(), if !closing => {
-                closing = true;
-                conn.as_mut().graceful_shutdown();
+                let asked = *close.borrow_and_update();
+                if asked == Close::All || (asked == Close::IfIdle && activity.idle_enough()) {
+                    closing = true;
+                    conn.as_mut().graceful_shutdown();
+                }
             }
             _ = kill.changed() => {
                 tracing::debug!(%address, "connection closed at the shutdown deadline");
                 break;
             }
-            () = &mut first_request, if !started.load(Ordering::Relaxed) => {
+            () = &mut first_request, if activity.requests.load(Ordering::Acquire) == 0 => {
                 // The headers may have arrived just now.
-                if !started.load(Ordering::Relaxed) {
+                if activity.requests.load(Ordering::Acquire) == 0 {
                     tracing::debug!(%address, "no request in time: connection closed");
                     break;
                 }
@@ -359,6 +447,52 @@ mod tests {
         );
         assert!(closed_within(&mut kept, Duration::from_secs(1)).await);
         assert!(closed_within(&mut silent, Duration::from_secs(1)).await);
+    }
+
+    #[tokio::test]
+    async fn at_the_limit_busy_and_just_used_connections_stay_open() {
+        let (address, _stop, _server) = start(limits(3, 60_000, 60_000)).await;
+
+        // One idle for longer than a moment, one in the middle of a request, one answered
+        // just now.
+        let mut idle = TcpStream::connect(address).await.unwrap();
+        idle.write_all(REQUEST).await.unwrap();
+        assert!(response(&mut idle).await.is_some());
+        tokio::time::sleep(IDLE_ENOUGH + Duration::from_millis(200)).await;
+        let mut busy = TcpStream::connect(address).await.unwrap();
+        busy.write_all(b"GET /slow HTTP/1.1\r\nhost: test\r\n\r\n")
+            .await
+            .unwrap();
+        let mut recent = TcpStream::connect(address).await.unwrap();
+        recent.write_all(REQUEST).await.unwrap();
+        assert!(response(&mut recent).await.is_some());
+
+        let mut newcomer = TcpStream::connect(address).await.unwrap();
+        newcomer.write_all(REQUEST).await.unwrap();
+        assert!(response(&mut newcomer).await.unwrap().ends_with("hello"));
+
+        // The idle one made room; the busy one is answered and the recent one still serves.
+        assert!(closed_within(&mut idle, Duration::from_secs(1)).await);
+        assert!(response(&mut busy).await.unwrap().ends_with("finally"));
+        recent.write_all(REQUEST).await.unwrap();
+        assert!(response(&mut recent).await.unwrap().ends_with("hello"));
+    }
+
+    #[tokio::test]
+    async fn at_the_limit_with_every_connection_busy_new_clients_wait() {
+        let (address, _stop, _server) = start(limits(1, 60_000, 60_000)).await;
+        let mut busy = TcpStream::connect(address).await.unwrap();
+        busy.write_all(b"GET /slow HTTP/1.1\r\nhost: test\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // The newcomer is answered once the busy connection has finished and sat idle, and
+        // the busy request is not cut off for it.
+        let mut newcomer = TcpStream::connect(address).await.unwrap();
+        newcomer.write_all(REQUEST).await.unwrap();
+        assert!(response(&mut busy).await.unwrap().ends_with("finally"));
+        assert!(response(&mut newcomer).await.unwrap().ends_with("hello"));
     }
 
     #[tokio::test]
