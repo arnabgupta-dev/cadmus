@@ -33,6 +33,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - **Pages of your own in the admin** (`App::admin_page`) and a **dashboard** above the
   models (`App::dashboard`). See [Pages of your own](admin.md#pages-of-your-own). With a
   page added, no model may have the URL name `pages`.
+- **List columns of your own** (`ModelOptions::list_column`) and **filters of your own**
+  (`ModelOptions::custom_filter`). See [Columns of your own](admin.md#columns-of-your-own)
+  and [Filters of your own](admin.md#filters-of-your-own).
 - `Settings` and `AuthSettings` have new fields, so build them with `..Default::default()`.
 
 ## 0.4

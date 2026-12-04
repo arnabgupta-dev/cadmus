@@ -190,6 +190,8 @@ app.model::<post::Entity>(
 | `list_display([...])` | the columns on the list page (default: all visible fields) |
 | `search_fields([...])` | the text fields the search box looks in; also `?q=` in the API |
 | `list_filter([...])` | a filter dropdown per field above the list (see [The admin site](admin.md)) |
+| `list_column(ListColumn::new(...))` | a list column worked out from each row or page; see [Columns of your own](admin.md#columns-of-your-own) |
+| `custom_filter(ListFilter::new(...))` | a filter dropdown whose choices are conditions; see [Filters of your own](admin.md#filters-of-your-own) |
 | `readonly_fields([...])` | shown but not editable, in the admin and the API |
 | `hidden_fields([...])` | never shown or accepted, in the admin, the API or its documentation |
 | `write_only_fields([...])` | accepted but never shown or returned, such as another service's API key; see [Secrets](#secrets) |

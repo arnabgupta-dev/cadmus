@@ -689,7 +689,7 @@ pub(crate) fn notice_text(code: Option<&str>) -> Option<&'static str> {
 }
 
 /// Query parameters of a list that are not filters.
-const LIST_PARAMS: [&str; 9] = [
+pub(crate) const LIST_PARAMS: [&str; 9] = [
     "page", "per_page", "q", "sort", "notice", "done", "n", "failed", "message",
 ];
 /// The choice in a filter's dropdown that means "empty".
@@ -762,6 +762,25 @@ pub(crate) fn parse_filters(
             field: key.clone(),
             message,
         };
+        if let Some(custom) = resource
+            .options()
+            .custom_filters
+            .iter()
+            .find(|c| c.name == *key)
+        {
+            if custom.has_choice(value) {
+                filters.push(Filter {
+                    field: custom.name.clone(),
+                    op: FilterOp::Equal,
+                    value: value.to_owned(),
+                });
+            } else if strict {
+                let choices: Vec<&str> =
+                    custom.choices.iter().map(|(v, _, _)| v.as_str()).collect();
+                return Err(wrong(format!("must be one of: {}", choices.join(", "))));
+            }
+            continue;
+        }
         if suffix.is_empty() && resource.links().iter().any(|l| l.name == name) {
             filters.push(Filter {
                 field: name.to_owned(),
@@ -1179,6 +1198,22 @@ async fn filter_views(
             search,
         });
     }
+    for custom in &resource.options().custom_filters {
+        let mut options = vec![(String::new(), "All".to_owned())];
+        options.extend(
+            custom
+                .choices
+                .iter()
+                .map(|(value, label, _)| (value.clone(), label.clone())),
+        );
+        views.push(FilterView {
+            selected: raw.get(&custom.name).cloned().unwrap_or_default(),
+            label: custom.label.clone(),
+            param: custom.name.clone(),
+            options,
+            search: None,
+        });
+    }
     Ok(views)
 }
 
@@ -1232,8 +1267,27 @@ async fn list(
             })
         })
         .collect();
+    // Columns of the project's own, worked out from the rows.
+    let computed = &resource.options().list_columns;
+    let computed_columns: Vec<Field> = computed
+        .iter()
+        .map(|c| Field {
+            name: c.name.clone(),
+            label: c.label.clone(),
+            kind: FieldKind::Other,
+            nullable: true,
+            primary_key: false,
+            auto: false,
+            editable: false,
+            has_default: false,
+            reference: None,
+            choices: Vec::new(),
+        })
+        .collect();
     let columns: Vec<&Field> = if chosen.is_empty() {
-        visible_fields(resource).collect()
+        visible_fields(resource)
+            .chain(computed_columns.iter())
+            .collect()
     } else {
         // Keep the configured order; silently skip names that are hidden or unknown.
         chosen
@@ -1242,9 +1296,16 @@ async fn list(
                 visible_fields(resource)
                     .find(|f| &f.name == name)
                     .or_else(|| link_columns.iter().find(|f| &f.name == name))
+                    .or_else(|| computed_columns.iter().find(|f| &f.name == name))
             })
             .collect()
     };
+    let mut computed_texts: HashMap<&str, Vec<String>> = HashMap::new();
+    for column in computed {
+        if columns.iter().any(|f| f.name == column.name) {
+            computed_texts.insert(&column.name, column.compute(&page.rows).await?);
+        }
+    }
     let is_link = |f: &Field| links.iter().any(|l| l.name == f.name);
     // For each foreign-key column, the names of the rows this page points to: one query per
     // such column, however many rows are shown.
@@ -1283,13 +1344,22 @@ async fn list(
     let rows: Vec<ListRow> = page
         .rows
         .iter()
-        .map(|row| ListRow {
+        .enumerate()
+        .map(|(r, row)| ListRow {
             id: pk.map(|name| display(row.get(name))),
             cells: columns
                 .iter()
                 .zip(&names)
                 .zip(&files)
                 .map(|((f, names), files)| {
+                    if let Some(texts) = computed_texts.get(f.name.as_str()) {
+                        return ListCell {
+                            text: truncate(texts[r].clone()),
+                            link: None,
+                            flag: None,
+                            href: None,
+                        };
+                    }
                     let value = display(row.get(&f.name));
                     let value = if f.kind == FieldKind::Html {
                         crate::html::plain_text(&value)
@@ -1360,19 +1430,26 @@ async fn list(
     let heads: Vec<ColumnHead> = columns
         .iter()
         .map(|f| {
-            let active = (query.sort.as_deref() == Some(f.name.as_str()))
-                .then_some(if query.descending { "desc" } else { "asc" });
+            // A computed column orders by the column it names, if any.
+            let key = match computed.iter().find(|c| c.name == f.name) {
+                Some(column) => column.sort_by.as_deref(),
+                None => (!is_link(f)).then_some(f.name.as_str()),
+            };
+            let active = key
+                .filter(|key| query.sort.as_deref() == Some(*key))
+                .map(|_| if query.descending { "desc" } else { "asc" });
             // Lowest first, then highest first, then back to the default order.
-            let next = match active {
-                None => f.name.clone(),
-                Some("asc") => format!("-{}", f.name),
-                Some(_) => String::new(),
+            let next = match (key, active) {
+                (None, _) => String::new(),
+                (Some(key), None) => key.to_owned(),
+                (Some(key), Some("asc")) => format!("-{key}"),
+                (Some(_), Some(_)) => String::new(),
             };
             ColumnHead {
                 label: f.label.clone(),
                 active,
                 next,
-                sortable: !is_link(f),
+                sortable: key.is_some(),
             }
         })
         .collect();

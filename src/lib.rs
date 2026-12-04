@@ -44,6 +44,7 @@ mod app;
 pub mod audit;
 mod audit_admin;
 mod auth;
+mod columns;
 mod connections;
 mod docs;
 mod encryption;
@@ -86,6 +87,7 @@ pub use auth::{
     AdminUser, ApiKeyOwner, AuthConfig, AuthRequest, Authenticated, CurrentUser, EnvUserStore,
     UserStore, hash_password, hash_password_async, totp_uri, verify_totp,
 };
+pub use columns::{ListColumn, ListFilter};
 pub use docs::DocsConfig;
 pub use encryption::FieldCipher;
 pub use error::{AdminError, ApiError, ApiResult, ErrorFormat, ErrorReply};
@@ -565,6 +567,7 @@ impl AdminBuilder {
             check_file_fields(resource.as_ref(), self.uploads.is_some())?;
             check_rich_text(resource.as_ref())?;
             check_permissions(resource.as_ref())?;
+            check_list_extras(resource.as_ref())?;
             check_write_only_fields(
                 resource.as_ref(),
                 self.cipher.as_ref().is_some_and(|c| c.get().is_some()),
@@ -633,6 +636,85 @@ impl AdminBuilder {
             }),
         })
     }
+}
+
+/// Checks a model's computed list columns and filters of its own: names that clash with
+/// nothing, choices, and real columns to sort by.
+fn check_list_extras(resource: &dyn Resource) -> Result<(), AdminError> {
+    let slug = resource.slug();
+    let options = resource.options();
+    let is_name = |name: &str| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            && !name.contains("__")
+    };
+    let taken = |name: &str| {
+        resource.fields().iter().any(|f| f.name == name)
+            || resource.links().iter().any(|l| l.name == name)
+    };
+    for (i, column) in options.list_columns.iter().enumerate() {
+        let error = |message: String| {
+            AdminError::Config(format!(
+                "model `{slug}`, list column `{}`: {message}",
+                column.name
+            ))
+        };
+        if !is_name(&column.name) {
+            return Err(error("names use lowercase letters, digits and `_`".into()));
+        }
+        if taken(&column.name) {
+            return Err(error("the model already has a column of that name".into()));
+        }
+        if options.list_columns[..i]
+            .iter()
+            .any(|c| c.name == column.name)
+        {
+            return Err(error("listed twice".into()));
+        }
+        if let Some(sort) = &column.sort_by
+            && !handlers::sortable(resource).any(|f| &f.name == sort)
+        {
+            return Err(error(format!(
+                "sorts by `{sort}`, which is not a column the list can be ordered by"
+            )));
+        }
+    }
+    for (i, filter) in options.custom_filters.iter().enumerate() {
+        let error = |message: String| {
+            AdminError::Config(format!(
+                "model `{slug}`, filter `{}`: {message}",
+                filter.name
+            ))
+        };
+        if !is_name(&filter.name) || handlers::LIST_PARAMS.contains(&filter.name.as_str()) {
+            return Err(error(format!(
+                "names use lowercase letters, digits and `_`, and {} are taken",
+                handlers::LIST_PARAMS.join(", ")
+            )));
+        }
+        if taken(&filter.name) {
+            return Err(error(
+                "the model has a column of that name, which filters already".into(),
+            ));
+        }
+        if options.custom_filters[..i]
+            .iter()
+            .any(|f| f.name == filter.name)
+        {
+            return Err(error("listed twice".into()));
+        }
+        if filter.choices.is_empty() {
+            return Err(error("it has no choices".into()));
+        }
+        for (j, (value, _, _)) in filter.choices.iter().enumerate() {
+            if value.is_empty() || filter.choices[..j].iter().any(|(v, _, _)| v == value) {
+                return Err(error(format!("choice `{value}` is empty or listed twice")));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Checks the project's own pages: names that fit in an address, given once, and

@@ -243,7 +243,10 @@ desktops, has light and dark themes, and shows each account only what it may do.
 - **Filters** (`list_filter`): a dropdown per column above the list: Yes/No for
   true/false fields, names for links to other models, periods ("Past 7 days", "This month")
   for dates, the values present for other columns, and "(empty)" for optional ones. Filters
-  combine with search, and sorting and paging keep them.
+  combine with search, and sorting and paging keep them. `custom_filter` adds dropdowns whose
+  choices are conditions of your own, in the API too.
+- **Columns of your own** (`list_column`): worked out from each row, or for the whole page
+  in one query, and optionally sorted by a real column.
 - **Acting on several rows:** tick rows (or all on the page), then pick an action. "Delete
   selected" asks first, and keeps rows that other rows still point to.
   `set_action(name, label, column, value)` adds an action that sets a column on every

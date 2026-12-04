@@ -733,6 +733,22 @@ where
             }
         }
         for filter in &query.filters {
+            if let Some(custom) = self
+                .options
+                .custom_filters
+                .iter()
+                .find(|c| c.name == filter.field)
+            {
+                let condition = custom
+                    .condition(&filter.value)
+                    .filter(|_| filter.op == FilterOp::Equal)
+                    .ok_or_else(|| AdminError::BadInput {
+                        field: filter.field.clone(),
+                        message: format!("`{}` is not one of its choices", filter.value),
+                    })?;
+                select = select.filter(condition);
+                continue;
+            }
             select = select.filter(self.condition(filter)?);
         }
         // Every matching row, counted inside the page's own query rather than by a query of

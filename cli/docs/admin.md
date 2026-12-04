@@ -50,6 +50,40 @@ Each model's list page has:
 
 <kbd>/</kbd> jumps to the search box, and every control can be reached with the keyboard.
 
+### Columns of your own
+
+`list_column` adds a column that is not in the table, worked out from each row, or for the
+whole page at once:
+
+```rust
+ModelOptions::new()
+    .list_display(["id", "full_name", "orders", "created_at"])
+    .list_column(
+        ListColumn::new("full_name", "Name", |row| {
+            format!("{} {}", row["first_name"].as_str().unwrap_or(""), row["last_name"].as_str().unwrap_or(""))
+        })
+        .sort_by("last_name"),
+    )
+    .list_column(ListColumn::batch("orders", "Orders", move |rows| {
+        let db = db.clone();
+        async move {
+            // One query for the page, one text per row in the same order.
+            orders::counts_for(&db, &rows).await
+        }
+    }))
+```
+
+- `ListColumn::new` gets each row's values by column name (as JSON values) and returns the
+  text to show.
+- `ListColumn::batch` gets the page's rows and returns one text per row: a count or a
+  lookup costs one query for the page rather than one per row.
+- Name it in `list_display` to place it; without `list_display`, it comes after the
+  table's columns.
+- `sort_by(column)` lets its heading order the list by a column of the table. Without it,
+  the heading cannot be clicked.
+
+Columns of your own are shown in the admin's list only, not in the API.
+
 ## Filters
 
 `ModelOptions::list_filter(["published", "author_id", "created_at"])` adds a dropdown per
@@ -65,6 +99,34 @@ field above the list:
 
 Filters combine with search, and sorting and paging keep them. A link someone kept from
 before, with a filter that no longer exists, shows nothing rather than failing.
+
+### Filters of your own
+
+`custom_filter` adds a dropdown whose choices each stand for a condition, for what one
+column's values can't say:
+
+```rust
+ModelOptions::new().custom_filter(
+    ListFilter::new("size", "Order size")
+        .choice("large", "Over €100", || order::Column::Total.gte(100))
+        .choice("odd", "Tiny or huge", || {
+            Condition::any()
+                .add(order::Column::Total.lt(5))
+                .add(order::Column::Total.gt(5000))
+        })
+        .choice("stale", "Unpaid for a week", || {
+            Condition::all()
+                .add(order::Column::PaidAt.is_null())
+                .add(order::Column::CreatedAt.lt(Utc::now() - Duration::days(7)))
+        }),
+)
+```
+
+Conditions are SeaORM's, so they can use any column, `OR`, and subqueries. Each is built
+for each request, so "a week ago" is always a week ago. They come after the `list_filter`
+dropdowns, combine with them and with search, and the REST API takes them too
+(`GET /api/order?size=large`, listed in its documentation; a choice that does not exist is
+refused with `422`).
 
 ## Acting on several rows
 

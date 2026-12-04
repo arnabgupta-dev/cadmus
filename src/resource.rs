@@ -148,6 +148,8 @@ pub struct ModelOptions {
     pub(crate) per_page: Option<u64>,
     pub(crate) display_field: Option<String>,
     pub(crate) list_filter: Vec<String>,
+    pub(crate) list_columns: Vec<crate::ListColumn>,
+    pub(crate) custom_filters: Vec<crate::ListFilter>,
     pub(crate) actions: Vec<BulkAction>,
     pub(crate) file_fields: Vec<String>,
     pub(crate) choices: Vec<(String, Vec<String>)>,
@@ -419,6 +421,24 @@ impl ModelOptions {
         S: Into<String>,
     {
         self.list_filter = columns.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Adds a column to the list page that is not a column of the table, worked out from
+    /// each row or for the whole page: see [`crate::ListColumn`]. Name it in
+    /// [`ModelOptions::list_display`] to place it; without `list_display`, it comes after
+    /// the table's columns.
+    #[must_use]
+    pub fn list_column(mut self, column: crate::ListColumn) -> Self {
+        self.list_columns.push(column);
+        self
+    }
+
+    /// Adds a filter of your own to the list page, after the `list_filter` ones: a dropdown
+    /// whose choices each stand for a condition. See [`crate::ListFilter`].
+    #[must_use]
+    pub fn custom_filter(mut self, filter: crate::ListFilter) -> Self {
+        self.custom_filters.push(filter);
         self
     }
 

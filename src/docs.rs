@@ -646,6 +646,20 @@ fn describe_model(
             "schema": { "type": "string" },
         }));
     }
+    for filter in &options.custom_filters {
+        let choices: Vec<&str> = filter.choices.iter().map(|(v, _, _)| v.as_str()).collect();
+        let described: Vec<String> = filter
+            .choices
+            .iter()
+            .map(|(value, label, _)| format!("`{value}`: {label}"))
+            .collect();
+        parameters.push(json!({
+            "name": filter.name,
+            "in": "query",
+            "description": format!("{}. {}.", filter.label, described.join("; ")),
+            "schema": { "type": "string", "enum": choices },
+        }));
+    }
     let list = json!({
         "type": "object",
         "properties": {
