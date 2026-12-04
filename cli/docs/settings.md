@@ -71,7 +71,7 @@ admin.accent_color: accent colour must be #rgb or #rrggbb, got `red`
 | `previous_secret_keys` | keys used before `secret_key`, whose logins keep working until they expire (none) |
 | `encryption_keys` | keys for [encrypted fields](models.md#secrets); the first encrypts, all decrypt (none) |
 | `database` | `url`, `max_connections`, `min_connections`, `acquire_timeout`, `table_prefix` |
-| `server` | `bind` (`127.0.0.1:3000`), `request_timeout` (30 s; `None` for no limit), `header_timeout` (30 s), `idle_timeout` (620 s), `max_connections` (10,000), `shutdown_timeout` (25 s), `cors_origins`, `client_ip_header`, `client_ip_proxies` (1), `public_url`, `hsts` (a year; `None` to not send it), `compress_api` (`true`) |
+| `server` | `bind` (`127.0.0.1:3000`), `request_timeout` (30 s; `None` for no limit), `header_timeout` (30 s), `idle_timeout` (620 s), `max_connections` (10,000), `shutdown_timeout` (25 s), `cors_origins`, `client_ip_header`, `client_ip_proxies` (1), `public_url`, `hsts` (a year; `None` to not send it), `compress_api` (`true`), `metrics_path` (`None`), `metrics_token` |
 | `auth` | `methods` (password), `signup`, `signup_groups`, `token_lifetime` (1 h), `refresh_lifetime` (30 days), `login_max_lifetime` (no limit), `totp_required`, `cookie_secure` (`true`), `login_max_attempts` (5), `login_lockout` (5 min), `api_keys` (`true`), `app` (`url`, `redirect_uris`, `links`: see [Logins for apps](app-logins.md)) |
 | `admin` | `path` (`/admin`), `site_title`, `accent_color`, `logo_url`, `theme`, `custom_css_url`, `footer_text`, `page_size` (25), `nav_links`, `web_fonts`, `template_dir` |
 | `api` | `path` (`/api`), `browser_redirect` (`true`) |

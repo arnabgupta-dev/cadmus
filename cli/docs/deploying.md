@@ -48,6 +48,8 @@ export SECRET_KEY=...
   query string is left out, and so are tokens in paths, such as those of password reset links),
   and a request id on every line, sent back in `X-Request-Id`.
   `LOG_FORMAT=json` for log collectors; see [Logging](custom-code.md#logging).
+- **Metrics and traces**, when you turn them on: see [Metrics](#metrics) and
+  [Traces](#traces).
 - **Protective headers** on every admin and API response: no embedding in other sites, no
   content-type guessing, no caching of pages that needed a login, no reaching back from
   pages the admin opens (`Cross-Origin-Opener-Policy`).
@@ -133,6 +135,71 @@ several, take `blog migrate &&` out and run it once per deployment (see
 
 The generated settings read the address to listen on from `APP_BIND`; inside a container it
 must be `0.0.0.0:3000` to be reachable from outside.
+
+## Metrics
+
+`server.metrics_path: Some("/metrics".into())` serves metrics in the Prometheus text format,
+for Prometheus, Grafana Agent, the OpenTelemetry Collector or another scraper. Set
+`server.metrics_token` (from `METRICS_TOKEN` in `.env`, in a new project) and have the scraper
+send `Authorization: Bearer <token>`; without one, anyone who can reach the server reads them,
+which suits a path only your network can reach. In code: `app.metrics("/metrics")` and
+`app.metrics_token(...)`.
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: shop
+    metrics_path: /metrics
+    authorization: { credentials: "the METRICS_TOKEN value" }
+    static_configs: [{ targets: ["shop.internal:3000"] }]
+```
+
+| Metric | What it counts |
+|---|---|
+| `http_requests_total{method, route, status}` | requests answered; `route` is the route's pattern (`/api/{model}/{id}`), so ids don't each make a series, and `unmatched` for addresses no route has |
+| `http_request_duration_seconds{method, route}` | how long they took (a histogram) |
+| `http_requests_in_flight` | requests being answered now |
+| `cadmus_job_runs_total{job, status}`, `cadmus_job_duration_seconds{job}` | job runs, succeeded or failed, and how long they took |
+| `cadmus_db_connections{state}` | database connections `idle` and `in_use`, read when scraped |
+| `cadmus_info{version}`, `process_start_time_seconds` | the version running and when the process started |
+
+Your own go in the same place:
+
+```rust
+use cadmus::metrics;
+
+metrics::counter("shop_orders_total", "Orders placed").with(&[("plan", "pro")]).inc();
+metrics::gauge("shop_carts_open", "Carts not yet checked out").set(open as f64);
+metrics::histogram("shop_payment_seconds", "Time the payment provider took")
+    .time(provider.charge(&order))
+    .await;
+```
+
+Keep label values to a handful: each combination is a series, kept until the process ends.
+Metrics are counted per process, so each server is scraped on its own. The endpoint is not
+rate-limited and not open to other origins, and must be outside `/admin` and `/api`.
+
+## Traces
+
+With the `otel` feature (`cadmus add otel`), each request becomes a span sent to an
+OpenTelemetry collector over OTLP (HTTP), named after its route (`GET /api/{model}/{id}`),
+with its method, path, route and status. A request that comes with a `traceparent` header
+joins the caller's trace, so a front end's or another service's trace carries on into this
+one. Spans of your own (`tracing::info_span!`, `#[tracing::instrument]`) nest under it.
+
+It is set up from the standard variables, read when the app starts:
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318   # turns it on; or a vendor's https address
+OTEL_SERVICE_NAME=shop                               # by default, the program's name
+OTEL_EXPORTER_OTLP_HEADERS=x-api-key=...             # if the collector needs a key
+OTEL_TRACES_SAMPLER=parentbased_traceidratio         # keep a share of traces:
+OTEL_TRACES_SAMPLER_ARG=0.1                          # here, one in ten
+```
+
+Spans are sent in batches from a thread of their own, and those left are sent when the app
+stops. Without `OTEL_EXPORTER_OTLP_ENDPOINT`, nothing is sent and nothing changes. An app that
+installs its own `tracing` subscriber sets up OpenTelemetry itself.
 
 ## Limits per path
 

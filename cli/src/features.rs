@@ -19,6 +19,8 @@ pub(crate) enum Kind {
         env: &'static str,
     },
     Mail,
+    /// Traces sent to an OpenTelemetry collector.
+    Traces,
 }
 
 pub(crate) struct Feature {
@@ -63,6 +65,11 @@ pub(crate) const FEATURES: &[Feature] = &[
         name: "smtp",
         kind: Kind::Mail,
         next: "set MAIL_URL in .env (e.g. smtps://user:password@smtp.example.com); until then messages go to the log",
+    },
+    Feature {
+        name: "otel",
+        kind: Kind::Traces,
+        next: "set OTEL_EXPORTER_OTLP_ENDPOINT (e.g. http://localhost:4318) and OTEL_SERVICE_NAME in .env to send traces",
     },
     Feature {
         name: "magic-link",

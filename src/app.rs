@@ -78,6 +78,9 @@ pub struct App {
     cors_origins: Vec<String>,
     /// Cross-origin rules for some paths, in place of `cors_origins`.
     cors_paths: Vec<(String, crate::Cors)>,
+    /// Where the metrics are served, if anywhere, and the token needed to read them.
+    metrics_path: Option<String>,
+    metrics_token: Option<String>,
     hsts: Option<Duration>,
     compress_api: bool,
     browser_redirect: bool,
@@ -152,6 +155,8 @@ impl App {
             shutdown_timeout: Some(crate::settings::SHUTDOWN_TIMEOUT_DEFAULT),
             cors_origins: Vec::new(),
             cors_paths: Vec::new(),
+            metrics_path: None,
+            metrics_token: None,
             hsts: Some(crate::settings::HSTS_DEFAULT),
             compress_api: true,
             browser_redirect: true,
@@ -292,6 +297,8 @@ impl App {
         app = app
             .cors_origins(&server.cors_origins)
             .map_err(|e| setting_error("server.cors_origins", e))?;
+        app.metrics_path = server.metrics_path.filter(|p| !p.is_empty());
+        app.metrics_token = server.metrics_token.filter(|t| !t.is_empty());
 
         let mut docs_config = DocsConfig::new()
             .enabled(docs.enabled)
@@ -1080,6 +1087,24 @@ impl App {
         Ok(self)
     }
 
+    /// Serves the metrics at `path` (e.g. `/metrics`) in the Prometheus text format: requests
+    /// by route and status and how long they took, job runs, database connections, and the
+    /// project's own (see [`crate::metrics`]). Same as `server.metrics_path` in the settings.
+    /// Protect it with [`App::metrics_token`] unless only your network can reach it.
+    #[must_use]
+    pub fn metrics(mut self, path: impl Into<String>) -> Self {
+        self.metrics_path = Some(path.into());
+        self
+    }
+
+    /// The token scrapers must send, as `Authorization: Bearer <token>`, to read the metrics.
+    /// Same as `server.metrics_token` in the settings.
+    #[must_use]
+    pub fn metrics_token(mut self, token: impl Into<String>) -> Self {
+        self.metrics_token = Some(token.into());
+        self
+    }
+
     /// A cross-origin rule for paths starting with `prefix` (whole segments: `/api/v1` covers
     /// `/api/v1/x` but not `/api/v10`), in place of [`App::cors_origins`]; the longest
     /// matching prefix wins. See [`crate::Cors`].
@@ -1724,6 +1749,37 @@ impl App {
         } else if let Some(layer) = everywhere.layer(&self.rate_limits.headers)? {
             router = router.layer(layer);
         }
+        // Outside the rate limits and the cross-origin rules, so scrapers are never refused
+        // by them; requests are counted with what those layers answered.
+        if let Some(path) = &self.metrics_path {
+            let admin_base = &admin.state.base;
+            let api_base = base_path(self.api_base.clone(), "/api")?;
+            let under = |base: &str| path == base || path.starts_with(&format!("{base}/"));
+            if !path.starts_with('/') || under(admin_base) || under(&api_base) {
+                return Err(AdminError::Config(format!(
+                    "metrics path `{path}`: it must start with `/` and be outside the admin and \
+                     the API"
+                )));
+            }
+            if self.metrics_token.is_none() {
+                tracing::warn!(
+                    %path,
+                    "the metrics can be read by anyone who can reach the server; set a token \
+                     (server.metrics_token) unless only your network can"
+                );
+            }
+            crate::metrics::started();
+            let endpoint = Arc::new(crate::metrics::Endpoint::new(
+                self.metrics_token.as_deref(),
+                self.db.clone(),
+            ));
+            router = router
+                .route(
+                    path,
+                    axum::routing::get(crate::metrics::serve).with_state(endpoint),
+                )
+                .layer(middleware::from_fn(crate::metrics::http));
+        }
         if self.home.is_enabled() && self.browser_redirect {
             let api = base_path(self.api_base.clone(), "/api")?;
             let pages = if self.docs.is_enabled() {
@@ -1817,6 +1873,8 @@ impl App {
             && let Some((_, _, run)) = self.commands.iter().find(|(n, _, _)| n == name)
         {
             init_logging(self.log_level)?;
+            #[cfg(feature = "otel")]
+            let _flush = crate::telemetry::Flush;
             let args = sub
                 .get_many::<String>("args")
                 .map(|values| values.cloned().collect())
@@ -1831,6 +1889,8 @@ impl App {
             .unwrap_or_else(|e| e.exit())
             .command;
         init_logging(self.log_level)?;
+        #[cfg(feature = "otel")]
+        let _flush = crate::telemetry::Flush;
         match command {
             Command::Serve { bind } => {
                 // Not fatal: the groups can be made in the admin once it runs.
@@ -2428,8 +2488,16 @@ fn init_logging(configured: Option<tracing::Level>) -> Result<(), AdminError> {
             .with_ansi(std::io::stderr().is_terminal())
             .boxed()
     };
+    // Spans sent to an OpenTelemetry collector, if the OTEL_* variables ask for it.
+    #[cfg(feature = "otel")]
+    let traces = crate::telemetry::layer::<tracing_subscriber::Registry>()?;
+    #[cfg(not(feature = "otel"))]
+    let traces: Option<
+        Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync>,
+    > = None;
     // Fails only when a subscriber is already installed, which is the application's choice.
     let _ = tracing_subscriber::registry()
+        .with(traces)
         .with(output)
         .with(filter)
         .try_init();

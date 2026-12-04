@@ -94,7 +94,7 @@ rate limits and the REST API are always there; logins through other sites, login
 sending e-mail and cloud storage are features you add now or later:
 `cadmus new blog --features google,github,smtp`, or `cadmus add google` inside the project.
 The features are `sqlite` (the default), `postgres`, `mysql`; `google`, `microsoft`,
-`github`, `facebook`, `oidc`, `magic-link`; `smtp`; `s3`, `azure`, `gcs`. `cadmus add` turns
+`github`, `facebook`, `oidc`, `magic-link`; `smtp`; `s3`, `azure`, `gcs`; `otel`. `cadmus add` turns
 them on in `Cargo.toml`, adds login methods to `src/settings.rs` and their keys to `.env`.
 Without the command, they are ordinary Cargo features: `cargo add cadmus --features google`.
 
@@ -893,6 +893,10 @@ A generated project is ready to run behind HTTPS as it is:
   its open-file limit to fit them.
 - **Request log:** one line per request with method, address, status and duration (the query
   string is left out, and so are tokens in paths, such as those of password reset links).
+- **Metrics and traces**, when turned on: Prometheus metrics at `server.metrics_path`
+  (requests by route and status, jobs, database connections, and your own through
+  `cadmus::metrics`), and with the `otel` feature, a span per request sent to an
+  OpenTelemetry collector (see [Deploying](cli/docs/deploying.md#metrics)).
 - **Protective headers** on every admin and API response: no embedding in other sites, no
   content-type guessing, no caching of pages that needed a login. Admin pages also get a
   Content Security Policy: scripts only from the site and from the page's own nonce-tagged

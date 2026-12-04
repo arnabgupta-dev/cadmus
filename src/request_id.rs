@@ -82,8 +82,45 @@ pub(crate) async fn middleware(mut request: Request, next: Next) -> Response {
         .and_then(RequestId::given)
         .unwrap_or_else(RequestId::new);
     request.extensions_mut().insert(id.clone());
-    let span = tracing::info_span!("request", request_id = %id);
+    let span = tracing::info_span!(
+        "request",
+        request_id = %id,
+        otel.name = tracing::field::Empty,
+        otel.kind = tracing::field::Empty,
+        http.request.method = tracing::field::Empty,
+        http.route = tracing::field::Empty,
+        url.path = tracing::field::Empty,
+        http.response.status_code = tracing::field::Empty,
+    );
+    // What a trace needs, recorded only when traces are sent, so log lines stay as they were.
+    #[cfg(feature = "otel")]
+    let traced = crate::telemetry::enabled();
+    #[cfg(feature = "otel")]
+    if traced {
+        let method = request.method().as_str();
+        let route = request
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .map(|p| p.as_str().to_owned());
+        span.record(
+            "otel.name",
+            format!("{method} {}", route.as_deref().unwrap_or("")).trim_end(),
+        );
+        span.record("otel.kind", "server");
+        span.record("http.request.method", method);
+        span.record("url.path", request.uri().path());
+        if let Some(route) = &route {
+            span.record("http.route", route.as_str());
+        }
+        crate::telemetry::follow(&span, request.headers());
+    }
+    #[cfg(feature = "otel")]
+    let recorded = span.clone();
     let mut response = next.run(request).instrument(span).await;
+    #[cfg(feature = "otel")]
+    if traced {
+        recorded.record("http.response.status_code", response.status().as_u16());
+    }
     if let Ok(value) = HeaderValue::from_str(id.as_str()) {
         response.headers_mut().insert(HEADER.clone(), value);
     }

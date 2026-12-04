@@ -355,6 +355,8 @@ SECRET_KEY=
 # PREVIOUS_SECRET_KEYS=
 # Keys for encrypted fields, if any model has them: the first encrypts, all decrypt.
 # ENCRYPTION_KEYS=
+# The token Prometheus sends to read the metrics, if server.metrics_path is set.
+# METRICS_TOKEN=
 # On your own machine: lets the login cookie work over plain http://.
 # Leave it unset in production.
 DEBUG=true
@@ -493,6 +495,9 @@ pub fn settings() -> Result<Settings, AdminError> {{
             // client_ip_proxies: 2,
             // Where people reach the site; needed to log in with Google and the like.
             public_url: env_opt("PUBLIC_URL"),
+            // Metrics for Prometheus, read with `Authorization: Bearer <METRICS_TOKEN>`:
+            // metrics_path: Some("/metrics".into()),
+            metrics_token: env_opt("METRICS_TOKEN"),
             ..Default::default()
         }},
         auth: AuthSettings {{

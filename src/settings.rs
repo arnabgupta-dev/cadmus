@@ -426,6 +426,12 @@ pub struct ServerSettings {
     /// Compress REST API responses with gzip or Brotli when the client accepts them
     /// (default `true`). Admin pages are never compressed (see Deploying).
     pub compress_api: bool,
+    /// Where Prometheus (or another scraper) reads the metrics, e.g. `/metrics`; `None` for
+    /// no metrics endpoint (default).
+    pub metrics_path: Option<String>,
+    /// The token scrapers send as `Authorization: Bearer <token>` to read the metrics;
+    /// `None` lets anyone who can reach the server read them.
+    pub metrics_token: Option<String>,
 }
 
 /// How long a new connection has for its first request's headers, by default.
@@ -457,6 +463,8 @@ impl Default for ServerSettings {
             public_url: None,
             hsts: Some(HSTS_DEFAULT),
             compress_api: true,
+            metrics_path: None,
+            metrics_token: None,
         }
     }
 }

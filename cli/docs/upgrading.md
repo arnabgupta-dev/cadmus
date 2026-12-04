@@ -38,6 +38,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   and [Filters of your own](admin.md#filters-of-your-own).
 - **CORS rules per path** (`App::path_cors` with `Cors`). See
   [Other rules for some paths](rest-api.md#other-rules-for-some-paths).
+- **Metrics** for Prometheus (`server.metrics_path`, `server.metrics_token`, and
+  `cadmus::metrics` for your own) and **traces** for OpenTelemetry (the `otel` feature). See
+  [Metrics](deploying.md#metrics) and [Traces](deploying.md#traces).
 - `Settings` and `AuthSettings` have new fields, so build them with `..Default::default()`.
 
 ## 0.4

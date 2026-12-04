@@ -52,6 +52,7 @@ cadmus add google github smtp                    # or later, inside the project
 | `magic-link` | login links by e-mail |
 | `smtp` | sending real e-mail; without it, e-mails are printed in the server's log ([E-mail](email.md)) |
 | `s3`, `azure`, `gcs` | keeping uploaded files in Amazon S3 (or MinIO, SeaweedFS, ...), Azure Blob Storage or Google Cloud Storage ([File uploads](file-uploads.md)) |
+| `otel` | sending traces to an OpenTelemetry collector ([Traces](deploying.md#traces)) |
 
 `cadmus add` does three things: it turns the features on in `Cargo.toml`, adds login methods
 to `methods()` in `src/settings.rs`, and adds the keys each one needs to `.env`, for you to

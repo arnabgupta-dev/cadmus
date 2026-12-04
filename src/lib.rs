@@ -60,6 +60,7 @@ mod limit;
 mod login;
 mod login_api;
 mod mail;
+pub mod metrics;
 pub mod migrations;
 mod oauth;
 mod pages;
@@ -73,6 +74,8 @@ mod sessions;
 pub mod settings;
 mod storage;
 mod tables;
+#[cfg(feature = "otel")]
+mod telemetry;
 mod uploads;
 mod used;
 mod users;

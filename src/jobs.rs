@@ -433,6 +433,7 @@ impl Jobs {
         };
         let finished = Utc::now();
         let millis = (finished - started).num_milliseconds();
+        crate::metrics::job_ran(&job.name, error.is_none(), millis as f64 / 1000.0);
         match &error {
             None => tracing::info!(job = %job.name, run = record.id, millis, "job succeeded"),
             Some(error) => {
