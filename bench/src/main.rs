@@ -377,7 +377,7 @@ fn scenarios(credentials: &Credentials) -> Vec<Scenario> {
             Target::get("/api/auth/token").post("application/json", login),
             20.0,
         ),
-        // More than the server's 1000 connections: it must close the slow ones to make room.
+        // Slow clients must not hold up the others, whether the server keeps them or closes them.
         Scenario {
             slow_clients: 1_200,
             ..scenario(

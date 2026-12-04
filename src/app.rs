@@ -373,7 +373,7 @@ impl App {
     /// | `REQUEST_TIMEOUT_SECS` | Longest a request may take; `0` for no limit (default 30) |
     /// | `HEADER_TIMEOUT_SECS` | Longest a new connection may take to send its first request's headers; `0` for no limit (default 30) |
     /// | `IDLE_TIMEOUT_SECS` | Longest a kept-alive connection may wait for its next request; `0` for no limit (default 620) |
-    /// | `MAX_CONNECTIONS` | Most connections open at once (default 1000) |
+    /// | `MAX_CONNECTIONS` | Most connections open at once (default 10,000) |
     /// | `SHUTDOWN_TIMEOUT_SECS` | Longest shutting down waits for requests in progress; `0` for no limit (default 25) |
     /// | `CORS_ALLOWED_ORIGINS` | Origins whose pages may call the app from a browser, comma-separated, or `*` (default: none) |
     /// | `HSTS_MAX_AGE_SECS` | How long browsers keep to HTTPS for the site; `0` to not send HSTS (default a year) |
@@ -584,13 +584,15 @@ impl App {
         self
     }
 
-    /// Most connections `serve` holds open at once (default 1000). At the limit, connections
+    /// Most connections `serve` holds open at once (default 10,000). At the limit, connections
     /// with no request in progress for half a second (kept open for later requests, or never
     /// finishing one) are closed to make room; busy ones are left alone, and new connections
     /// wait until there is room.
     ///
-    /// Keep it below the number of files the process may open (`ulimit -n`, often 1024),
-    /// less what the database pool and file uploads need.
+    /// Each connection is an open file. On Unix, `serve` raises the process's open-file limit
+    /// (`ulimit -n`, often 1024) as far as the system's ceiling allows, so that these
+    /// connections fit beside the database pool and file uploads; where the ceiling is lower,
+    /// it serves fewer connections and logs a warning saying so.
     ///
     /// # Errors
     /// Returns [`AdminError::Config`] for `0`, or for more than `u32::MAX`.
@@ -1656,7 +1658,7 @@ impl App {
         let listener = crate::connections::listen(&self.bind).await?;
         println!("listening on http://{}", listener.local_addr()?);
         let limits = crate::connections::Limits {
-            max: self.max_connections,
+            max: crate::connections::fit_connections(self.max_connections),
             header_timeout: self.header_timeout,
             idle_timeout: self.idle_timeout,
             shutdown_timeout: self.shutdown_timeout,

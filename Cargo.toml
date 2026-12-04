@@ -100,6 +100,10 @@ libsqlite3-sys = { version = "0.39.1", optional = true }
 # Under jsonwebtoken, for EdDSA ID tokens: 5.1.0 fixes RUSTSEC-2026-0620.
 curve25519-dalek = "5.1.0"
 
+# Raising the open-file limit so `server.max_connections` connections fit.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["resource"] }
+
 [dev-dependencies]
 http-body-util = "0.1.5"
 sea-orm = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }

@@ -148,6 +148,64 @@ pub(crate) async fn serve(
     }
 }
 
+/// Open files kept for everything but client connections: the database pool, uploads, logs.
+const OTHER_FILES: u64 = 256;
+
+/// How many of `wanted` connections fit in this process's open-file limit, once it is raised
+/// as far as the system allows: Linux and macOS start most processes at 256 or 1024 files,
+/// with a ceiling far above. Fewer than `wanted` only where the ceiling is lower, with a
+/// warning.
+pub(crate) fn fit_connections(wanted: u32) -> u32 {
+    #[cfg(unix)]
+    {
+        let Some(files) = raise_file_limit(u64::from(wanted) + OTHER_FILES) else {
+            return wanted;
+        };
+        let fit = connections_within(wanted, files);
+        if fit < wanted {
+            tracing::warn!(
+                max_connections = wanted,
+                open_file_limit = files,
+                serving = fit,
+                "the open-file limit leaves room for fewer connections than \
+                 server.max_connections: raise it (ulimit -n, or LimitNOFILE for systemd)"
+            );
+        }
+        fit
+    }
+    #[cfg(not(unix))]
+    {
+        wanted
+    }
+}
+
+/// Raises the soft open-file limit to `needed`, or as near as the hard limit allows, and
+/// returns the limit now in force; `None` if it cannot be read.
+#[cfg(unix)]
+fn raise_file_limit(needed: u64) -> Option<u64> {
+    use nix::sys::resource::{Resource, getrlimit, setrlimit};
+    let (soft, hard) = getrlimit(Resource::RLIMIT_NOFILE).ok()?;
+    if soft >= needed {
+        return Some(soft);
+    }
+    // macOS refuses more than 10240 (OPEN_MAX) whatever the hard limit says.
+    for target in [needed.min(hard), needed.min(hard).min(10_240)] {
+        if target > soft && setrlimit(Resource::RLIMIT_NOFILE, target, hard).is_ok() {
+            return Some(target);
+        }
+    }
+    Some(soft)
+}
+
+/// How many of `wanted` connections fit beside the other files in a limit of `files`: half
+/// of a small limit is kept for the rest.
+fn connections_within(wanted: u32, files: u64) -> u32 {
+    let room = files.saturating_sub(OTHER_FILES.min(files / 2));
+    u32::try_from(room)
+        .unwrap_or(u32::MAX)
+        .clamp(1, wanted.max(1))
+}
+
 /// How many new connections the kernel holds for `serve` to accept. The standard library's
 /// 128 fills in a moment under a burst, or while `serve` is at its connection limit; past
 /// it, new connections are dropped and their clients wait a second or more to try again.
@@ -589,6 +647,34 @@ mod tests {
     async fn listening_on_an_address_that_names_nothing_fails() {
         assert!(listen("no-such-host.invalid:3000").await.is_err());
         assert!(listen("not an address").await.is_err());
+    }
+
+    #[test]
+    fn connections_fit_beside_the_other_open_files() {
+        assert_eq!(connections_within(10_000, 524_288), 10_000);
+        assert_eq!(connections_within(10_000, 10_256), 10_000);
+        assert_eq!(connections_within(10_000, 10_240), 9_984);
+        // A small limit that could not be raised: half for connections.
+        assert_eq!(connections_within(10_000, 1024), 768);
+        assert_eq!(connections_within(10_000, 256), 128);
+        assert_eq!(connections_within(10_000, 0), 1);
+        assert_eq!(connections_within(50, 1024), 50);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_open_file_limit_is_raised_to_fit() {
+        use nix::sys::resource::{Resource, getrlimit};
+        let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+        let wanted = 2_000;
+        let fit = fit_connections(wanted);
+        let (soft, _) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+        if hard >= u64::from(wanted) + OTHER_FILES {
+            assert_eq!(fit, wanted);
+            assert!(soft >= u64::from(wanted) + OTHER_FILES);
+        } else {
+            assert!(fit < wanted);
+        }
     }
 
     #[tokio::test]

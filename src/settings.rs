@@ -384,9 +384,10 @@ pub struct ServerSettings {
     /// no limit (default 620 seconds). Behind a load balancer, keep it longer than the
     /// balancer's own idle timeout (60 seconds on AWS, 600 on Google Cloud).
     pub idle_timeout: Option<Duration>,
-    /// Most connections open at once (default 1000). At the limit, connections idle for half
-    /// a second are closed to make room, and new ones wait; busy ones are left alone. Keep it
-    /// below the process's open-file limit (`ulimit -n`).
+    /// Most connections open at once (default 10,000). At the limit, connections idle for half
+    /// a second are closed to make room, and new ones wait; busy ones are left alone. On Unix
+    /// the server raises its open-file limit to fit them, as far as the system allows, and
+    /// takes fewer if it cannot.
     pub max_connections: usize,
     /// How long shutting down waits for requests in progress before closing their
     /// connections anyway; `None` to wait for as long as they take (default 25 seconds).
@@ -418,7 +419,7 @@ pub(crate) const HEADER_TIMEOUT_DEFAULT: Duration = Duration::from_secs(30);
 /// common load balancers keep idle connections to the app (Google Cloud's 600 seconds).
 pub(crate) const IDLE_TIMEOUT_DEFAULT: Duration = Duration::from_secs(620);
 /// Most connections open at once, by default: below the usual open-file limit of 1024.
-pub(crate) const MAX_CONNECTIONS_DEFAULT: u32 = 1000;
+pub(crate) const MAX_CONNECTIONS_DEFAULT: u32 = 10_000;
 /// How long shutting down waits for requests in progress, by default: within the 30 seconds
 /// Kubernetes allows before it kills the process.
 pub(crate) const SHUTDOWN_TIMEOUT_DEFAULT: Duration = Duration::from_secs(25);

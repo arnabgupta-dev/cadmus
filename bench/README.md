@@ -52,7 +52,7 @@ than most requests); the database is a new SQLite file unless `--database-url`.
 | `admin` | the admin's list page, rendered | 200 |
 | `create` | a new item through the REST API | 200 |
 | `login` | a password login: Argon2, run a few at a time | 20 |
-| `slow-clients` | the `hello` route while 1200 connections send headers that never end, more than the server's 1000 connections | 1000 |
+| `slow-clients` | the `hello` route while 1200 connections send headers that never end | 1000 |
 
 `hello` against `bare` is the framework's own cost. `slow-clients` shows that clients that
 hold connections without finishing a request do not keep others out: the report says how

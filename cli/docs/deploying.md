@@ -33,11 +33,15 @@ export SECRET_KEY=...
   [Limits per path](#limits-per-path).
 - **Slow and silent connections:** a new connection has 30 seconds to send its first
   request's headers (`server.header_timeout`), and one kept open after a request is closed
-  after 620 seconds without another (`server.idle_timeout`). At most 1000 connections are
-  open at once (`server.max_connections`); at the limit, connections with no request in
+  after 620 seconds without another (`server.idle_timeout`). At most 10,000 connections
+  are open at once (`server.max_connections`); at the limit, connections with no request in
   progress for half a second are closed to make room, and new ones wait for it, while busy
   ones are left alone. A client sending nothing, or its headers a byte at a time, cannot hold
-  connections, and a burst of traffic slows down rather than failing. New connections wait
+  connections, and a burst of traffic slows down rather than failing.
+- **Open files:** each connection is an open file. On Unix the server raises its own
+  open-file limit (`ulimit -n`, often 1024) to fit `server.max_connections`, up to the
+  system's ceiling (the hard limit; `LimitNOFILE` for a systemd service). Where the ceiling
+  is lower it serves fewer connections, and its log says how many. New connections wait
   in the kernel's queue of up to 4096 until they are accepted; Linux lowers that to
   `net.core.somaxconn`, so check it is 4096 or more (`sysctl net.core.somaxconn`).
 - **Request log:** one line per request with method, address, status and duration (the

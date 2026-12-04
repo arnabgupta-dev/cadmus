@@ -29,6 +29,13 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
     until there is room. Before, every open connection was asked to close, busy ones after
     their current request, so a burst of traffic past the limit made clients' next requests
     fail; now it slows down instead.
+  - **Up to 10,000 connections** are open at once by default, rather than 1000
+    (`server.max_connections`, `MAX_CONNECTIONS`). A client that opens many connections
+    at once, as load balancers and HTTP clients do under load, no longer waits for older
+    ones to be closed. Each connection is an open file, so on Unix `serve` now raises the
+    process's open-file limit to fit them, up to the system's ceiling, and serves fewer
+    connections, with a warning in the log, where the ceiling is lower. To keep the old
+    limit, set `max_connections: 1000` in `ServerSettings` (or `MAX_CONNECTIONS=1000`).
   - **New connections wait in a longer queue.** The server now asks the kernel to hold up to
     4096 connections it has not accepted yet, rather than the 128 it got before. Past the
     queue, the kernel drops new connections and their clients wait a second or more before

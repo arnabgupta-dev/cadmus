@@ -55,7 +55,7 @@ Each runs the way it is usually run in production:
 Time limits are Cadmus's where the server has the same setting: 30 seconds for a request's
 headers and for the whole request, 620 seconds for idle kept-alive connections. Node.js
 has all three; uvicorn has only the last. None of the others limits how many connections
-are open at once by default, and none is given a limit here; Cadmus's default is 1000.
+are open at once by default, and none is given a limit here; Cadmus's default is 10,000.
 
 The versions are pinned (`package-lock.json`, `requirements.txt`) and printed in the
 report, with how many processes and connections each ran.
