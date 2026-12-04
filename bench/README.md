@@ -85,6 +85,9 @@ host's network rather than behind a published port, whose proxy would be measure
 picks some, `--connections` sets the database connections each server keeps in all (48 by
 default), and `--capacity-for` the scenarios the capacity search runs.
 
+Published runs are kept in [results/](results/), each as its report and its `--json`
+output, and summarised on the documentation's Benchmarks page (`cli/docs/benchmarks.md`).
+
 ## Loading a server of your own
 
 `load` sends one kind of request to any running server:

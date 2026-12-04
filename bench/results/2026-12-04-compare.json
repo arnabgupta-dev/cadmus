@@ -1,0 +1,1116 @@
+{
+  "environment": {
+    "Date (UTC)": "2026-12-04 11:40",
+    "Commit": "ce3d56c",
+    "CPUs": "24",
+    "OS": "linux x86_64",
+    "Database": "PostgreSQL 17.12 on the same machine, a new database for each server",
+    "Items": "10000",
+    "Database connections": "48 per server, in all",
+    "Processes": "Cadmus one (on every CPU); the others 24, one per CPU",
+    "Each scenario": "10 s measured after 2 s of warm-up; servers one at a time",
+    "Load generator": "open loop, same machine; latency from when each request was due"
+  },
+  "servers": [
+    {
+      "name": "cadmus",
+      "label": "Cadmus",
+      "about": "Cadmus 0.3.0 on Rust 1.100.1, one process, 48 database connections",
+      "answer_bytes": {
+        "hello": 5,
+        "list": 1754,
+        "filter": 1856,
+        "search": 858,
+        "api-key": 64,
+        "admin": 54451,
+        "create": 71,
+        "login": 662,
+        "slow-clients": 5
+      },
+      "scenarios": [
+        {
+          "name": "hello",
+          "rate": 2000.0,
+          "answered_per_sec": 2000.0,
+          "sent": 20000,
+          "failed": 0,
+          "statuses": {
+            "200": 20000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.063,
+            "p90": 0.073,
+            "p99": 0.095,
+            "p99_9": 0.12,
+            "max": 0.328
+          },
+          "server_memory_kib": {
+            "start": 36495,
+            "peak": 36495,
+            "end": 36495
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.011
+        },
+        {
+          "name": "list",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.756,
+            "p90": 0.804,
+            "p99": 0.9,
+            "p99_9": 1.245,
+            "max": 1.465
+          },
+          "server_memory_kib": {
+            "start": 36627,
+            "peak": 36967,
+            "end": 36967
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.022
+        },
+        {
+          "name": "filter",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 1.393,
+            "p90": 1.447,
+            "p99": 1.7,
+            "p99_9": 1.97,
+            "max": 4.089
+          },
+          "server_memory_kib": {
+            "start": 37003,
+            "peak": 37023,
+            "end": 37023
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.01
+        },
+        {
+          "name": "search",
+          "rate": 200.0,
+          "answered_per_sec": 200.0,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "200": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 4.455,
+            "p90": 4.731,
+            "p99": 5.871,
+            "p99_9": 6.307,
+            "max": 6.463
+          },
+          "server_memory_kib": {
+            "start": 37027,
+            "peak": 37075,
+            "end": 37075
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.031
+        },
+        {
+          "name": "api-key",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.316,
+            "p90": 0.356,
+            "p99": 0.433,
+            "p99_9": 0.686,
+            "max": 1.582
+          },
+          "server_memory_kib": {
+            "start": 37159,
+            "peak": 37231,
+            "end": 37231
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.023
+        },
+        {
+          "name": "admin",
+          "rate": 200.0,
+          "answered_per_sec": 200.0,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "200": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.838,
+            "p90": 1.017,
+            "p99": 1.201,
+            "p99_9": 1.374,
+            "max": 1.847
+          },
+          "server_memory_kib": {
+            "start": 37415,
+            "peak": 37667,
+            "end": 37667
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.313
+        },
+        {
+          "name": "create",
+          "rate": 200.0,
+          "answered_per_sec": 200.0,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "201": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.535,
+            "p90": 0.625,
+            "p99": 1.002,
+            "p99_9": 1.062,
+            "max": 1.594
+          },
+          "server_memory_kib": {
+            "start": 37667,
+            "peak": 37667,
+            "end": 37667
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.244
+        },
+        {
+          "name": "login",
+          "rate": 20.0,
+          "answered_per_sec": 20.0,
+          "sent": 200,
+          "failed": 0,
+          "statuses": {
+            "200": 200
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 12.543,
+            "p90": 13.023,
+            "p99": 14.031,
+            "p99_9": 15.031,
+            "max": 15.031
+          },
+          "server_memory_kib": {
+            "start": 37691,
+            "peak": 37695,
+            "end": 37695
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.244
+        },
+        {
+          "name": "slow-clients",
+          "rate": 1000.0,
+          "answered_per_sec": 1000.0,
+          "sent": 10000,
+          "failed": 0,
+          "statuses": {
+            "200": 10000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.064,
+            "p90": 0.078,
+            "p99": 0.102,
+            "p99_9": 0.155,
+            "max": 0.327
+          },
+          "server_memory_kib": {
+            "start": 65151,
+            "peak": 65151,
+            "end": 65151
+          },
+          "slow_clients_closed": 1000,
+          "sent_late_ms_p99": 0.015
+        }
+      ],
+      "capacity": [
+        {
+          "name": "hello",
+          "slo_p99_ms": 50.0,
+          "rate": 192000.0,
+          "p99_ms": 4.375
+        },
+        {
+          "name": "list",
+          "slo_p99_ms": 50.0,
+          "rate": 14000.0,
+          "p99_ms": 8.943
+        },
+        {
+          "name": "api-key",
+          "slo_p99_ms": 50.0,
+          "rate": 30000.0,
+          "p99_ms": 3.173
+        },
+        {
+          "name": "admin",
+          "slo_p99_ms": 50.0,
+          "rate": 11000.0,
+          "p99_ms": 4.547
+        },
+        {
+          "name": "create",
+          "slo_p99_ms": 50.0,
+          "rate": 24000.0,
+          "p99_ms": 8.791
+        }
+      ]
+    },
+    {
+      "name": "express",
+      "label": "Express",
+      "about": "Express 5.3.0 on Node.js 24.23.0, 24 processes, pg 8.23.1, 2 database connections each",
+      "answer_bytes": {
+        "hello": 5,
+        "list": 1754,
+        "filter": 1856,
+        "search": 858,
+        "api-key": 64,
+        "admin": 7841,
+        "create": 71,
+        "login": 171,
+        "slow-clients": 5
+      },
+      "scenarios": [
+        {
+          "name": "hello",
+          "rate": 2000.0,
+          "answered_per_sec": 2000.0,
+          "sent": 20000,
+          "failed": 0,
+          "statuses": {
+            "200": 20000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.081,
+            "p90": 0.095,
+            "p99": 0.129,
+            "p99_9": 0.421,
+            "max": 7.803
+          },
+          "server_memory_kib": {
+            "start": 614134,
+            "peak": 615642,
+            "end": 515514
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.022
+        },
+        {
+          "name": "list",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.825,
+            "p90": 0.902,
+            "p99": 1.014,
+            "p99_9": 1.174,
+            "max": 1.52
+          },
+          "server_memory_kib": {
+            "start": 518291,
+            "peak": 518411,
+            "end": 516091
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.023
+        },
+        {
+          "name": "filter",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 1.261,
+            "p90": 1.349,
+            "p99": 1.6,
+            "p99_9": 1.857,
+            "max": 1.949
+          },
+          "server_memory_kib": {
+            "start": 516587,
+            "peak": 518283,
+            "end": 518283
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.023
+        },
+        {
+          "name": "search",
+          "rate": 200.0,
+          "answered_per_sec": 199.96718496501617,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "200": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 6.599,
+            "p90": 7.043,
+            "p99": 8.695,
+            "p99_9": 10.783,
+            "max": 11.455
+          },
+          "server_memory_kib": {
+            "start": 525470,
+            "peak": 544046,
+            "end": 543486
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.033
+        },
+        {
+          "name": "api-key",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.46,
+            "p90": 0.522,
+            "p99": 0.586,
+            "p99_9": 0.685,
+            "max": 0.865
+          },
+          "server_memory_kib": {
+            "start": 549442,
+            "peak": 552230,
+            "end": 542582
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.022
+        },
+        {
+          "name": "admin",
+          "rate": 200.0,
+          "answered_per_sec": 200.0,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "200": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.836,
+            "p90": 1.108,
+            "p99": 1.264,
+            "p99_9": 1.64,
+            "max": 1.82
+          },
+          "server_memory_kib": {
+            "start": 543010,
+            "peak": 543442,
+            "end": 543442
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.445
+        },
+        {
+          "name": "create",
+          "rate": 200.0,
+          "answered_per_sec": 200.0,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "201": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.626,
+            "p90": 0.716,
+            "p99": 0.911,
+            "p99_9": 1.196,
+            "max": 1.353
+          },
+          "server_memory_kib": {
+            "start": 545130,
+            "peak": 545934,
+            "end": 545934
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.032
+        },
+        {
+          "name": "login",
+          "rate": 20.0,
+          "answered_per_sec": 20.0,
+          "sent": 200,
+          "failed": 0,
+          "statuses": {
+            "200": 200
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 14.839,
+            "p90": 15.511,
+            "p99": 16.135,
+            "p99_9": 16.767,
+            "max": 16.767
+          },
+          "server_memory_kib": {
+            "start": 623927,
+            "peak": 623963,
+            "end": 623963
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.139
+        },
+        {
+          "name": "slow-clients",
+          "rate": 1000.0,
+          "answered_per_sec": 1000.0,
+          "sent": 10000,
+          "failed": 0,
+          "statuses": {
+            "200": 10000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.091,
+            "p90": 0.097,
+            "p99": 0.133,
+            "p99_9": 0.176,
+            "max": 0.344
+          },
+          "server_memory_kib": {
+            "start": 645751,
+            "peak": 646163,
+            "end": 646163
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.019
+        }
+      ],
+      "capacity": [
+        {
+          "name": "hello",
+          "slo_p99_ms": 50.0,
+          "rate": 176000.0,
+          "p99_ms": 2.619
+        },
+        {
+          "name": "list",
+          "slo_p99_ms": 50.0,
+          "rate": 14000.0,
+          "p99_ms": 36.607
+        },
+        {
+          "name": "api-key",
+          "slo_p99_ms": 50.0,
+          "rate": 32000.0,
+          "p99_ms": 18.431
+        },
+        {
+          "name": "admin",
+          "slo_p99_ms": 50.0,
+          "rate": 13000.0,
+          "p99_ms": 32.591
+        },
+        {
+          "name": "create",
+          "slo_p99_ms": 50.0,
+          "rate": 28000.0,
+          "p99_ms": 27.503
+        }
+      ]
+    },
+    {
+      "name": "fastify",
+      "label": "Fastify",
+      "about": "Fastify 5.12.8 on Node.js 24.23.0, 24 processes, pg 8.23.1, 2 database connections each",
+      "answer_bytes": {
+        "hello": 5,
+        "list": 1754,
+        "filter": 1856,
+        "search": 858,
+        "api-key": 64,
+        "admin": 7841,
+        "create": 71,
+        "login": 171,
+        "slow-clients": 5
+      },
+      "scenarios": [
+        {
+          "name": "hello",
+          "rate": 2000.0,
+          "answered_per_sec": 2000.0,
+          "sent": 20000,
+          "failed": 0,
+          "statuses": {
+            "200": 20000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.064,
+            "p90": 0.085,
+            "p99": 0.134,
+            "p99_9": 1.16,
+            "max": 9.303
+          },
+          "server_memory_kib": {
+            "start": 850862,
+            "peak": 852158,
+            "end": 673673
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.017
+        },
+        {
+          "name": "list",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.771,
+            "p90": 0.869,
+            "p99": 1.089,
+            "p99_9": 1.407,
+            "max": 2.119
+          },
+          "server_memory_kib": {
+            "start": 679790,
+            "peak": 679970,
+            "end": 669202
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.023
+        },
+        {
+          "name": "filter",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 1.207,
+            "p90": 1.254,
+            "p99": 1.695,
+            "p99_9": 1.873,
+            "max": 2.889
+          },
+          "server_memory_kib": {
+            "start": 669386,
+            "peak": 670974,
+            "end": 670974
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.023
+        },
+        {
+          "name": "search",
+          "rate": 200.0,
+          "answered_per_sec": 199.97068519741813,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "200": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 6.563,
+            "p90": 7.063,
+            "p99": 9.143,
+            "p99_9": 10.743,
+            "max": 12.591
+          },
+          "server_memory_kib": {
+            "start": 675781,
+            "peak": 685685,
+            "end": 685685
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.031
+        },
+        {
+          "name": "api-key",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.411,
+            "p90": 0.45,
+            "p99": 0.552,
+            "p99_9": 0.663,
+            "max": 1.181
+          },
+          "server_memory_kib": {
+            "start": 685857,
+            "peak": 689069,
+            "end": 689069
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.014
+        },
+        {
+          "name": "admin",
+          "rate": 200.0,
+          "answered_per_sec": 200.0,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "200": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.841,
+            "p90": 1.078,
+            "p99": 1.249,
+            "p99_9": 1.724,
+            "max": 1.998
+          },
+          "server_memory_kib": {
+            "start": 689169,
+            "peak": 691949,
+            "end": 691949
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.429
+        },
+        {
+          "name": "create",
+          "rate": 200.0,
+          "answered_per_sec": 200.0,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "201": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.633,
+            "p90": 0.757,
+            "p99": 1.125,
+            "p99_9": 3.231,
+            "max": 3.709
+          },
+          "server_memory_kib": {
+            "start": 692117,
+            "peak": 692349,
+            "end": 692349
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.345
+        },
+        {
+          "name": "login",
+          "rate": 20.0,
+          "answered_per_sec": 20.0,
+          "sent": 200,
+          "failed": 0,
+          "statuses": {
+            "200": 200
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 14.647,
+            "p90": 15.335,
+            "p99": 15.967,
+            "p99_9": 17.471,
+            "max": 17.471
+          },
+          "server_memory_kib": {
+            "start": 731345,
+            "peak": 731389,
+            "end": 731389
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.126
+        },
+        {
+          "name": "slow-clients",
+          "rate": 1000.0,
+          "answered_per_sec": 1000.0,
+          "sent": 10000,
+          "failed": 0,
+          "statuses": {
+            "200": 10000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.062,
+            "p90": 0.079,
+            "p99": 0.095,
+            "p99_9": 0.14,
+            "max": 0.221
+          },
+          "server_memory_kib": {
+            "start": 747423,
+            "peak": 747639,
+            "end": 747639
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.011
+        }
+      ],
+      "capacity": [
+        {
+          "name": "hello",
+          "slo_p99_ms": 50.0,
+          "rate": 224000.0,
+          "p99_ms": 3.725
+        },
+        {
+          "name": "list",
+          "slo_p99_ms": 50.0,
+          "rate": 14000.0,
+          "p99_ms": 27.295
+        },
+        {
+          "name": "api-key",
+          "slo_p99_ms": 50.0,
+          "rate": 36000.0,
+          "p99_ms": 34.463
+        },
+        {
+          "name": "admin",
+          "slo_p99_ms": 50.0,
+          "rate": 13000.0,
+          "p99_ms": 25.967
+        },
+        {
+          "name": "create",
+          "slo_p99_ms": 50.0,
+          "rate": 30000.0,
+          "p99_ms": 30.047
+        }
+      ]
+    },
+    {
+      "name": "fastapi",
+      "label": "FastAPI",
+      "about": "FastAPI 0.165.1 on Python 3.13.18, uvicorn 0.55.0 with 24 workers, SQLAlchemy 2.1.9 with asyncpg 0.32.0, 2 database connections each",
+      "answer_bytes": {
+        "hello": 5,
+        "list": 1754,
+        "filter": 1856,
+        "search": 858,
+        "api-key": 64,
+        "admin": 7840,
+        "create": 71,
+        "login": 149,
+        "slow-clients": 5
+      },
+      "scenarios": [
+        {
+          "name": "hello",
+          "rate": 2000.0,
+          "answered_per_sec": 2000.0,
+          "sent": 20000,
+          "failed": 0,
+          "statuses": {
+            "200": 20000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.13,
+            "p90": 0.151,
+            "p99": 0.202,
+            "p99_9": 0.264,
+            "max": 0.515
+          },
+          "server_memory_kib": {
+            "start": 1483934,
+            "peak": 1483950,
+            "end": 1483950
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.022
+        },
+        {
+          "name": "list",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 1.65,
+            "p90": 1.864,
+            "p99": 2.567,
+            "p99_9": 3.017,
+            "max": 7.755
+          },
+          "server_memory_kib": {
+            "start": 1485631,
+            "peak": 1485811,
+            "end": 1485807
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.023
+        },
+        {
+          "name": "filter",
+          "rate": 500.0,
+          "answered_per_sec": 499.9657950401187,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 2.571,
+            "p90": 2.797,
+            "p99": 3.393,
+            "p99_9": 3.819,
+            "max": 4.951
+          },
+          "server_memory_kib": {
+            "start": 1485947,
+            "peak": 1486191,
+            "end": 1486187
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.026
+        },
+        {
+          "name": "search",
+          "rate": 200.0,
+          "answered_per_sec": 199.9108919389291,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "200": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 9.071,
+            "p90": 10.007,
+            "p99": 11.911,
+            "p99_9": 13.183,
+            "max": 13.879
+          },
+          "server_memory_kib": {
+            "start": 1486253,
+            "peak": 1486289,
+            "end": 1486285
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.032
+        },
+        {
+          "name": "api-key",
+          "rate": 500.0,
+          "answered_per_sec": 500.0,
+          "sent": 5000,
+          "failed": 0,
+          "statuses": {
+            "200": 5000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 1.105,
+            "p90": 1.179,
+            "p99": 1.682,
+            "p99_9": 2.791,
+            "max": 3.143
+          },
+          "server_memory_kib": {
+            "start": 1486429,
+            "peak": 1486461,
+            "end": 1486457
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.015
+        },
+        {
+          "name": "admin",
+          "rate": 200.0,
+          "answered_per_sec": 200.0,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "200": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 1.736,
+            "p90": 1.967,
+            "p99": 2.515,
+            "p99_9": 2.945,
+            "max": 3.085
+          },
+          "server_memory_kib": {
+            "start": 1486465,
+            "peak": 1486485,
+            "end": 1486481
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.035
+        },
+        {
+          "name": "create",
+          "rate": 200.0,
+          "answered_per_sec": 200.0,
+          "sent": 2000,
+          "failed": 0,
+          "statuses": {
+            "201": 2000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 1.281,
+            "p90": 1.549,
+            "p99": 1.927,
+            "p99_9": 2.509,
+            "max": 2.921
+          },
+          "server_memory_kib": {
+            "start": 1486485,
+            "peak": 1486501,
+            "end": 1486493
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.033
+        },
+        {
+          "name": "login",
+          "rate": 20.0,
+          "answered_per_sec": 20.0,
+          "sent": 200,
+          "failed": 0,
+          "statuses": {
+            "200": 200
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 14.279,
+            "p90": 15.287,
+            "p99": 16.799,
+            "p99_9": 17.247,
+            "max": 17.247
+          },
+          "server_memory_kib": {
+            "start": 1486493,
+            "peak": 1486501,
+            "end": 1486497
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.431
+        },
+        {
+          "name": "slow-clients",
+          "rate": 1000.0,
+          "answered_per_sec": 1000.0,
+          "sent": 10000,
+          "failed": 0,
+          "statuses": {
+            "200": 10000
+          },
+          "error_rate": 0.0,
+          "latency_ms": {
+            "p50": 0.144,
+            "p90": 0.163,
+            "p99": 0.204,
+            "p99_9": 0.311,
+            "max": 3.019
+          },
+          "server_memory_kib": {
+            "start": 1492093,
+            "peak": 1492109,
+            "end": 1492109
+          },
+          "slow_clients_closed": 0,
+          "sent_late_ms_p99": 0.022
+        }
+      ],
+      "capacity": [
+        {
+          "name": "hello",
+          "slo_p99_ms": 50.0,
+          "rate": 112000.0,
+          "p99_ms": 47.199
+        },
+        {
+          "name": "list",
+          "slo_p99_ms": 50.0,
+          "rate": 2750.0,
+          "p99_ms": 25.519
+        },
+        {
+          "name": "api-key",
+          "slo_p99_ms": 50.0,
+          "rate": 4000.0,
+          "p99_ms": 46.911
+        },
+        {
+          "name": "admin",
+          "slo_p99_ms": 50.0,
+          "rate": 2750.0,
+          "p99_ms": 49.663
+        },
+        {
+          "name": "create",
+          "slo_p99_ms": 50.0,
+          "rate": 8000.0,
+          "p99_ms": 48.127
+        }
+      ]
+    }
+  ]
+}
