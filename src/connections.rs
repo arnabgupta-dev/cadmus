@@ -292,10 +292,20 @@ async fn connection(
                 break;
             }
             _ = close.changed(), if !closing => {
-                let asked = *close.borrow_and_update();
-                if asked == Close::All || (asked == Close::IfIdle && activity.idle_enough()) {
-                    closing = true;
-                    conn.as_mut().graceful_shutdown();
+                match *close.borrow_and_update() {
+                    Close::All => {
+                        closing = true;
+                        conn.as_mut().graceful_shutdown();
+                    }
+                    // Dropped, not shut down gracefully: hyper would wait for headers that
+                    // have started to arrive, and a client sending them a byte at a time
+                    // would keep its place until the header time limit. Nothing is lost:
+                    // no request is in progress.
+                    Close::IfIdle if activity.idle_enough() => {
+                        tracing::debug!(%address, "idle connection closed to make room");
+                        break;
+                    }
+                    Close::IfIdle | Close::No => {}
                 }
             }
             _ = kill.changed() => {
@@ -511,6 +521,34 @@ mod tests {
         assert!(response(&mut busy).await.unwrap().ends_with("finally"));
         recent.write_all(REQUEST).await.unwrap();
         assert!(response(&mut recent).await.unwrap().ends_with("hello"));
+    }
+
+    #[tokio::test]
+    async fn at_the_limit_headers_that_never_end_make_room() {
+        let (address, _stop, _server) = start(limits(2, 60_000, 60_000)).await;
+        let mut slow = Vec::new();
+        for _ in 0..2 {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream
+                .write_all(b"GET /hello HTTP/1.1\r\nhost: test\r\nx-slow: ")
+                .await
+                .unwrap();
+            slow.push(stream);
+        }
+        tokio::time::sleep(IDLE_ENOUGH + Duration::from_millis(100)).await;
+
+        let mut newcomer = TcpStream::connect(address).await.unwrap();
+        newcomer.write_all(REQUEST).await.unwrap();
+        let answered = tokio::time::timeout(Duration::from_secs(2), response(&mut newcomer)).await;
+        assert!(
+            answered
+                .expect("answered in time")
+                .unwrap()
+                .ends_with("hello")
+        );
+        for stream in &mut slow {
+            assert!(closed_within(stream, Duration::from_secs(1)).await);
+        }
     }
 
     #[tokio::test]
