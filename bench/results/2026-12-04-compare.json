@@ -1,7 +1,7 @@
 {
   "environment": {
-    "Date (UTC)": "2026-12-04 11:40",
-    "Commit": "ce3d56c",
+    "Date (UTC)": "2026-12-04 13:39",
+    "Commit": "6d498a5",
     "CPUs": "24",
     "OS": "linux x86_64",
     "Database": "PostgreSQL 17.12 on the same machine, a new database for each server",
@@ -39,19 +39,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.063,
-            "p90": 0.073,
-            "p99": 0.095,
-            "p99_9": 0.12,
-            "max": 0.328
+            "p50": 0.064,
+            "p90": 0.074,
+            "p99": 0.092,
+            "p99_9": 0.13,
+            "max": 0.374
           },
           "server_memory_kib": {
-            "start": 36495,
-            "peak": 36495,
-            "end": 36495
+            "start": 37939,
+            "peak": 37939,
+            "end": 37938
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.011
+          "sent_late_ms_p99": 0.013
         },
         {
           "name": "list",
@@ -64,19 +64,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.756,
-            "p90": 0.804,
-            "p99": 0.9,
-            "p99_9": 1.245,
-            "max": 1.465
+            "p50": 0.714,
+            "p90": 0.762,
+            "p99": 0.829,
+            "p99_9": 0.993,
+            "max": 1.039
           },
           "server_memory_kib": {
-            "start": 36627,
-            "peak": 36967,
-            "end": 36967
+            "start": 38103,
+            "peak": 38123,
+            "end": 38123
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.022
+          "sent_late_ms_p99": 0.014
         },
         {
           "name": "filter",
@@ -89,16 +89,16 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 1.393,
-            "p90": 1.447,
-            "p99": 1.7,
-            "p99_9": 1.97,
-            "max": 4.089
+            "p50": 1.358,
+            "p90": 1.394,
+            "p99": 1.459,
+            "p99_9": 1.915,
+            "max": 2.029
           },
           "server_memory_kib": {
-            "start": 37003,
-            "peak": 37023,
-            "end": 37023
+            "start": 38139,
+            "peak": 38147,
+            "end": 38146
           },
           "slow_clients_closed": 0,
           "sent_late_ms_p99": 0.01
@@ -114,19 +114,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 4.455,
-            "p90": 4.731,
-            "p99": 5.871,
-            "p99_9": 6.307,
-            "max": 6.463
+            "p50": 4.271,
+            "p90": 4.491,
+            "p99": 4.923,
+            "p99_9": 5.767,
+            "max": 7.431
           },
           "server_memory_kib": {
-            "start": 37027,
-            "peak": 37075,
-            "end": 37075
+            "start": 38151,
+            "peak": 38319,
+            "end": 38319
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.031
+          "sent_late_ms_p99": 0.027
         },
         {
           "name": "api-key",
@@ -139,19 +139,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.316,
-            "p90": 0.356,
-            "p99": 0.433,
-            "p99_9": 0.686,
-            "max": 1.582
+            "p50": 0.323,
+            "p90": 0.35,
+            "p99": 0.386,
+            "p99_9": 0.717,
+            "max": 1.525
           },
           "server_memory_kib": {
-            "start": 37159,
-            "peak": 37231,
-            "end": 37231
+            "start": 38371,
+            "peak": 38531,
+            "end": 38531
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.023
+          "sent_late_ms_p99": 0.011
         },
         {
           "name": "admin",
@@ -164,19 +164,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.838,
-            "p90": 1.017,
-            "p99": 1.201,
-            "p99_9": 1.374,
-            "max": 1.847
+            "p50": 0.849,
+            "p90": 1.054,
+            "p99": 1.203,
+            "p99_9": 1.55,
+            "max": 3.887
           },
           "server_memory_kib": {
-            "start": 37415,
-            "peak": 37667,
-            "end": 37667
+            "start": 38767,
+            "peak": 38927,
+            "end": 38927
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.313
+          "sent_late_ms_p99": 0.318
         },
         {
           "name": "create",
@@ -189,19 +189,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.535,
-            "p90": 0.625,
-            "p99": 1.002,
-            "p99_9": 1.062,
-            "max": 1.594
+            "p50": 0.481,
+            "p90": 0.56,
+            "p99": 0.846,
+            "p99_9": 1.01,
+            "max": 1.023
           },
           "server_memory_kib": {
-            "start": 37667,
-            "peak": 37667,
-            "end": 37667
+            "start": 38927,
+            "peak": 38927,
+            "end": 38927
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.244
+          "sent_late_ms_p99": 0.312
         },
         {
           "name": "login",
@@ -214,19 +214,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 12.543,
-            "p90": 13.023,
-            "p99": 14.031,
-            "p99_9": 15.031,
-            "max": 15.031
+            "p50": 12.519,
+            "p90": 13.055,
+            "p99": 14.311,
+            "p99_9": 14.879,
+            "max": 14.879
           },
           "server_memory_kib": {
-            "start": 37691,
-            "peak": 37695,
-            "end": 37695
+            "start": 38951,
+            "peak": 38951,
+            "end": 38951
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.244
+          "sent_late_ms_p99": 0.266
         },
         {
           "name": "slow-clients",
@@ -239,51 +239,51 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.064,
-            "p90": 0.078,
-            "p99": 0.102,
-            "p99_9": 0.155,
-            "max": 0.327
+            "p50": 0.066,
+            "p90": 0.077,
+            "p99": 0.108,
+            "p99_9": 0.126,
+            "max": 0.271
           },
           "server_memory_kib": {
-            "start": 65151,
-            "peak": 65151,
-            "end": 65151
+            "start": 67431,
+            "peak": 67431,
+            "end": 67431
           },
           "slow_clients_closed": 1000,
-          "sent_late_ms_p99": 0.015
+          "sent_late_ms_p99": 0.013
         }
       ],
       "capacity": [
         {
           "name": "hello",
           "slo_p99_ms": 50.0,
-          "rate": 192000.0,
-          "p99_ms": 4.375
+          "rate": 144000.0,
+          "p99_ms": 1.883
         },
         {
           "name": "list",
           "slo_p99_ms": 50.0,
-          "rate": 14000.0,
-          "p99_ms": 8.943
+          "rate": 15000.0,
+          "p99_ms": 25.887
         },
         {
           "name": "api-key",
           "slo_p99_ms": 50.0,
           "rate": 30000.0,
-          "p99_ms": 3.173
+          "p99_ms": 5.199
         },
         {
           "name": "admin",
           "slo_p99_ms": 50.0,
-          "rate": 11000.0,
-          "p99_ms": 4.547
+          "rate": 12000.0,
+          "p99_ms": 6.211
         },
         {
           "name": "create",
           "slo_p99_ms": 50.0,
-          "rate": 24000.0,
-          "p99_ms": 8.791
+          "rate": 32000.0,
+          "p99_ms": 4.009
         }
       ]
     },
@@ -315,18 +315,18 @@
           "error_rate": 0.0,
           "latency_ms": {
             "p50": 0.081,
-            "p90": 0.095,
-            "p99": 0.129,
-            "p99_9": 0.421,
-            "max": 7.803
+            "p90": 0.101,
+            "p99": 0.15,
+            "p99_9": 0.849,
+            "max": 7.907
           },
           "server_memory_kib": {
-            "start": 614134,
-            "peak": 615642,
-            "end": 515514
+            "start": 600096,
+            "peak": 602940,
+            "end": 520261
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.022
+          "sent_late_ms_p99": 0.019
         },
         {
           "name": "list",
@@ -339,16 +339,16 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.825,
-            "p90": 0.902,
-            "p99": 1.014,
-            "p99_9": 1.174,
-            "max": 1.52
+            "p50": 0.85,
+            "p90": 0.938,
+            "p99": 1.091,
+            "p99_9": 1.428,
+            "max": 1.514
           },
           "server_memory_kib": {
-            "start": 518291,
-            "peak": 518411,
-            "end": 516091
+            "start": 525997,
+            "peak": 526377,
+            "end": 518405
           },
           "slow_clients_closed": 0,
           "sent_late_ms_p99": 0.023
@@ -364,16 +364,16 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 1.261,
-            "p90": 1.349,
-            "p99": 1.6,
-            "p99_9": 1.857,
-            "max": 1.949
+            "p50": 1.206,
+            "p90": 1.257,
+            "p99": 1.7,
+            "p99_9": 1.827,
+            "max": 2.935
           },
           "server_memory_kib": {
-            "start": 516587,
-            "peak": 518283,
-            "end": 518283
+            "start": 518681,
+            "peak": 519397,
+            "end": 519397
           },
           "slow_clients_closed": 0,
           "sent_late_ms_p99": 0.023
@@ -381,7 +381,7 @@
         {
           "name": "search",
           "rate": 200.0,
-          "answered_per_sec": 199.96718496501617,
+          "answered_per_sec": 199.97344298684305,
           "sent": 2000,
           "failed": 0,
           "statuses": {
@@ -389,19 +389,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 6.599,
-            "p90": 7.043,
-            "p99": 8.695,
-            "p99_9": 10.783,
-            "max": 11.455
+            "p50": 6.547,
+            "p90": 6.915,
+            "p99": 9.223,
+            "p99_9": 10.911,
+            "max": 12.327
           },
           "server_memory_kib": {
-            "start": 525470,
-            "peak": 544046,
-            "end": 543486
+            "start": 527032,
+            "peak": 540173,
+            "end": 540173
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.033
+          "sent_late_ms_p99": 0.035
         },
         {
           "name": "api-key",
@@ -414,19 +414,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.46,
-            "p90": 0.522,
-            "p99": 0.586,
-            "p99_9": 0.685,
-            "max": 0.865
+            "p50": 0.459,
+            "p90": 0.532,
+            "p99": 0.592,
+            "p99_9": 0.657,
+            "max": 1.209
           },
           "server_memory_kib": {
-            "start": 549442,
-            "peak": 552230,
-            "end": 542582
+            "start": 544076,
+            "peak": 544508,
+            "end": 542048
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.022
+          "sent_late_ms_p99": 0.013
         },
         {
           "name": "admin",
@@ -439,19 +439,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.836,
-            "p90": 1.108,
-            "p99": 1.264,
-            "p99_9": 1.64,
-            "max": 1.82
+            "p50": 0.951,
+            "p90": 1.041,
+            "p99": 1.253,
+            "p99_9": 1.628,
+            "max": 1.703
           },
           "server_memory_kib": {
-            "start": 543010,
-            "peak": 543442,
-            "end": 543442
+            "start": 543256,
+            "peak": 545700,
+            "end": 543244
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.445
+          "sent_late_ms_p99": 0.35
         },
         {
           "name": "create",
@@ -464,19 +464,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.626,
-            "p90": 0.716,
-            "p99": 0.911,
-            "p99_9": 1.196,
-            "max": 1.353
+            "p50": 0.614,
+            "p90": 0.694,
+            "p99": 0.92,
+            "p99_9": 1.09,
+            "max": 4.907
           },
           "server_memory_kib": {
-            "start": 545130,
-            "peak": 545934,
-            "end": 545934
+            "start": 547629,
+            "peak": 547797,
+            "end": 547797
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.032
+          "sent_late_ms_p99": 0.205
         },
         {
           "name": "login",
@@ -489,19 +489,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 14.839,
-            "p90": 15.511,
-            "p99": 16.135,
-            "p99_9": 16.767,
-            "max": 16.767
+            "p50": 14.607,
+            "p90": 15.199,
+            "p99": 16.607,
+            "p99_9": 16.671,
+            "max": 16.671
           },
           "server_memory_kib": {
-            "start": 623927,
-            "peak": 623963,
-            "end": 623963
+            "start": 625726,
+            "peak": 625738,
+            "end": 625738
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.139
+          "sent_late_ms_p99": 0.406
         },
         {
           "name": "slow-clients",
@@ -514,51 +514,51 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.091,
-            "p90": 0.097,
-            "p99": 0.133,
-            "p99_9": 0.176,
-            "max": 0.344
+            "p50": 0.085,
+            "p90": 0.106,
+            "p99": 0.12,
+            "p99_9": 0.166,
+            "max": 0.278
           },
           "server_memory_kib": {
-            "start": 645751,
-            "peak": 646163,
-            "end": 646163
+            "start": 666642,
+            "peak": 668294,
+            "end": 668294
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.019
+          "sent_late_ms_p99": 0.01
         }
       ],
       "capacity": [
         {
           "name": "hello",
           "slo_p99_ms": 50.0,
-          "rate": 176000.0,
-          "p99_ms": 2.619
+          "rate": 192000.0,
+          "p99_ms": 23.263
         },
         {
           "name": "list",
           "slo_p99_ms": 50.0,
           "rate": 14000.0,
-          "p99_ms": 36.607
+          "p99_ms": 42.143
         },
         {
           "name": "api-key",
           "slo_p99_ms": 50.0,
           "rate": 32000.0,
-          "p99_ms": 18.431
+          "p99_ms": 19.951
         },
         {
           "name": "admin",
           "slo_p99_ms": 50.0,
           "rate": 13000.0,
-          "p99_ms": 32.591
+          "p99_ms": 43.807
         },
         {
           "name": "create",
           "slo_p99_ms": 50.0,
           "rate": 28000.0,
-          "p99_ms": 27.503
+          "p99_ms": 23.711
         }
       ]
     },
@@ -589,19 +589,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.064,
-            "p90": 0.085,
-            "p99": 0.134,
-            "p99_9": 1.16,
-            "max": 9.303
+            "p50": 0.066,
+            "p90": 0.077,
+            "p99": 0.115,
+            "p99_9": 0.893,
+            "max": 15.543
           },
           "server_memory_kib": {
-            "start": 850862,
-            "peak": 852158,
-            "end": 673673
+            "start": 848355,
+            "peak": 854651,
+            "end": 633693
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.017
+          "sent_late_ms_p99": 0.021
         },
         {
           "name": "list",
@@ -614,16 +614,16 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.771,
-            "p90": 0.869,
-            "p99": 1.089,
-            "p99_9": 1.407,
-            "max": 2.119
+            "p50": 0.849,
+            "p90": 0.933,
+            "p99": 1.071,
+            "p99_9": 1.477,
+            "max": 1.809
           },
           "server_memory_kib": {
-            "start": 679790,
-            "peak": 679970,
-            "end": 669202
+            "start": 649420,
+            "peak": 650276,
+            "end": 639840
           },
           "slow_clients_closed": 0,
           "sent_late_ms_p99": 0.023
@@ -639,16 +639,16 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 1.207,
-            "p90": 1.254,
-            "p99": 1.695,
-            "p99_9": 1.873,
-            "max": 2.889
+            "p50": 1.23,
+            "p90": 1.35,
+            "p99": 1.698,
+            "p99_9": 1.823,
+            "max": 1.943
           },
           "server_memory_kib": {
-            "start": 669386,
-            "peak": 670974,
-            "end": 670974
+            "start": 640100,
+            "peak": 643856,
+            "end": 643856
           },
           "slow_clients_closed": 0,
           "sent_late_ms_p99": 0.023
@@ -656,7 +656,7 @@
         {
           "name": "search",
           "rate": 200.0,
-          "answered_per_sec": 199.97068519741813,
+          "answered_per_sec": 199.93760511168512,
           "sent": 2000,
           "failed": 0,
           "statuses": {
@@ -664,19 +664,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 6.563,
-            "p90": 7.063,
-            "p99": 9.143,
-            "p99_9": 10.743,
-            "max": 12.591
+            "p50": 6.535,
+            "p90": 7.083,
+            "p99": 9.287,
+            "p99_9": 10.527,
+            "max": 10.895
           },
           "server_memory_kib": {
-            "start": 675781,
-            "peak": 685685,
-            "end": 685685
+            "start": 648790,
+            "peak": 664621,
+            "end": 664621
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.031
+          "sent_late_ms_p99": 0.03
         },
         {
           "name": "api-key",
@@ -689,19 +689,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.411,
-            "p90": 0.45,
-            "p99": 0.552,
-            "p99_9": 0.663,
-            "max": 1.181
+            "p50": 0.385,
+            "p90": 0.465,
+            "p99": 0.549,
+            "p99_9": 0.83,
+            "max": 1.038
           },
           "server_memory_kib": {
-            "start": 685857,
-            "peak": 689069,
-            "end": 689069
+            "start": 666365,
+            "peak": 666873,
+            "end": 666269
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.014
+          "sent_late_ms_p99": 0.023
         },
         {
           "name": "admin",
@@ -714,19 +714,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.841,
-            "p90": 1.078,
-            "p99": 1.249,
-            "p99_9": 1.724,
-            "max": 1.998
+            "p50": 0.821,
+            "p90": 0.925,
+            "p99": 1.184,
+            "p99_9": 1.331,
+            "max": 3.669
           },
           "server_memory_kib": {
-            "start": 689169,
-            "peak": 691949,
-            "end": 691949
+            "start": 666985,
+            "peak": 668389,
+            "end": 668389
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.429
+          "sent_late_ms_p99": 0.319
         },
         {
           "name": "create",
@@ -739,19 +739,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.633,
-            "p90": 0.757,
-            "p99": 1.125,
-            "p99_9": 3.231,
-            "max": 3.709
+            "p50": 0.584,
+            "p90": 0.685,
+            "p99": 0.883,
+            "p99_9": 1.074,
+            "max": 1.606
           },
           "server_memory_kib": {
-            "start": 692117,
-            "peak": 692349,
-            "end": 692349
+            "start": 668489,
+            "peak": 668869,
+            "end": 668869
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.345
+          "sent_late_ms_p99": 0.03
         },
         {
           "name": "login",
@@ -764,19 +764,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 14.647,
-            "p90": 15.335,
-            "p99": 15.967,
-            "p99_9": 17.471,
-            "max": 17.471
+            "p50": 14.527,
+            "p90": 15.479,
+            "p99": 16.975,
+            "p99_9": 17.951,
+            "max": 17.951
           },
           "server_memory_kib": {
-            "start": 731345,
-            "peak": 731389,
-            "end": 731389
+            "start": 746826,
+            "peak": 746854,
+            "end": 746854
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.126
+          "sent_late_ms_p99": 0.288
         },
         {
           "name": "slow-clients",
@@ -789,19 +789,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.062,
-            "p90": 0.079,
+            "p50": 0.059,
+            "p90": 0.077,
             "p99": 0.095,
-            "p99_9": 0.14,
-            "max": 0.221
+            "p99_9": 0.155,
+            "max": 0.372
           },
           "server_memory_kib": {
-            "start": 747423,
-            "peak": 747639,
-            "end": 747639
+            "start": 765588,
+            "peak": 765756,
+            "end": 765756
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.011
+          "sent_late_ms_p99": 0.014
         }
       ],
       "capacity": [
@@ -809,31 +809,31 @@
           "name": "hello",
           "slo_p99_ms": 50.0,
           "rate": 224000.0,
-          "p99_ms": 3.725
+          "p99_ms": 3.465
         },
         {
           "name": "list",
           "slo_p99_ms": 50.0,
           "rate": 14000.0,
-          "p99_ms": 27.295
+          "p99_ms": 31.983
         },
         {
           "name": "api-key",
           "slo_p99_ms": 50.0,
           "rate": 36000.0,
-          "p99_ms": 34.463
+          "p99_ms": 31.135
         },
         {
           "name": "admin",
           "slo_p99_ms": 50.0,
           "rate": 13000.0,
-          "p99_ms": 25.967
+          "p99_ms": 24.511
         },
         {
           "name": "create",
           "slo_p99_ms": 50.0,
           "rate": 30000.0,
-          "p99_ms": 30.047
+          "p99_ms": 39.871
         }
       ]
     },
@@ -864,19 +864,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.13,
-            "p90": 0.151,
-            "p99": 0.202,
-            "p99_9": 0.264,
-            "max": 0.515
+            "p50": 0.128,
+            "p90": 0.144,
+            "p99": 0.201,
+            "p99_9": 0.26,
+            "max": 1.091
           },
           "server_memory_kib": {
-            "start": 1483934,
-            "peak": 1483950,
-            "end": 1483950
+            "start": 1483833,
+            "peak": 1483849,
+            "end": 1483849
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.022
+          "sent_late_ms_p99": 0.011
         },
         {
           "name": "list",
@@ -889,16 +889,16 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 1.65,
-            "p90": 1.864,
-            "p99": 2.567,
-            "p99_9": 3.017,
-            "max": 7.755
+            "p50": 1.668,
+            "p90": 1.85,
+            "p99": 2.581,
+            "p99_9": 3.231,
+            "max": 7.199
           },
           "server_memory_kib": {
-            "start": 1485631,
-            "peak": 1485811,
-            "end": 1485807
+            "start": 1486832,
+            "peak": 1487061,
+            "end": 1487057
           },
           "slow_clients_closed": 0,
           "sent_late_ms_p99": 0.023
@@ -906,7 +906,7 @@
         {
           "name": "filter",
           "rate": 500.0,
-          "answered_per_sec": 499.9657950401187,
+          "answered_per_sec": 499.95701724535206,
           "sent": 5000,
           "failed": 0,
           "statuses": {
@@ -914,24 +914,24 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 2.571,
-            "p90": 2.797,
-            "p99": 3.393,
-            "p99_9": 3.819,
-            "max": 4.951
+            "p50": 2.463,
+            "p90": 2.813,
+            "p99": 3.541,
+            "p99_9": 4.203,
+            "max": 4.755
           },
           "server_memory_kib": {
-            "start": 1485947,
-            "peak": 1486191,
-            "end": 1486187
+            "start": 1487265,
+            "peak": 1487657,
+            "end": 1487657
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.026
+          "sent_late_ms_p99": 0.028
         },
         {
           "name": "search",
           "rate": 200.0,
-          "answered_per_sec": 199.9108919389291,
+          "answered_per_sec": 199.92551513031395,
           "sent": 2000,
           "failed": 0,
           "statuses": {
@@ -939,16 +939,16 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 9.071,
-            "p90": 10.007,
-            "p99": 11.911,
-            "p99_9": 13.183,
-            "max": 13.879
+            "p50": 9.079,
+            "p90": 10.047,
+            "p99": 11.855,
+            "p99_9": 13.439,
+            "max": 14.351
           },
           "server_memory_kib": {
-            "start": 1486253,
-            "peak": 1486289,
-            "end": 1486285
+            "start": 1487784,
+            "peak": 1487836,
+            "end": 1487832
           },
           "slow_clients_closed": 0,
           "sent_late_ms_p99": 0.032
@@ -964,16 +964,16 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 1.105,
-            "p90": 1.179,
-            "p99": 1.682,
-            "p99_9": 2.791,
-            "max": 3.143
+            "p50": 1.121,
+            "p90": 1.204,
+            "p99": 1.945,
+            "p99_9": 2.583,
+            "max": 3.647
           },
           "server_memory_kib": {
-            "start": 1486429,
-            "peak": 1486461,
-            "end": 1486457
+            "start": 1488184,
+            "peak": 1488612,
+            "end": 1488604
           },
           "slow_clients_closed": 0,
           "sent_late_ms_p99": 0.015
@@ -989,19 +989,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 1.736,
-            "p90": 1.967,
-            "p99": 2.515,
-            "p99_9": 2.945,
-            "max": 3.085
+            "p50": 1.787,
+            "p90": 1.931,
+            "p99": 2.369,
+            "p99_9": 2.869,
+            "max": 5.167
           },
           "server_memory_kib": {
-            "start": 1486465,
-            "peak": 1486485,
-            "end": 1486481
+            "start": 1489072,
+            "peak": 1489076,
+            "end": 1489072
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.035
+          "sent_late_ms_p99": 0.346
         },
         {
           "name": "create",
@@ -1014,19 +1014,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 1.281,
-            "p90": 1.549,
-            "p99": 1.927,
-            "p99_9": 2.509,
-            "max": 2.921
+            "p50": 1.388,
+            "p90": 1.54,
+            "p99": 1.797,
+            "p99_9": 2.257,
+            "max": 2.527
           },
           "server_memory_kib": {
-            "start": 1486485,
-            "peak": 1486501,
-            "end": 1486493
+            "start": 1489076,
+            "peak": 1489080,
+            "end": 1489076
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.033
+          "sent_late_ms_p99": 0.031
         },
         {
           "name": "login",
@@ -1039,19 +1039,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 14.279,
-            "p90": 15.287,
-            "p99": 16.799,
-            "p99_9": 17.247,
-            "max": 17.247
+            "p50": 14.479,
+            "p90": 15.255,
+            "p99": 15.735,
+            "p99_9": 16.975,
+            "max": 16.975
           },
           "server_memory_kib": {
-            "start": 1486493,
-            "peak": 1486501,
-            "end": 1486497
+            "start": 1508563,
+            "peak": 1508571,
+            "end": 1508571
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.431
+          "sent_late_ms_p99": 0.193
         },
         {
           "name": "slow-clients",
@@ -1064,19 +1064,19 @@
           },
           "error_rate": 0.0,
           "latency_ms": {
-            "p50": 0.144,
-            "p90": 0.163,
-            "p99": 0.204,
-            "p99_9": 0.311,
-            "max": 3.019
+            "p50": 0.142,
+            "p90": 0.154,
+            "p99": 0.181,
+            "p99_9": 0.227,
+            "max": 0.364
           },
           "server_memory_kib": {
-            "start": 1492093,
-            "peak": 1492109,
-            "end": 1492109
+            "start": 1513523,
+            "peak": 1513535,
+            "end": 1513535
           },
           "slow_clients_closed": 0,
-          "sent_late_ms_p99": 0.022
+          "sent_late_ms_p99": 0.014
         }
       ],
       "capacity": [
@@ -1084,31 +1084,31 @@
           "name": "hello",
           "slo_p99_ms": 50.0,
           "rate": 112000.0,
-          "p99_ms": 47.199
+          "p99_ms": 17.071
         },
         {
           "name": "list",
           "slo_p99_ms": 50.0,
-          "rate": 2750.0,
-          "p99_ms": 25.519
+          "rate": 3000.0,
+          "p99_ms": 25.407
         },
         {
           "name": "api-key",
           "slo_p99_ms": 50.0,
-          "rate": 4000.0,
-          "p99_ms": 46.911
+          "rate": 5500.0,
+          "p99_ms": 49.247
         },
         {
           "name": "admin",
           "slo_p99_ms": 50.0,
           "rate": 2750.0,
-          "p99_ms": 49.663
+          "p99_ms": 34.143
         },
         {
           "name": "create",
           "slo_p99_ms": 50.0,
-          "rate": 8000.0,
-          "p99_ms": 48.127
+          "rate": 5000.0,
+          "p99_ms": 45.247
         }
       ]
     }
