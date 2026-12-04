@@ -280,6 +280,11 @@ pub struct Settings {
     /// `auth.token_lifetime` (an hour by default) and the longest e-mailed link have passed.
     /// E.g. `env_list("PREVIOUS_SECRET_KEYS")`.
     pub previous_secret_keys: Vec<String>,
+    /// Keys that encrypt the models' encrypted fields (default: none). The first encrypts and
+    /// every one decrypts; to rotate, put a new key first, run `reencrypt`, then remove the
+    /// old one. Keep them apart from `secret_key` and backed up: without them, encrypted
+    /// values are lost. E.g. `env_list("ENCRYPTION_KEYS")`.
+    pub encryption_keys: Vec<String>,
     /// Where the data lives.
     pub database: DatabaseSettings,
     /// Listening, time limits, cross-origin access and proxies.
@@ -309,6 +314,7 @@ impl Default for Settings {
         Self {
             secret_key: String::new(),
             previous_secret_keys: Vec::new(),
+            encryption_keys: Vec::new(),
             database: DatabaseSettings::default(),
             server: ServerSettings::default(),
             auth: AuthSettings::default(),
@@ -330,6 +336,7 @@ impl std::fmt::Debug for Settings {
         f.debug_struct("Settings")
             .field("secret_key", &"<hidden>")
             .field("previous_secret_keys", &self.previous_secret_keys.len())
+            .field("encryption_keys", &self.encryption_keys.len())
             .field("database", &self.database)
             .field("server", &self.server)
             .field("auth", &self.auth)

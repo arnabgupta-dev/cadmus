@@ -133,9 +133,10 @@ pub(crate) fn bad_request(message: &str) -> ApiError {
     AdminError::Unsupported(message.to_owned()).into()
 }
 
+/// The row without the values nobody may read: hidden, write-only and encrypted fields.
 fn strip_hidden(resource: &dyn Resource, mut row: Row) -> Row {
-    for name in &resource.options().hidden_fields {
-        row.remove(name);
+    for name in resource.options().unreadable_fields() {
+        row.remove(&name);
     }
     row
 }

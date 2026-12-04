@@ -192,6 +192,8 @@ app.model::<post::Entity>(
 | `list_filter([...])` | a filter dropdown per field above the list (see [The admin site](admin.md)) |
 | `readonly_fields([...])` | shown but not editable, in the admin and the API |
 | `hidden_fields([...])` | never shown or accepted, in the admin, the API or its documentation |
+| `write_only_fields([...])` | accepted but never shown or returned, such as another service's API key; see [Secrets](#secrets) |
+| `encrypted_fields([...])` | write-only text fields also stored encrypted; see [Secrets](#secrets) |
 | `display_field("email")` | the field that names a record where other models link to it (default: the first text field) |
 | `per_page(n)` | rows per list page for this model |
 | `file_fields([...])` | integer fields that hold an uploaded file (set by `field:file`) |
@@ -252,6 +254,61 @@ ModelOptions::new().locked_when(|row| row.get("sent").and_then(|v| v.as_bool()) 
 ```
 
 `CurrentUser::can` in your own routes follows `read_only()` too.
+
+### Secrets
+
+Some values are set by people and then only read by your code: another service's API key, a
+webhook signing secret. Make them **write-only**, and they are taken from forms and the API
+but never shown or returned again:
+
+```rust
+ModelOptions::new()
+    .write_only_fields(["webhook_secret"])
+    .encrypted_fields(["api_key"])          // write-only, and stored encrypted
+```
+
+- **In the admin**, the record's form has an empty password box and says whether a value is
+  saved. Leave it empty to keep the value, type to replace it, or tick *Remove the saved
+  value* (for fields that may be empty).
+- **In the REST API**, `POST`, `PUT` and `PATCH` accept them, and no answer contains them.
+  Left out of a `PUT` or `PATCH`, the saved value is kept; `null` clears it. The API
+  documentation marks them `writeOnly`.
+- **Nowhere else either**: lists, search, sorting, filters and inline tables leave them out,
+  and the audit log records that one changed, with `(hidden)` for its values.
+
+**Encrypted fields** are also stored encrypted (XChaCha20-Poly1305), so the database, its
+backups and anyone reading them see only `enc:v1:...`. Each value is bound to its table,
+column and row: copied into another row, it no longer decrypts. They must be text columns, on
+models with a single-column primary key, and the app needs encryption keys:
+
+```sh
+ENCRYPTION_KEYS=<a key>                    # cadmus secret prints one
+```
+
+```rust
+encryption_keys: env_list("ENCRYPTION_KEYS"),   // in Settings
+```
+
+Your own code reads a value with `FieldCipher`, which routes take as an extractor (and jobs
+and commands get from `App::field_cipher`):
+
+```rust
+async fn sync(cipher: FieldCipher, ...) -> ApiResult<...> {
+    let provider = provider::Entity::find_by_id(id).one(&db).await?.unwrap();
+    let key = cipher.decrypt(provider::Column::ApiKey, provider.id, &provider.api_key)?;
+    // cipher.encrypt(provider::Column::ApiKey, provider.id, "...") to write one yourself
+    ...
+}
+```
+
+**Changing keys**: put the new key first (`ENCRYPTION_KEYS=<new>,<old>`). The first key
+encrypts and every listed key decrypts, so nothing breaks. Then run
+`cargo run -- reencrypt`, which encrypts every value again with the first key, and remove
+the old key. `reencrypt` also encrypts values stored before a column was made encrypted:
+run it after adding a column with values to `encrypted_fields`.
+
+Keep the encryption keys apart from `SECRET_KEY` and back them up with the database: without
+them, encrypted values cannot be recovered.
 
 ## Rich text
 

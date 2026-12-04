@@ -45,6 +45,7 @@ mod audit_admin;
 mod auth;
 mod connections;
 mod docs;
+mod encryption;
 mod error;
 mod handlers;
 mod home;
@@ -83,6 +84,7 @@ pub use auth::{
     UserStore, hash_password, hash_password_async, totp_uri, verify_totp,
 };
 pub use docs::DocsConfig;
+pub use encryption::FieldCipher;
 pub use error::{AdminError, ApiError, ApiResult, ErrorFormat, ErrorReply};
 pub use home::HomeConfig;
 pub use html::clean_html;
@@ -199,6 +201,8 @@ pub(crate) struct AdminState {
     pub(crate) jobs: Option<jobs::Jobs>,
     /// Where the audit log is read from; `None` when it is off.
     pub(crate) audit: Option<sea_orm::DatabaseConnection>,
+    /// The keys of encrypted fields, for [`FieldCipher`] in routes of the app's own.
+    pub(crate) cipher: encryption::Shared,
 }
 
 impl AdminState {
@@ -331,9 +335,17 @@ pub struct AdminBuilder {
     authenticate: Option<auth::AuthenticateFn>,
     jobs: Option<jobs::Jobs>,
     audit: Option<sea_orm::DatabaseConnection>,
+    /// The app's encryption keys, as [`App`] shares them with its models.
+    cipher: Option<encryption::Shared>,
 }
 
 impl AdminBuilder {
+    /// The app's encryption keys, as [`App`] shares them with its models.
+    pub(crate) fn cipher(mut self, cipher: encryption::Shared) -> Self {
+        self.cipher = Some(cipher);
+        self
+    }
+
     /// Where the audit log is read from, if it is on, as [`App`] sets it.
     pub(crate) fn audit(mut self, db: Option<sea_orm::DatabaseConnection>) -> Self {
         self.audit = db;
@@ -503,6 +515,10 @@ impl AdminBuilder {
         for resource in &self.resources {
             check_file_fields(resource.as_ref(), self.uploads.is_some())?;
             check_rich_text(resource.as_ref())?;
+            check_write_only_fields(
+                resource.as_ref(),
+                self.cipher.as_ref().is_some_and(|c| c.get().is_some()),
+            )?;
         }
 
         let mut templates = minijinja::Environment::new();
@@ -561,6 +577,7 @@ impl AdminBuilder {
                 ended_logins: used::EndedLogins::default(),
                 jobs: self.jobs,
                 audit: self.audit,
+                cipher: self.cipher.unwrap_or_default(),
             }),
         })
     }
@@ -603,6 +620,72 @@ fn check_actions(resource: &dyn Resource) -> Result<(), AdminError> {
                 return Err(error(format!(
                     "`{field}` is not a column the admin can edit"
                 )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks a model's write-only and encrypted fields: columns that can be written, kept out
+/// of everything that would show them, and, if encrypted, text, on a model with a single
+/// primary key, in an app with encryption keys.
+fn check_write_only_fields(resource: &dyn Resource, keys: bool) -> Result<(), AdminError> {
+    let options = resource.options();
+    let single_key = resource.fields().iter().filter(|f| f.primary_key).count() == 1;
+    let named = options
+        .write_only_fields
+        .iter()
+        .map(|name| (name, false))
+        .chain(options.encrypted_fields.iter().map(|name| (name, true)));
+    for (name, encrypted) in named {
+        let error = |message: &str| {
+            AdminError::Config(format!(
+                "model `{}`, {} field `{name}`: {message}",
+                resource.slug(),
+                if encrypted { "encrypted" } else { "write-only" }
+            ))
+        };
+        let Some(field) = resource.fields().iter().find(|f| &f.name == name) else {
+            return Err(error("no such column"));
+        };
+        if !field.editable || field.primary_key || field.auto {
+            return Err(error(
+                "must be a column the admin can write, not the primary key",
+            ));
+        }
+        let shown_in = [
+            ("hidden_fields", options.hidden_fields.contains(name)),
+            ("readonly_fields", options.readonly_fields.contains(name)),
+            ("list_display", options.list_display.contains(name)),
+            ("search_fields", options.search_fields.contains(name)),
+            ("list_filter", options.list_filter.contains(name)),
+            ("file_fields", options.file_fields.contains(name)),
+            ("rich_text", options.rich_text.contains(name)),
+            (
+                "display_field",
+                options.display_field.as_deref() == Some(name.as_str()),
+            ),
+            (
+                "owner_field",
+                options.owner_field.as_deref() == Some(name.as_str()),
+            ),
+            ("choices", options.choices.iter().any(|(c, _)| c == name)),
+        ];
+        if let Some((setting, _)) = shown_in.iter().find(|(_, listed)| *listed) {
+            return Err(error(&format!("cannot also be in {setting}")));
+        }
+        if encrypted {
+            if !matches!(field.kind, FieldKind::Text | FieldKind::LongText) {
+                return Err(error("must be a text column"));
+            }
+            if !single_key {
+                return Err(error("the model needs a single-column primary key"));
+            }
+            if !keys {
+                return Err(error(
+                    "the app has no encryption keys: set `encryption_keys` in the settings \
+                     (or call App::encryption_keys)",
+                ));
             }
         }
     }

@@ -26,7 +26,8 @@ Then run `cargo run -- migrate`: it adds the table the log needs, `audit_entry`.
 - An entry is written **in the same transaction as the change**: if one is not saved,
   neither is the other. A save that changes nothing, or that a model's own checks refuse,
   leaves no entry.
-- Hidden fields (`hidden_fields`) are recorded as changed, with `(hidden)` for their values.
+- Hidden, write-only and encrypted fields are recorded as changed, with `(hidden)` for
+  their values.
   Texts longer than 2,000 characters are cut.
 
 Leave a model out with `ModelOptions::new().not_audited()`, for rows that change too often to

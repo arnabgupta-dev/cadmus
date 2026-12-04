@@ -183,12 +183,31 @@ pub(crate) fn render(
     Ok(Html(html))
 }
 
+/// The fields whose values may be shown: not hidden, write-only or encrypted.
 fn visible_fields(resource: &dyn Resource) -> impl Iterator<Item = &Field> {
-    let hidden = &resource.options().hidden_fields;
+    let options = resource.options();
     resource
         .fields()
         .iter()
-        .filter(move |f| !hidden.contains(&f.name))
+        .filter(move |f| !options.unreadable(&f.name))
+}
+
+/// The fields a form has: the visible ones and the write-only ones, in order.
+fn form_columns(resource: &dyn Resource) -> impl Iterator<Item = &Field> {
+    let options = resource.options();
+    resource
+        .fields()
+        .iter()
+        .filter(move |f| !options.hidden_fields.contains(&f.name))
+}
+
+/// Whether a stored value is there: not null and not empty.
+fn is_saved(value: Option<&serde_json::Value>) -> bool {
+    match value {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::String(text)) => !text.is_empty(),
+        Some(_) => true,
+    }
 }
 
 /// A stored boolean, which some databases return as `0`/`1`.
@@ -1392,6 +1411,10 @@ struct FormField<'a> {
     /// For a file field: a file picker, and the current file if there is one.
     file_field: bool,
     file: Option<FileView>,
+    /// A write-only field: a password box, always empty.
+    secret: bool,
+    /// For a write-only field: whether a value is saved.
+    saved: bool,
 }
 
 /// An uploaded file as a form shows it.
@@ -1588,7 +1611,33 @@ async fn form_fields<'a>(
         .filter(|_| !session.access.is_superuser());
     let mut fields = Vec::new();
     // A database-generated key has nothing to show before the row exists.
-    for f in visible_fields(resource).filter(|f| !(creating && f.auto)) {
+    for f in form_columns(resource).filter(|f| !(creating && f.auto)) {
+        if resource.options().write_only(&f.name) {
+            let saved = row.is_some_and(|r| is_saved(r.get(&f.name)));
+            let readonly = !f.editable || readonly_names.contains(&f.name);
+            fields.push(FormField {
+                name: &f.name,
+                label: &f.label,
+                kind: f.kind,
+                value: String::new(),
+                required: creating && !f.nullable && !f.has_default && !readonly,
+                readonly,
+                choices: None,
+                search: None,
+                hint: Some(match (creating, saved) {
+                    (true, _) => "It can't be shown once saved.".into(),
+                    (false, true) => {
+                        "A value is saved; it can't be shown. Type a new one to replace it.".into()
+                    }
+                    (false, false) => "Nothing is saved yet.".into(),
+                }),
+                file_field: false,
+                file: None,
+                secret: true,
+                saved: saved && f.nullable && !readonly,
+            });
+            continue;
+        }
         let owned = owner_locked == Some(&f.name);
         let readonly = !f.editable
             || f.auto
@@ -1684,6 +1733,8 @@ async fn form_fields<'a>(
             hint,
             file_field,
             file,
+            secret: false,
+            saved: false,
         });
     }
     Ok(fields)
@@ -1904,11 +1955,26 @@ fn form_input(resource: &dyn Resource, form: &FormData) -> Input {
         .filter(|(name, _)| name.as_str() != CSRF_FIELD && !inlines::is_inline_input(name))
         .map(|(name, value)| (name.clone(), Some(value.clone())))
         .collect();
+    // A write-only box left empty keeps what is saved; its "remove" box clears it.
+    for field in resource.fields() {
+        if !resource.options().write_only(&field.name) {
+            continue;
+        }
+        let unset = format!("{}{UNSET_SUFFIX}", field.name);
+        if input.remove(&unset).is_some() {
+            input.insert(field.name.clone(), None);
+        } else if input
+            .get(&field.name)
+            .is_some_and(|value| value.as_deref().unwrap_or_default().is_empty())
+        {
+            input.remove(&field.name);
+        }
+    }
     // Browsers omit unchecked checkboxes entirely, so absence means false here.
     for field in resource
         .fields()
         .iter()
-        .filter(|f| f.kind == FieldKind::Boolean)
+        .filter(|f| f.kind == FieldKind::Boolean && !resource.options().write_only(&f.name))
     {
         input
             .entry(field.name.clone())
@@ -1939,14 +2005,21 @@ fn checked_links(resource: &dyn Resource, form: &FormData) -> Vec<(String, Vec<S
         .collect()
 }
 
+/// The name of the box that clears a write-only field: `<field>__unset`.
+const UNSET_SUFFIX: &str = "__unset";
+
 /// Turns submitted text back into a row so a rejected form can be shown again as typed.
+/// Write-only values are left out: what was typed is not sent back to the browser.
 fn echo_row(resource: &dyn Resource, form: &FormData) -> Row {
+    let options = resource.options();
     let mut row: Row = form
         .iter()
         .filter(|(name, _)| {
             name.as_str() != CSRF_FIELD
                 && !name.contains("__link")
                 && !inlines::is_inline_input(name)
+                && !options.write_only(name)
+                && !name.ends_with(UNSET_SUFFIX)
         })
         .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
         .collect();
@@ -1995,6 +2068,21 @@ async fn form_error(
     let mut row = echo_row(resource, form);
     if let (Some(id), Some(pk)) = (id, pk_name(resource)) {
         row.insert(pk.to_owned(), serde_json::Value::String(id.to_owned()));
+    }
+    // Whether write-only fields have a value saved, which the form says, comes from the row.
+    let write_only: Vec<&Field> = resource
+        .fields()
+        .iter()
+        .filter(|f| resource.options().write_only(&f.name))
+        .collect();
+    if let Some(id) = id.filter(|_| !write_only.is_empty())
+        && let Some(current) = resource.get(id).await?
+    {
+        for field in write_only {
+            if let Some(value) = current.get(&field.name) {
+                row.insert(field.name.clone(), value.clone());
+            }
+        }
     }
     // Nothing was saved, so the rows below are shown as typed too.
     let echo = inlines::Echo::unsaved(form);

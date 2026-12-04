@@ -47,6 +47,7 @@ Every project is also its own command line. Run them as `cargo run -- <command>`
 | `routes` | list the generated addresses |
 | `check` | check the configuration without starting the server |
 | `runjob NAME` | run one of the project's [jobs](jobs.md) now |
+| `reencrypt` | encrypt every [encrypted field](models.md#secrets)'s value again with the first encryption key |
 | `jobs` | run the project's [jobs](jobs.md) as they fall due, without serving requests |
 
 Add `--help` to any command for its options.

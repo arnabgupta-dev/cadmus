@@ -100,6 +100,8 @@ pub struct App {
     jobs_in_server: bool,
     /// Whether the audit log is on, shared with every model registered.
     audit: crate::audit::Switch,
+    /// The keys of encrypted fields, shared with every model registered.
+    cipher: crate::encryption::Shared,
 }
 
 type CommandFn = Arc<
@@ -159,6 +161,7 @@ impl App {
             jobs: Vec::new(),
             jobs_in_server: true,
             audit: crate::audit::Switch::default(),
+            cipher: crate::encryption::Shared::default(),
         }
     }
 
@@ -211,6 +214,7 @@ impl App {
         let Settings {
             secret_key,
             previous_secret_keys,
+            encryption_keys,
             database: _,
             server,
             auth,
@@ -258,6 +262,11 @@ impl App {
 
         let ui = admin.ui()?;
         let mut app = Self::new(db, auth_config).settings(ui);
+        if !encryption_keys.is_empty() {
+            app = app
+                .encryption_keys(encryption_keys)
+                .map_err(|e| setting_error("encryption_keys", e))?;
+        }
         app.bind = server.bind;
         app.admin_base = Some(admin.path);
         app.api_base = Some(api.path);
@@ -1026,6 +1035,29 @@ impl App {
         Ok(self)
     }
 
+    /// The keys that encrypt the models' encrypted fields
+    /// ([`ModelOptions::encrypted_fields`]): the first encrypts, and every one decrypts, so
+    /// to rotate, put a new key first, run the `reencrypt` command, then remove the old one.
+    /// Each is at least 32 bytes (`cadmus secret` prints one). Keep them apart from the
+    /// secret key, and back them up: without them, encrypted values are lost.
+    ///
+    /// # Errors
+    /// Returns [`AdminError::Config`] if there are none, or one is short or repeated.
+    pub fn encryption_keys<S: AsRef<[u8]>>(
+        self,
+        keys: impl IntoIterator<Item = S>,
+    ) -> Result<Self, AdminError> {
+        self.cipher.set(crate::FieldCipher::new(keys)?);
+        Ok(self)
+    }
+
+    /// What encrypts and decrypts encrypted fields, for jobs and commands of your own;
+    /// `None` without [`App::encryption_keys`]. Routes take it as an extractor.
+    #[must_use]
+    pub fn field_cipher(&self) -> Option<crate::FieldCipher> {
+        self.cipher.get()
+    }
+
     /// Registers a SeaORM entity: its table is managed by `migrate`, and it appears in the
     /// admin and the REST API.
     #[must_use]
@@ -1045,7 +1077,8 @@ impl App {
         let unique_where = options.unique_where.clone();
         let resource = SeaOrmResource::<E>::new(self.db.clone())
             .options(options)
-            .audit(self.audit.clone());
+            .audit(self.audit.clone())
+            .cipher(self.cipher.clone());
         self.resources.push(Arc::new(resource));
         self.schema
             .push(Box::new(|builder| builder.register(E::default())));
@@ -1539,7 +1572,8 @@ impl App {
             .error_format_shared(self.error_format.clone())
             .authenticate_shared(self.authenticate.clone())
             .jobs(self.job_runner())
-            .audit(self.audit.is_on().then(|| self.db.clone()));
+            .audit(self.audit.is_on().then(|| self.db.clone()))
+            .cipher(self.cipher.clone());
         if let Some(base) = &self.admin_base {
             builder = builder.base_path(base.clone());
         }
@@ -2056,6 +2090,18 @@ impl App {
                 Ok(())
             }
             Command::Jobs => self.run_jobs().await,
+            Command::Reencrypt => {
+                let mut total = 0;
+                for resource in &self.resources {
+                    let rewritten = resource.reencrypt().await?;
+                    if rewritten > 0 {
+                        println!("{}: {rewritten} values encrypted again", resource.slug());
+                    }
+                    total += rewritten;
+                }
+                println!("{total} values encrypted again; every value is now under the first key");
+                Ok(())
+            }
         }
     }
 }
@@ -2217,6 +2263,10 @@ fn check_settings(settings: &Settings) -> Result<(), AdminError> {
         .map_err(|e| setting_error("secret_key", e))?
         .previous_secrets(settings.previous_secret_keys.clone())
         .map_err(|e| setting_error("previous_secret_keys", e))?;
+    if !settings.encryption_keys.is_empty() {
+        crate::FieldCipher::new(&settings.encryption_keys)
+            .map_err(|e| setting_error("encryption_keys", e))?;
+    }
     settings.admin.ui()?;
     base_path(Some(settings.admin.path.clone()), "/admin")
         .map_err(|e| setting_error("admin.path", e))?;
@@ -2479,6 +2529,9 @@ enum Command {
     },
     /// Run the project's jobs as they fall due, without serving requests.
     Jobs,
+    /// Encrypt every encrypted field's value again with the first encryption key: after
+    /// adding a key, before removing an old one, or after encrypting a column with values.
+    Reencrypt,
 }
 
 fn read_password(from_stdin: bool) -> Result<String, AdminError> {

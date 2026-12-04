@@ -507,8 +507,18 @@ fn write_schema(
         if !writable {
             continue;
         }
-        properties.insert(field.name.clone(), field_schema(field));
-        if required(field) {
+        let mut schema = field_schema(field);
+        if options.write_only(&field.name) {
+            schema["writeOnly"] = json!(true);
+            schema["description"] = json!(if creating {
+                "Never returned once saved."
+            } else {
+                "Never returned once saved; left out, the saved value is kept."
+            });
+        }
+        properties.insert(field.name.clone(), schema);
+        // A write-only value left out of a replacement is kept, so it is never required.
+        if required(field) && (creating || !options.write_only(&field.name)) {
             needed.push(json!(field.name));
         }
     }
@@ -562,13 +572,13 @@ fn describe_model(
         "a"
     };
     let one = format!("{article} {noun}");
-    let hidden = &resource.options().hidden_fields;
+    let options = resource.options();
 
     let mut properties = Map::new();
     for field in resource
         .fields()
         .iter()
-        .filter(|f| !hidden.contains(&f.name))
+        .filter(|f| !options.unreadable(&f.name))
     {
         properties.insert(field.name.clone(), field_schema(field));
     }
@@ -599,7 +609,7 @@ fn describe_model(
     let sort_values: Vec<String> = resource
         .fields()
         .iter()
-        .filter(|f| !hidden.contains(&f.name))
+        .filter(|f| !options.unreadable(&f.name))
         .flat_map(|f| [f.name.clone(), format!("-{}", f.name)])
         .collect();
     // One parameter per column a list can be filtered by; the comparison suffixes are
@@ -612,7 +622,7 @@ fn describe_model(
         json!({ "name": "sort", "in": "query", "description": "Column to order by; prefix with `-` for highest first. By default rows come in primary-key order.", "schema": { "type": "string", "enum": sort_values } }),
     ];
     for field in resource.fields().iter().filter(|f| {
-        !hidden.contains(&f.name)
+        !options.unreadable(&f.name)
             && !reserved.contains(&f.name.as_str())
             && !matches!(f.kind, FieldKind::Json | FieldKind::Other)
     }) {

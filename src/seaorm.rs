@@ -91,6 +91,8 @@ pub struct SeaOrmResource<E: EntityTrait> {
     options: ModelOptions,
     /// The app's audit log switch.
     audit: crate::audit::Switch,
+    /// The app's encryption keys, for encrypted fields.
+    cipher: crate::encryption::Shared,
 }
 
 impl<E: EntityTrait> SeaOrmResource<E> {
@@ -159,7 +161,24 @@ impl<E: EntityTrait> SeaOrmResource<E> {
             pk,
             options: ModelOptions::default(),
             audit: crate::audit::Switch::default(),
+            cipher: crate::encryption::Shared::default(),
         }
+    }
+
+    /// Encrypts this model's encrypted fields with the keys `cipher` will hold.
+    #[must_use]
+    pub(crate) fn cipher(mut self, cipher: crate::encryption::Shared) -> Self {
+        self.cipher = cipher;
+        self
+    }
+
+    fn field_cipher(&self) -> Result<crate::encryption::FieldCipher, AdminError> {
+        self.cipher.get().ok_or_else(|| {
+            AdminError::Config(format!(
+                "model `{}` has encrypted fields, and the app has no encryption keys",
+                self.slug
+            ))
+        })
     }
 
     /// Records this model's changes in the audit log while `switch` is on.
@@ -518,19 +537,28 @@ impl<E: EntityTrait> SeaOrmResource<E> {
     }
 
     /// Fills `model` from the input, skipping columns the admin must not write.
+    ///
+    /// Encrypted fields are sealed for the row `id`. A new row has no id yet: their values
+    /// are set empty and returned, with their columns' indexes, to seal once it has one.
     fn apply_input(
         &self,
         model: &mut E::ActiveModel,
         input: &Input,
-        creating: bool,
+        id: Option<&str>,
         mode: WriteMode,
-    ) -> Result<(), AdminError> {
+    ) -> Result<Vec<(usize, String)>, AdminError> {
+        let creating = id.is_none();
+        let mut deferred = Vec::new();
         for (i, field) in self.fields.iter().enumerate() {
             let skip = !field.editable
                 || field.auto
                 || (field.primary_key && !creating)
                 || self.options.readonly_fields.contains(&field.name)
-                || self.options.hidden_fields.contains(&field.name);
+                || self.options.hidden_fields.contains(&field.name)
+                // Nobody can send back a value they never saw: left out, it is kept.
+                || (!creating
+                    && self.options.write_only(&field.name)
+                    && !input.contains_key(&field.name));
             if skip {
                 continue;
             }
@@ -545,7 +573,8 @@ impl<E: EntityTrait> SeaOrmResource<E> {
             );
             let generated;
             let cleaned;
-            let provided = match input.get(&field.name) {
+            let sealed;
+            let mut provided = match input.get(&field.name) {
                 None if mode == WriteMode::Patch => continue,
                 // A new row with a UUID key and none given gets a fresh one.
                 None | Some(None)
@@ -575,6 +604,25 @@ impl<E: EntityTrait> SeaOrmResource<E> {
                 }
                 Some(Some(text)) => Some(text.as_str()),
             };
+            if self.options.encrypted(&field.name)
+                && let Some(text) = provided.filter(|text| !text.is_empty())
+            {
+                match id {
+                    Some(id) => {
+                        sealed = self.field_cipher()?.seal(
+                            E::default().table_name(),
+                            &field.name,
+                            id,
+                            text,
+                        );
+                        provided = Some(sealed.as_str());
+                    }
+                    None => {
+                        deferred.push((i, text.to_owned()));
+                        provided = Some("");
+                    }
+                }
+            }
             if let Some(text) = provided
                 && !field.choices.is_empty()
                 && !field.choices.iter().any(|c| c == text)
@@ -588,7 +636,7 @@ impl<E: EntityTrait> SeaOrmResource<E> {
             };
             set_value::<E>(model, self.columns[i], value, ty).map_err(|e| bad(e.to_string()))?;
         }
-        Ok(())
+        Ok(deferred)
     }
 }
 
@@ -615,7 +663,7 @@ where
             crate::audit::AuditEntry::new(&self.slug, id, action).label(label),
             before,
             after,
-            &self.options.hidden_fields,
+            &self.options.unreadable_fields(),
         );
         if action == "update" && entry.is_empty() {
             return Ok(());
@@ -675,7 +723,7 @@ where
                 } else {
                     self.options.search_fields.contains(&field.name)
                 };
-                if chosen && !self.options.hidden_fields.contains(&field.name) {
+                if chosen && !self.options.unreadable(&field.name) {
                     any = any.add(self.matches(i, term));
                     searchable += 1;
                 }
@@ -701,7 +749,7 @@ where
         let sorted = query.sort.as_deref().and_then(|name| {
             self.fields
                 .iter()
-                .position(|f| f.name == name && !self.options.hidden_fields.contains(&f.name))
+                .position(|f| f.name == name && !self.options.unreadable(&f.name))
         });
         if let Some(i) = sorted {
             let order = if query.descending {
@@ -835,8 +883,8 @@ where
 
     async fn create(&self, input: &Input) -> Result<Option<Row>, AdminError> {
         let mut model = <E::ActiveModel as ActiveModelTrait>::default();
-        self.apply_input(&mut model, input, true, WriteMode::Replace)?;
-        if self.options.many_to_many.is_empty() && !self.auditing() {
+        let deferred = self.apply_input(&mut model, input, None, WriteMode::Replace)?;
+        if deferred.is_empty() && self.options.many_to_many.is_empty() && !self.auditing() {
             // One statement, which needs no transaction around it: that would be two more
             // round trips to the database.
             let saved = model.insert(&self.db).await.map_err(db_error)?;
@@ -856,6 +904,29 @@ where
         let links = self.link_input(&txn, input).await?;
         let saved = model.insert(&txn).await.map_err(db_error)?;
         let id = self.pk.and_then(|i| id_text(&saved.get(self.columns[i])));
+        if !deferred.is_empty() {
+            // Now that the row has its id, its encrypted values can be sealed for it.
+            let id = id.as_deref().ok_or_else(|| {
+                AdminError::Unsupported(format!(
+                    "`{}` needs a single-column primary key for its encrypted fields",
+                    self.slug
+                ))
+            })?;
+            let cipher = self.field_cipher()?;
+            let mut model = saved.into_active_model();
+            for (i, plain) in &deferred {
+                let sealed =
+                    cipher.seal(E::default().table_name(), &self.fields[*i].name, id, plain);
+                let value = parse_value(&self.types[*i], Some(&sealed)).map_err(|message| {
+                    AdminError::BadInput {
+                        field: self.fields[*i].name.clone(),
+                        message,
+                    }
+                })?;
+                set_value::<E>(&mut model, self.columns[*i], value, &self.types[*i])?;
+            }
+            model.update(&txn).await.map_err(db_error)?;
+        }
         if let Some(id) = &id {
             for (many, targets) in &links {
                 many.link.replace(&txn, id, targets).await?;
@@ -884,7 +955,7 @@ where
             .await?
             .ok_or_else(|| AdminError::NotFound(format!("{} `{id}`", self.slug)))?;
         let mut model = current.into_active_model();
-        self.apply_input(&mut model, input, false, mode)?;
+        self.apply_input(&mut model, input, Some(id), mode)?;
         let links = self.link_input(&txn, input).await?;
         if model.is_changed() {
             model.update(&txn).await.map_err(db_error)?;
@@ -899,6 +970,56 @@ where
         }
         txn.commit().await?;
         Ok(())
+    }
+
+    async fn reencrypt(&self) -> Result<u64, AdminError> {
+        if self.options.encrypted_fields.is_empty() {
+            return Ok(0);
+        }
+        let cipher = self.field_cipher()?;
+        let pk = self.pk_index()?;
+        let table = E::default().table_name();
+        let rows = self.reader().into_json().all(&self.db).await?;
+        let mut rewritten = 0;
+        for row in rows {
+            let serde_json::Value::Object(map) = row else {
+                continue;
+            };
+            let row = self.normalise(map);
+            let Some(id) = row.get(&self.fields[pk].name).and_then(|v| match v {
+                serde_json::Value::String(text) => Some(text.clone()),
+                serde_json::Value::Null => None,
+                other => Some(other.to_string()),
+            }) else {
+                continue;
+            };
+            for (i, field) in self.fields.iter().enumerate() {
+                if !self.options.encrypted(&field.name) {
+                    continue;
+                }
+                let Some(serde_json::Value::String(stored)) = row.get(&field.name) else {
+                    continue;
+                };
+                if !cipher.is_outdated(stored) {
+                    continue;
+                }
+                // Text stored before the field was encrypted is sealed as it is.
+                let plain = if stored.starts_with("enc:") {
+                    cipher.open(table, &field.name, &id, stored)?
+                } else {
+                    stored.clone()
+                };
+                let sealed = cipher.seal(table, &field.name, &id, &plain);
+                let (column, value) = self.pk_value(&id)?;
+                E::update_many()
+                    .col_expr(self.columns[i], Expr::value(sealed))
+                    .filter(column.eq(value))
+                    .exec(&self.db)
+                    .await?;
+                rewritten += 1;
+            }
+        }
+        Ok(rewritten)
     }
 
     async fn delete(&self, id: &str) -> Result<(), AdminError> {

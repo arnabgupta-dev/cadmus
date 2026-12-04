@@ -74,7 +74,12 @@ input[type=file] { padding: 8px; min-height: 44px; }
   {% for f in fields %}
     {% set ro = f.readonly or locked %}
     <div class="field{% if f.kind == "long_text" or f.kind == "html" or f.kind == "json" or f.kind == "list" %} wide{% endif %}">
-    {% if f.kind == "boolean" and f.choices is none %}
+    {% if f.secret %}
+      <label for="f-{{ f.name }}"{% if f.required and not ro %} class="required"{% endif %}>{{ f.label }}</label>
+      {# Always empty: what is saved never reaches the browser. Left empty, it is kept. #}
+      <input id="f-{{ f.name }}" name="{{ f.name }}" type="password" value="" autocomplete="new-password" spellcheck="false"{% if f.required %} required{% endif %}{% if ro %} readonly{% endif %}>
+      {% if f.saved and not ro %}<label class="file-clear"><input type="checkbox" name="{{ f.name }}__unset" value="true"> Remove the saved value</label>{% endif %}
+    {% elif f.kind == "boolean" and f.choices is none %}
       <div class="check-field">
         <input id="f-{{ f.name }}" name="{{ f.name }}" type="checkbox" value="true"{% if f.value == "true" or f.value == "1" %} checked{% endif %}{% if ro %} disabled{% endif %}>
         <label for="f-{{ f.name }}">{{ f.label }}</label>

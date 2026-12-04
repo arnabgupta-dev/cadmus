@@ -99,6 +99,7 @@ cookie = "0.18.3"
 libsqlite3-sys = { version = "0.39.1", optional = true }
 # Under jsonwebtoken, for EdDSA ID tokens: 5.1.0 fixes RUSTSEC-2026-0620.
 curve25519-dalek = "5.1.0"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 
 # Raising the open-file limit so `server.max_connections` connections fit.
 [target.'cfg(unix)'.dependencies]

@@ -141,6 +141,10 @@ pub struct ModelOptions {
     pub(crate) not_audited: bool,
     pub(crate) readonly_fields: Vec<String>,
     pub(crate) hidden_fields: Vec<String>,
+    /// Written through forms and the API, never shown or returned.
+    pub(crate) write_only_fields: Vec<String>,
+    /// Write-only, and stored encrypted.
+    pub(crate) encrypted_fields: Vec<String>,
     pub(crate) per_page: Option<u64>,
     pub(crate) display_field: Option<String>,
     pub(crate) list_filter: Vec<String>,
@@ -327,6 +331,58 @@ impl ModelOptions {
     {
         self.hidden_fields = columns.into_iter().map(Into::into).collect();
         self
+    }
+
+    /// Columns that can be set but never read back: API keys of other services, webhook
+    /// secrets. Forms and the REST API accept them, and nothing shows or returns them: not
+    /// lists, record pages, API answers, searches, sorting, filters or the audit log, which
+    /// notes only that one changed. A record's form says whether a value is saved; leave the
+    /// box empty to keep it. The REST API keeps it too when a `PUT` or `PATCH` leaves it out,
+    /// and `null` clears it.
+    #[must_use]
+    pub fn write_only_fields<I, S>(mut self, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.write_only_fields = columns.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Write-only text columns (see [`ModelOptions::write_only_fields`]) that are also
+    /// stored encrypted, each value bound to its row and column, with the app's encryption
+    /// keys (`encryption_keys` in the settings, or [`crate::App::encryption_keys`]). Your
+    /// code reads them with [`crate::FieldCipher`].
+    #[must_use]
+    pub fn encrypted_fields<I, S>(mut self, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.encrypted_fields = columns.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Whether a column's values are kept from view: hidden, write-only or encrypted.
+    pub(crate) fn unreadable(&self, name: &str) -> bool {
+        self.hidden_fields.iter().any(|f| f == name) || self.write_only(name)
+    }
+
+    /// Whether a column can be written but not read.
+    pub(crate) fn write_only(&self, name: &str) -> bool {
+        self.write_only_fields.iter().any(|f| f == name) || self.encrypted(name)
+    }
+
+    pub(crate) fn encrypted(&self, name: &str) -> bool {
+        self.encrypted_fields.iter().any(|f| f == name)
+    }
+
+    /// Every column whose values are kept from view.
+    pub(crate) fn unreadable_fields(&self) -> Vec<String> {
+        let mut names = self.hidden_fields.clone();
+        names.extend(self.write_only_fields.iter().cloned());
+        names.extend(self.encrypted_fields.iter().cloned());
+        names
     }
 
     /// The column that names a row wherever another model points to it: in the dropdown on
@@ -684,6 +740,14 @@ pub trait Resource: Send + Sync {
     async fn update(&self, id: &str, input: &Input, mode: WriteMode) -> Result<(), AdminError>;
     /// Deletes the row with primary key `id`.
     async fn delete(&self, id: &str) -> Result<(), AdminError>;
+    /// Seals again, with the first encryption key, every value of an encrypted field
+    /// ([`ModelOptions::encrypted_fields`]) sealed with another key or not at all, and
+    /// returns how many it rewrote. The `reencrypt` command runs it.
+    ///
+    /// The default rewrites nothing.
+    async fn reencrypt(&self) -> Result<u64, AdminError> {
+        Ok(0)
+    }
 
     /// The many-to-many fields. Rows from [`Resource::list`] and [`Resource::get`] hold each
     /// as a list of ids, and [`Input`] sets one with a JSON array of ids.

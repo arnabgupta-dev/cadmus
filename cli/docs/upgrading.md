@@ -18,6 +18,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   ends an app's login that long after it began, however often it refreshes. Logins from
   before the upgrade count from their first refresh after it. `AuthConfig` has
   `login_max_lifetime_secs`, and `ADMIN_LOGIN_MAX_LIFETIME_SECS` for `from_env`.
+- **Write-only and encrypted fields**: `ModelOptions::write_only_fields` and
+  `encrypted_fields`, with `encryption_keys` in the settings, `FieldCipher` for your own code
+  and a `reencrypt` command. See [Secrets](models.md#secrets). `Resource` has a new method,
+  `reencrypt`, with a default.
 - `Settings` and `AuthSettings` have new fields, so build them with `..Default::default()`.
 
 ## 0.4
