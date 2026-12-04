@@ -383,6 +383,39 @@ impl<E: EntityTrait> SeaOrmResource<E> {
         Expr::expr(found).gt(0)
     }
 
+    /// Whether a saved model turns into the same JSON as reading its row: only for text,
+    /// whole numbers and true/false, whose values the drivers return unchanged. Dates,
+    /// decimals, floating-point numbers, UUIDs and the rest are formatted by the database's
+    /// reader, so rows with them are read again.
+    fn answers_as_read(&self) -> bool {
+        self.fields.iter().all(|field| {
+            matches!(
+                field.kind,
+                FieldKind::Text
+                    | FieldKind::LongText
+                    | FieldKind::Html
+                    | FieldKind::Integer
+                    | FieldKind::Boolean
+            )
+        })
+    }
+
+    /// `model` as a row, as [`Self::get`] would read it; see [`Self::answers_as_read`].
+    fn row_of(&self, model: &E::Model) -> Row {
+        let row = self
+            .columns
+            .iter()
+            .map(|column| {
+                let value = model.get(*column);
+                (
+                    column.as_str().to_owned(),
+                    sea_orm::sea_query::value::sea_value_to_json_value(&value),
+                )
+            })
+            .collect();
+        self.normalise(row)
+    }
+
     /// Makes a row read from the database look the same whichever database it came from.
     ///
     /// Two generated types are printed differently by the drivers:
@@ -767,10 +800,15 @@ where
             // One statement, which needs no transaction around it: that would be two more
             // round trips to the database.
             let saved = model.insert(&self.db).await.map_err(db_error)?;
-            return match self.pk.and_then(|i| id_text(&saved.get(self.columns[i]))) {
-                Some(id) => self.get(&id).await,
-                None => Ok(None),
+            let Some(id) = self.pk.and_then(|i| id_text(&saved.get(self.columns[i]))) else {
+                return Ok(None);
             };
+            if self.answers_as_read() {
+                // The row as saved, which the database returned: reading it again would be
+                // one more round trip for the same values.
+                return Ok(Some(self.row_of(&saved)));
+            }
+            return self.get(&id).await;
         }
         // One transaction, so a row is never left without the links it was saved with, nor
         // without its audit entry.

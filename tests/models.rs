@@ -47,6 +47,35 @@ mod sample {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// Only text, whole numbers and true/false: the kinds a new record is answered with as
+/// saved, without reading it again.
+mod plain {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "plain")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        pub name: String,
+        #[sea_orm(column_type = "Text")]
+        pub notes: String,
+        pub count: i32,
+        pub big: i64,
+        pub active: bool,
+        #[sea_orm(default_value = "draft")]
+        pub status: String,
+        pub maybe_name: Option<String>,
+        pub maybe_count: Option<i32>,
+        pub maybe_active: Option<bool>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// The first version of a model...
 mod task_v1 {
     use sea_orm::entity::prelude::*;
@@ -252,6 +281,36 @@ async fn every_generated_column_type_round_trips() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = call(&app, &token, "GET", &path, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_new_record_is_answered_as_it_reads_back() {
+    let db = common::database().await;
+    let app = new_app(&db)
+        .model::<plain::Entity>(ModelOptions::new())
+        .model::<sample::Entity>(ModelOptions::new());
+    app.migrate().await.unwrap();
+    create_superuser(&db, "root", PASSWORD).await.unwrap();
+    let app = app.router().unwrap();
+    let token = token(&app).await;
+
+    let plain = json!({
+        "name": "first",
+        "notes": "long\ntext with 'quotes' and ünïcödé",
+        "count": -42,
+        "big": 9_007_199_254_740_993_i64,
+        "active": true,
+        "maybe_active": false,
+    });
+    for (model, body) in [("plain", plain), ("sample", full_row("first"))] {
+        let (status, created) =
+            call(&app, &token, "POST", &format!("/api/{model}"), Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = &created["id"];
+        let (status, read) = call(&app, &token, "GET", &format!("/api/{model}/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{read}");
+        assert_eq!(created, read, "{model}");
+    }
 }
 
 #[tokio::test]
