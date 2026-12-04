@@ -687,6 +687,17 @@ where
         for filter in &query.filters {
             select = select.filter(self.condition(filter)?);
         }
+        // Every matching row, counted inside the page's own query rather than by a query of
+        // its own: one round trip to the database instead of two. Uncorrelated, so the
+        // database counts once, with the plan it would use for the count alone.
+        let filtered = select.clone();
+        let count = Query::select()
+            .expr(Expr::cust("COUNT(*)"))
+            .from_subquery(
+                sea_orm::QueryTrait::into_query(filtered.clone()),
+                Alias::new("cadmus_filtered"),
+            )
+            .to_owned();
         let sorted = query.sort.as_deref().and_then(|name| {
             self.fields
                 .iter()
@@ -704,17 +715,46 @@ where
         if let Some(i) = self.pk.filter(|i| Some(*i) != sorted) {
             select = select.order_by_asc(self.columns[i]);
         }
-        let paginator = select.into_json().paginate(&self.db, query.per_page.max(1));
-        let total = paginator.num_items().await?;
-        let rows = paginator
-            .fetch_page(query.page)
-            .await?
+        let per_page = query.per_page.max(1);
+        let mut counted = Expr::SubQuery(None, Box::new(count.into()));
+        if self.db.get_database_backend() == DbBackend::Sqlite {
+            // SQLite gives a computed column no type, and the JSON reader skips an integer
+            // it cannot type; text it reads.
+            use sea_orm::sea_query::ExprTrait;
+            counted = counted.cast_as(Alias::new("text"));
+        }
+        let found = select
+            .expr_as(counted, TOTAL_COLUMN)
+            .limit(per_page)
+            .offset(query.page.saturating_mul(per_page))
+            .into_json()
+            .all(&self.db)
+            .await?;
+        let mut total = None;
+        let rows = found
             .into_iter()
             .filter_map(|v| match v {
-                serde_json::Value::Object(map) => Some(self.normalise(map)),
+                serde_json::Value::Object(mut map) => {
+                    let counted = map.remove(TOTAL_COLUMN);
+                    total = total.or_else(|| counted.as_ref().and_then(count_of));
+                    Some(self.normalise(map))
+                }
                 _ => None,
             })
             .collect();
+        let total = match total {
+            Some(total) => total,
+            // No rows on the first page: there are none.
+            None if query.page == 0 => 0,
+            // Past the last page: counted on their own.
+            None => {
+                filtered
+                    .into_json()
+                    .paginate(&self.db, per_page)
+                    .num_items()
+                    .await?
+            }
+        };
         let rows = self.with_links(rows).await?;
         Ok(Page { rows, total })
     }
@@ -935,6 +975,18 @@ fn references<E: EntityTrait>(table: &str) -> Vec<(String, Reference)> {
 }
 
 /// Primary-key value as it appears in a URL.
+/// The name a list's total is read under, beside the row's own columns.
+const TOTAL_COLUMN: &str = "cadmus_total_rows";
+
+/// A count as the database returned it: a number, or text on some drivers.
+fn count_of(value: &serde_json::Value) -> Option<u64> {
+    match value {
+        serde_json::Value::Number(n) => n.as_u64(),
+        serde_json::Value::String(text) => text.parse().ok(),
+        _ => None,
+    }
+}
+
 fn id_text(value: &Value) -> Option<String> {
     match value {
         Value::TinyInt(Some(n)) => Some(n.to_string()),

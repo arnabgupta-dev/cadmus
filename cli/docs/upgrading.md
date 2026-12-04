@@ -22,6 +22,8 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
     one `INSERT` without a transaction around it, which was two more round trips. When the
     model's fields are all text, whole numbers or true/false, the answer is the row as
     saved, which the database returns, rather than read again.
+  - **A page of a list** (the REST API's and the admin's) is one query: the total is
+    counted inside the query that fetches the page, rather than by a query of its own.
   - **At the connection limit** (`server.max_connections`), only connections with no
     request in progress for half a second are closed to make room, and new connections wait
     until there is room. Before, every open connection was asked to close, busy ones after

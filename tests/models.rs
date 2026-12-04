@@ -314,6 +314,51 @@ async fn a_new_record_is_answered_as_it_reads_back() {
 }
 
 #[tokio::test]
+async fn list_totals_count_every_matching_row_on_any_page() {
+    let db = common::database().await;
+    let app = new_app(&db).model::<plain::Entity>(ModelOptions::new());
+    app.migrate().await.unwrap();
+    create_superuser(&db, "root", PASSWORD).await.unwrap();
+    let app = app.router().unwrap();
+    let token = token(&app).await;
+    for (name, count) in [("a", 1), ("b", 2), ("c", 2), ("d", 3), ("e", 2)] {
+        let body = json!({ "name": name, "notes": "", "count": count, "big": 0, "active": true });
+        let (status, reply) = call(&app, &token, "POST", "/api/plain", Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
+    }
+    let page = |query: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            let (status, reply) =
+                call(&app, &token, "GET", &format!("/api/plain?{query}"), None).await;
+            assert_eq!(status, StatusCode::OK, "{reply}");
+            let names: Vec<String> = reply["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["name"].as_str().unwrap().to_owned())
+                .collect();
+            (reply["meta"]["total"].as_u64().unwrap(), names)
+        }
+    };
+    assert_eq!(
+        page("per_page=2&page=1").await,
+        (5, vec!["a".into(), "b".into()])
+    );
+    assert_eq!(page("per_page=2&page=3").await, (5, vec!["e".into()]));
+    // Past the last page: no rows, still the whole count.
+    assert_eq!(page("per_page=2&page=9").await, (5, vec![]));
+    assert_eq!(
+        page("count=2&per_page=2&page=2").await,
+        (3, vec!["e".into()])
+    );
+    assert_eq!(page("count=2&per_page=2&page=5").await, (3, vec![]));
+    assert_eq!(page("count=99").await, (0, vec![]));
+    assert_eq!(page("q=e").await, (1, vec!["e".into()]));
+}
+
+#[tokio::test]
 async fn search_behaves_the_same_on_every_database() {
     let db = common::database().await;
     let app = new_app(&db).model::<sample::Entity>(ModelOptions::new());
