@@ -233,7 +233,11 @@ Every registered model gets its admin pages and its API endpoints at once.
 desktops, has light and dark themes, and shows each account only what it may do.
 
 - **Dashboard:** the models the account can see, with how many records each has and what the
-  account may do with them.
+  account may do with them; `App::dashboard` adds figures, charts and tables of your own
+  above them.
+- **Pages of your own:** `App::admin_page(AdminPage::new(...))` adds a page in the admin's
+  layout and menu, made of headings, text, figures, tables, charts and forms, opened by the
+  accounts you choose (see [The admin site](cli/docs/admin.md#pages-of-your-own)).
 - **Lists:** search, sorting by clicking a column heading, and pages of results. On phones
   each row becomes a card.
 - **Filters** (`list_filter`): a dropdown per column above the list: Yes/No for

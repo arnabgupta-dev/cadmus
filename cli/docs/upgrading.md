@@ -30,6 +30,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   with fields, a confirmation, a permission, buttons on records and above the list, and a
   message or a page of results. `action` and `set_action` work as before. See
   [Actions with a page of their own](admin.md#actions-with-a-page-of-their-own).
+- **Pages of your own in the admin** (`App::admin_page`) and a **dashboard** above the
+  models (`App::dashboard`). See [Pages of your own](admin.md#pages-of-your-own). With a
+  page added, no model may have the URL name `pages`.
 - `Settings` and `AuthSettings` have new fields, so build them with `..Default::default()`.
 
 ## 0.4

@@ -58,18 +58,22 @@ impl Back {
     }
 
     fn with_message(&self, state: &AdminState, model: &str, message: &str) -> String {
-        let url = self.url(state, model);
-        let claims = MessageClaims {
-            m: message.to_owned(),
-            exp: crate::auth::unix_now() + MESSAGE_SECS,
-        };
-        match state.auth.seal(MESSAGE_PURPOSE, &claims) {
-            Ok(sealed) => {
-                let separator = if url.contains('?') { '&' } else { '?' };
-                format!("{url}{separator}message={sealed}")
-            }
-            Err(_) => url,
+        with_message(state, &self.url(state, model), message)
+    }
+}
+
+/// `url` with `message` sealed into it, for the page there to show (see [`opened_message`]).
+pub(crate) fn with_message(state: &AdminState, url: &str, message: &str) -> String {
+    let claims = MessageClaims {
+        m: message.to_owned(),
+        exp: crate::auth::unix_now() + MESSAGE_SECS,
+    };
+    match state.auth.seal(MESSAGE_PURPOSE, &claims) {
+        Ok(sealed) => {
+            let separator = if url.contains('?') { '&' } else { '?' };
+            format!("{url}{separator}message={sealed}")
         }
+        Err(_) => url.to_owned(),
     }
 }
 

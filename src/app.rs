@@ -102,6 +102,10 @@ pub struct App {
     audit: crate::audit::Switch,
     /// The keys of encrypted fields, shared with every model registered.
     cipher: crate::encryption::Shared,
+    /// The project's own admin pages.
+    pages: Vec<crate::AdminPage>,
+    /// What the admin's home page shows above the models.
+    dashboard: Option<crate::pages::PageFn>,
 }
 
 type CommandFn = Arc<
@@ -162,6 +166,8 @@ impl App {
             jobs_in_server: true,
             audit: crate::audit::Switch::default(),
             cipher: crate::encryption::Shared::default(),
+            pages: Vec::new(),
+            dashboard: None,
         }
     }
 
@@ -702,6 +708,42 @@ impl App {
     #[must_use]
     pub fn audit_log(self) -> Self {
         self.audit.turn_on();
+        self
+    }
+
+    /// Adds a page of the project's own to the admin, at `<admin>/pages/<slug>`, in the
+    /// admin's layout and listed in its menu under *Pages*: reports, a sweep to run, a
+    /// form for something that is not a model. See [`crate::AdminPage`].
+    #[must_use]
+    pub fn admin_page(mut self, page: crate::AdminPage) -> Self {
+        self.pages.push(page);
+        self
+    }
+
+    /// What the admin's home page shows above the models: figures, charts, tables, links,
+    /// made for each visit by `dashboard`. Any staff account sees it, so check
+    /// [`crate::PageRequest::has_permission`] before showing what not everyone may see.
+    ///
+    /// ```ignore
+    /// app.dashboard(move |req| {
+    ///     let db = db.clone();
+    ///     async move {
+    ///         let orders = order::Entity::find().count(&db).await?;
+    ///         Ok(PageContent::new().stats([Stat::new("Orders", orders.to_string())]))
+    ///     }
+    /// })
+    /// ```
+    ///
+    /// If it fails, the error is logged and the home page says the dashboard is unavailable;
+    /// the rest of the page is shown as usual. Forms are not shown on the dashboard: link to
+    /// an [`App::admin_page`] for those.
+    #[must_use]
+    pub fn dashboard<F, Fut>(mut self, dashboard: F) -> Self
+    where
+        F: Fn(crate::PageRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<crate::PageContent, AdminError>> + Send + 'static,
+    {
+        self.dashboard = Some(Arc::new(move |req| Box::pin(dashboard(req))));
         self
     }
 
@@ -1573,7 +1615,8 @@ impl App {
             .authenticate_shared(self.authenticate.clone())
             .jobs(self.job_runner())
             .audit(self.audit.is_on().then(|| self.db.clone()))
-            .cipher(self.cipher.clone());
+            .cipher(self.cipher.clone())
+            .pages_shared(self.pages.clone(), self.dashboard.clone());
         if let Some(base) = &self.admin_base {
             builder = builder.base_path(base.clone());
         }

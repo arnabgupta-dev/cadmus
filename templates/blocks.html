@@ -1,0 +1,51 @@
+{# The blocks of a page of the project's own, or of the dashboard. `form_action` is where forms go; without it, forms are left out. #}
+<div class="blocks">
+{% for b in blocks %}
+{% if b.kind == "heading" %}<h2 class="block-heading">{{ b.text }}</h2>
+{% elif b.kind == "text" %}<p class="block-text">{{ b.text }}</p>
+{% elif b.kind == "stats" %}
+<div class="stats">{% for s in b.stats %}<div class="stat"><div class="stat-label">{{ s.label }}</div><div class="stat-value">{{ s.value }}</div>{% if s.note %}<div class="stat-note">{{ s.note }}</div>{% endif %}</div>{% endfor %}</div>
+{% elif b.kind == "table" %}
+<div class="panel"><table class="cards">
+  <thead><tr>{% for c in b.table.columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for r in b.table.rows %}<tr>{% for c in r.cells %}<td data-label="{{ b.table.columns[loop.index0] }}">{% if loop.first and r.link %}<a href="{{ r.link }}">{{ c }}</a>{% else %}{{ c }}{% endif %}</td>{% endfor %}</tr>{% else %}<tr><td colspan="{{ b.table.columns|length }}" class="muted">Nothing to show.</td></tr>{% endfor %}</tbody>
+</table></div>
+{% elif b.kind == "chart" %}
+<figure class="panel panel-pad chart"><figcaption>{{ b.title }}</figcaption>{{ b.svg|safe }}</figure>
+{% elif b.kind == "links" %}
+<div class="block-links">{% for l in b.links %}<a class="btn" href="{{ l[1] }}">{{ l[0] }}</a>{% endfor %}</div>
+{% elif b.kind == "html" %}{{ b.html|safe }}
+{% elif b.kind == "form" and form_action %}
+{% set block_index = loop.index %}
+<form class="panel" method="post" action="{{ form_action }}" data-busy>
+  <input type="hidden" name="_csrf" value="{{ csrf }}">
+  {% if b.form.name %}<input type="hidden" name="_form" value="{{ b.form.name }}">{% endif %}
+  <div class="panel-pad">
+    {% if b.form.title %}<h2 class="block-heading" style="margin-top:0">{{ b.form.title }}</h2>{% endif %}
+    {% for f in b.form.fields %}
+    {% set id = "f-" ~ (b.form.name or block_index) ~ "-" ~ f.name %}
+    <div class="field">
+      {% if f.kind == "boolean" %}
+      <div class="check-field"><input id="{{ id }}" name="{{ f.name }}" type="checkbox" value="true"{% if f.value == "true" %} checked{% endif %}><label for="{{ id }}">{{ f.label }}</label></div>
+      {% else %}
+      <label for="{{ id }}"{% if f.required %} class="required"{% endif %}>{{ f.label }}</label>
+      {% if f.kind == "long_text" %}
+      <textarea id="{{ id }}" name="{{ f.name }}" rows="4"{% if f.required %} required{% endif %}>{{ f.value }}</textarea>
+      {% elif f.kind == "choice" %}
+      <select id="{{ id }}" name="{{ f.name }}"{% if f.required %} required{% endif %}>
+        <option value="">{% if f.required %}Choose…{% else %}— none —{% endif %}</option>
+        {% for c in f.choices %}<option value="{{ c }}"{% if c == f.value %} selected{% endif %}>{{ c }}</option>{% endfor %}
+      </select>
+      {% else %}
+      <input id="{{ id }}" name="{{ f.name }}" value="{{ f.value }}" type="{% if f.kind == "integer" %}number{% else %}text{% endif %}"{% if f.kind == "decimal" %} inputmode="decimal" pattern="-?[0-9]+([.][0-9]+)?"{% elif f.kind == "integer" %} inputmode="numeric" step="1"{% endif %}{% if f.required %} required{% endif %}>
+      {% endif %}
+      {% endif %}
+      {% if f.hint %}<p class="muted">{{ f.hint }}</p>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  <div class="actions-bar"><button class="btn {% if b.form.danger %}solid-danger{% else %}primary{% endif %}" type="submit" data-busy-text="Working…">{{ b.form.submit }}</button></div>
+</form>
+{% endif %}
+{% endfor %}
+</div>

@@ -7,7 +7,8 @@ summary: Adding your own routes next to the generated ones, using the database i
 
 The admin and the API cover a lot, but most apps need some pages or endpoints of their own.
 They go in `src/routes.rs`, as ordinary [axum](https://docs.rs/axum) routes, served next to
-the generated ones.
+the generated ones. For a page inside the admin, in its layout and menu, see
+[Pages of your own](admin.md#pages-of-your-own).
 
 ## A route
 

@@ -42,6 +42,8 @@ Cadmus is at version 0.2. These are the gaps known today.
   are saved row by row rather than all or nothing (see
   [Relations](relations.md#editing-them-on-the-records-page-inlines)).
 - Images in rich text are linked by address; they cannot be uploaded from the editor.
+- Pages of your own are made of the blocks Cadmus offers (and HTML of your own); there is no
+  template of your own for them. Charts are bars and lines only.
 
 ## Models and migrations
 

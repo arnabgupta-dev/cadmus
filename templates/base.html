@@ -132,6 +132,31 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .page-head .sub { margin-top: 6px; color: var(--muted); }
 .head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .inline-form { display: contents; }
+.blocks { display: grid; gap: 16px; }
+.blocks > * { min-width: 0; }
+.block-heading { font-size: 1.1rem; margin-top: 8px; }
+.block-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.stats { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); }
+.stat { padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.stat-label { color: var(--muted); font-size: .85rem; }
+.stat-value { font: 600 1.7rem/1.15 var(--font); letter-spacing: -.02em; font-variant-numeric: tabular-nums; margin-top: 6px; overflow-wrap: anywhere; }
+.stat-note { color: var(--muted); font-size: .85rem; margin-top: 4px; }
+.chart { margin: 0; }
+.chart figcaption { font-weight: 600; margin-bottom: 10px; }
+.chart-svg { display: block; width: 100%; height: auto; }
+.chart-svg .grid { stroke: var(--line); stroke-width: 1; }
+.chart-svg .axis { fill: var(--muted); font: 11px var(--font); }
+.chart-svg .series.line { fill: none; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.chart-svg .s0, .legend .s0 { fill: var(--accent); stroke: var(--accent); background: var(--accent); }
+.chart-svg .s1, .legend .s1 { fill: #0d9488; stroke: #0d9488; background: #0d9488; }
+.chart-svg .s2, .legend .s2 { fill: #d97706; stroke: #d97706; background: #d97706; }
+.chart-svg .s3, .legend .s3 { fill: #db2777; stroke: #db2777; background: #db2777; }
+.chart-svg .s4, .legend .s4 { fill: #7c3aed; stroke: #7c3aed; background: #7c3aed; }
+.chart-svg .s5, .legend .s5 { fill: #64748b; stroke: #64748b; background: #64748b; }
+.chart-svg .series.line { fill: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: .85rem; color: var(--ink-2); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 
 /* Surfaces */
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
@@ -281,6 +306,7 @@ dialog[open] { animation: pop .18s var(--ease); }
   <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
 </svg>
 <a class="skip" href="#main">Skip to content</a>
 {% if user %}
@@ -312,6 +338,12 @@ dialog[open] { animation: pop .18s var(--ease); }
         <div class="nav-title">System</div>
         {% if shows_jobs %}<a href="{{ base }}/system/jobs"{% if section == "jobs" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span class="label">Jobs</span></a>{% endif %}
         {% if shows_audit %}<a href="{{ base }}/system/audit"{% if section == "audit" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg><span class="label">Audit log</span></a>{% endif %}
+      </div>
+      {% endif %}
+      {% if custom_pages %}
+      <div class="nav-group">
+        <div class="nav-title">Pages</div>
+        {% for p in custom_pages %}<a href="{{ base }}/pages/{{ p[0] }}"{% if section == "page:" ~ p[0] %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><span class="label">{{ p[1] }}</span></a>{% endfor %}
       </div>
       {% endif %}
       {% if site.nav_links %}

@@ -27,6 +27,7 @@ use crate::resource::{
 
 pub(crate) mod actions;
 pub(crate) mod inlines;
+pub(crate) mod pages;
 
 type Shared = State<Arc<AdminState>>;
 
@@ -178,6 +179,8 @@ pub(crate) fn render(
         // Whether to link to the Audit log page.
         shows_audit => state.audit.is_some()
             && session.is_some_and(|s| s.access.is_superuser()),
+        // The project's own pages this account may open, for the menu.
+        custom_pages => Value::from(Serde(session.map(|s| pages::menu(state, s)).unwrap_or_default())),
         // Every `<script>` carries it; see `server::with_csp`.
         csp_nonce => crate::server::csp_nonce(),
     };
@@ -604,12 +607,15 @@ async fn index(State(state): Shared, session: Session) -> Result<Html<String>, A
             greeting = Some(account.display_name());
         }
     }
+    let dashboard = pages::dashboard(&state, &session).await;
     render(
         &state,
         "index.html",
         Some(&session),
         context! {
             section => "home",
+            dashboard => dashboard.as_ref().and_then(|d| d.clone().ok()),
+            dashboard_failed => dashboard.is_some_and(|d| d.is_err()),
             tiles => Value::from(Serde(&tiles)),
             accounts,
             two_factor,

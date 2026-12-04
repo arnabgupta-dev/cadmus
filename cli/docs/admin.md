@@ -2,7 +2,7 @@
 title: The admin site
 section: Guides
 order: 50
-summary: The /admin site - dashboard, lists, search, filters, bulk actions, forms, and changing its look.
+summary: The /admin site - dashboard, lists, search, filters, actions, forms, pages of your own, and changing its look.
 ---
 
 `/admin` is where people manage the data in a browser. It works on phones as well as
@@ -14,6 +14,30 @@ The first page after logging in lists the models the account can see, with how m
 each has and what the account may do with them (view, add, change, delete, spelled out
 rather than shown by colour alone). Superusers also see account totals, and everyone sees
 whether their two-factor login is on.
+
+`App::dashboard` puts figures of your own above the models: the same blocks as
+[pages of your own](#pages-of-your-own), made for each visit.
+
+```rust
+app.dashboard(move |req| {
+    let db = db.clone();
+    async move {
+        let orders = order::Entity::find().count(&db).await?;
+        let mut content = PageContent::new()
+            .stats([Stat::new("Orders", orders.to_string()).note("since the start")])
+            .chart(Chart::line("Sign-ups").labels(days).series("Sign-ups", counts));
+        if req.has_permission("store", "sweep") {
+            content = content.links([("Sweep stores", req.admin_url("pages/sweep"))]);
+        }
+        Ok(content)
+    }
+})
+```
+
+Every staff account sees it, so check `req.has_permission` before showing what only some
+may see. If it fails, the error is logged and the page says the dashboard is unavailable;
+the models are listed as usual. Forms are not shown on the dashboard: link to a page for
+those.
 
 ## Lists
 
@@ -119,6 +143,58 @@ ModelOptions::new()
   `.text(...)` and `.value(label, value)` for a page of results, each value with a Copy
   button. That page is not kept anywhere, which suits what must be seen once, such as a new
   key. Returning `AdminError::BadInput` shows the action's page again with the message.
+
+## Pages of your own
+
+`App::admin_page` adds a page at `/admin/pages/<name>`, in the admin's layout, listed in the
+menu under *Pages*: a report, a sweep to run now, a form for something that is not a model.
+
+```rust
+app.admin_page(
+    AdminPage::new("sweep", "Store sweep", move |req| {
+        let db = db.clone();
+        async move {
+            if req.is_post() {
+                let days: i64 = req.parse("older_than_days")?;
+                let moved = stores::sweep(&db, days).await?;
+                return Ok(PageContent::redirect(req.url())
+                    .notice(format!("Moved {moved} stores to cold storage.")));
+            }
+            Ok(PageContent::new()
+                .text("Moves stores nobody used for a while to cold storage.")
+                .form(
+                    PageForm::new("Sweep now")
+                        .field(ActionField::integer("older_than_days", "Unused for (days)")
+                            .required()
+                            .default("90")),
+                ))
+        }
+    })
+    .permission("store", "sweep"),
+)
+```
+
+- **What it shows:** blocks one under the other: `heading`, `text`, `stats` (figures with
+  a note), `table` (rows, optionally linking), `chart` (bars or lines, drawn on the server,
+  no script), `links` (buttons), `form` and `html` (your own, shown as it is; escape what
+  people typed). Text in the other blocks is escaped.
+- **Forms** send their values back to the same page, with the CSRF token checked first. The
+  handler sees `req.is_post()`, `req.value(name)` and `req.parse::<T>(name)`, and
+  `req.form_name()` when a page has several forms (`PageForm::named`). Fields are the same
+  kinds actions ask for. Returning `AdminError::BadInput` shows the page again with the
+  message and what was typed; `PageContent::redirect(req.url()).notice(...)` goes back to
+  the page with a message, so reloading does not send the form again.
+- **Who may open it:** any staff account, unless `permission(model, name)` asks for one of
+  the four actions or one of the model's own
+  ([Permissions of your own](accounts.md#permissions-of-your-own)), or `superuser()` keeps
+  it to superusers. Others don't see it in the menu, and get `403`.
+- **What it knows:** `req.username()`, `req.actor()`, `req.has_permission(model, name)`,
+  `req.query(name)` for the address's parameters, and `req.admin_url(path)` for links in
+  the admin. `acting_user()` works too, so save hooks know who did it.
+- `hidden()` leaves it out of the menu, for a page reached from a link of your own.
+
+For anything these blocks don't cover, an ordinary route of your own is still there (see
+[Your own code](custom-code.md)).
 
 ## Forms
 

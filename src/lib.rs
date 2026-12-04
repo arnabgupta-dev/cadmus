@@ -60,6 +60,7 @@ mod login_api;
 mod mail;
 pub mod migrations;
 mod oauth;
+mod pages;
 mod passwords;
 mod rate_limit;
 mod request_id;
@@ -95,6 +96,7 @@ pub use login_api::{LoginOutcome, Logins, TokenPair};
 #[cfg(feature = "smtp")]
 pub use mail::SmtpMailer;
 pub use mail::{Email, LogMailer, Mailer};
+pub use pages::{AdminPage, Chart, PageContent, PageForm, PageRequest, Stat, Table};
 pub use rate_limit::{
     Decision, MemoryStore, ParseRateError, Rate, RateKey, RateLimit, RateLimitService,
     RateLimitStore, RateRequest, RateRule, StoreDown,
@@ -115,7 +117,7 @@ pub use users::{
 };
 
 /// Template names and their built-in sources.
-const TEMPLATES: [(&str, &str); 21] = [
+const TEMPLATES: [(&str, &str); 23] = [
     ("base.html", include_str!("../templates/base.html")),
     ("login.html", include_str!("../templates/login.html")),
     ("index.html", include_str!("../templates/index.html")),
@@ -126,6 +128,8 @@ const TEMPLATES: [(&str, &str); 21] = [
         "action_result.html",
         include_str!("../templates/action_result.html"),
     ),
+    ("page.html", include_str!("../templates/page.html")),
+    ("blocks.html", include_str!("../templates/blocks.html")),
     ("error.html", include_str!("../templates/error.html")),
     ("home.html", include_str!("../templates/home.html")),
     (
@@ -210,6 +214,10 @@ pub(crate) struct AdminState {
     pub(crate) audit: Option<sea_orm::DatabaseConnection>,
     /// The keys of encrypted fields, for [`FieldCipher`] in routes of the app's own.
     pub(crate) cipher: encryption::Shared,
+    /// The project's own admin pages.
+    pub(crate) pages: Vec<pages::AdminPage>,
+    /// What the admin's home page shows above the models, if anything.
+    pub(crate) dashboard: Option<pages::PageFn>,
 }
 
 impl AdminState {
@@ -311,6 +319,9 @@ impl Admin {
         if self.state.audit.is_some() {
             router = router.merge(audit_admin::router(Arc::clone(&self.state)));
         }
+        if !self.state.pages.is_empty() {
+            router = router.merge(handlers::pages::router(Arc::clone(&self.state)));
+        }
         if self.state.accounts.is_some() {
             router.merge(accounts::router(Arc::clone(&self.state)))
         } else {
@@ -344,9 +355,39 @@ pub struct AdminBuilder {
     audit: Option<sea_orm::DatabaseConnection>,
     /// The app's encryption keys, as [`App`] shares them with its models.
     cipher: Option<encryption::Shared>,
+    pages: Vec<pages::AdminPage>,
+    dashboard: Option<pages::PageFn>,
 }
 
 impl AdminBuilder {
+    /// Adds a page of the project's own; see [`crate::App::admin_page`].
+    #[must_use]
+    pub fn page(mut self, page: AdminPage) -> Self {
+        self.pages.push(page);
+        self
+    }
+
+    /// What the home page shows above the models; see [`crate::App::dashboard`].
+    #[must_use]
+    pub fn dashboard<F, Fut>(mut self, dashboard: F) -> Self
+    where
+        F: Fn(PageRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<PageContent, AdminError>> + Send + 'static,
+    {
+        self.dashboard = Some(Arc::new(move |req| Box::pin(dashboard(req))));
+        self
+    }
+
+    pub(crate) fn pages_shared(
+        mut self,
+        pages: Vec<AdminPage>,
+        dashboard: Option<pages::PageFn>,
+    ) -> Self {
+        self.pages = pages;
+        self.dashboard = dashboard;
+        self
+    }
+
     /// The app's encryption keys, as [`App`] shares them with its models.
     pub(crate) fn cipher(mut self, cipher: encryption::Shared) -> Self {
         self.cipher = Some(cipher);
@@ -519,6 +560,7 @@ impl AdminBuilder {
             check_actions(resource.as_ref())?;
         }
         handlers::inlines::check(&self.resources)?;
+        check_pages(&self.pages, &self.resources)?;
         for resource in &self.resources {
             check_file_fields(resource.as_ref(), self.uploads.is_some())?;
             check_rich_text(resource.as_ref())?;
@@ -586,9 +628,57 @@ impl AdminBuilder {
                 jobs: self.jobs,
                 audit: self.audit,
                 cipher: self.cipher.unwrap_or_default(),
+                pages: self.pages,
+                dashboard: self.dashboard,
             }),
         })
     }
+}
+
+/// Checks the project's own pages: names that fit in an address, given once, and
+/// permissions the models have.
+fn check_pages(pages: &[AdminPage], resources: &[Arc<dyn Resource>]) -> Result<(), AdminError> {
+    if !pages.is_empty() && resources.iter().any(|r| r.slug() == "pages") {
+        return Err(AdminError::Config(
+            "a model's URL name is `pages`, which the admin's own pages need".into(),
+        ));
+    }
+    for (i, page) in pages.iter().enumerate() {
+        let error =
+            |message: String| AdminError::Config(format!("admin page `{}`: {message}", page.slug));
+        let valid = !page.slug.is_empty()
+            && page
+                .slug
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'));
+        if !valid {
+            return Err(error(
+                "names use lowercase letters, digits, `_` and `-`".into(),
+            ));
+        }
+        if pages[..i].iter().any(|other| other.slug == page.slug) {
+            return Err(error("listed twice".into()));
+        }
+        if let Some((model, name)) = &page.permission {
+            let resource = resources
+                .iter()
+                .find(|r| r.slug() == model)
+                .ok_or_else(|| error(format!("there is no model `{model}`")))?;
+            let known = Action::parse(name).is_some()
+                || resource
+                    .options()
+                    .permissions
+                    .iter()
+                    .any(|(n, _)| n == name);
+            if !known {
+                return Err(error(format!(
+                    "model `{model}` has no permission `{name}`; add it with \
+                     ModelOptions::permission"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Checks a model's bulk actions: distinct names, and columns that exist and can be edited.
