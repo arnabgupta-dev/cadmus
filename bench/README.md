@@ -6,6 +6,7 @@ How fast Cadmus answers, how that holds up under load, and what it costs over pl
 cargo run -p cadmus-bench --release -- run                # every scenario, a report
 cargo run -p cadmus-bench --release -- run --capacity     # also the highest rate within a p99 target
 cargo bench -p cadmus-bench                               # cost per request, in process
+cargo run -p cadmus-bench --release --features postgres -- compare --database-url ...  # against Express, Fastify, FastAPI
 ```
 
 Always `--release`: a debug build is several times slower, and the report says so.
@@ -25,9 +26,10 @@ and it measures how late it actually sent each one. The report gives that figure
 not small next to the latencies, the generator was the bottleneck, not the server.
 
 **Percentiles, not just requests per second.** Each scenario reports p50, p90, p99, p99.9
-and the maximum, the rate actually answered, the share of errors, and the server process's
-peak memory. A peak rate says little on its own; what matters is the rate a service can
-keep *while* its p99 stays acceptable, which `--capacity` finds (see below).
+and the maximum, the rate actually answered, the share of errors, and the server's peak
+memory (every process it runs, each at its proportional share). A peak rate says little
+on its own; what matters is the rate a service can keep *while* its p99 stays acceptable,
+which `--capacity` finds (see below).
 
 **The server in its own process.** `run` starts the benchmark app (and a plain axum server
 for comparison) as separate processes, so the memory reported is the server's alone. Both
@@ -65,6 +67,23 @@ change the length with `--secs` and `--warmup`.
 `--slo-ms` (50 by default) with under 0.1% errors and the whole rate answered: doubling from
 250 a second until a rate fails, then narrowing the gap. That number, with its p99, is the
 one to compare between versions or machines.
+
+## Compared with other frameworks
+
+`compare` sends the same scenarios to Cadmus and to the same app written on Express,
+Fastify and FastAPI ([compare/](compare/README.md)), one server at a time, each on a new
+database of the same PostgreSQL server, and writes one report:
+
+```sh
+cargo run -p cadmus-bench --release --features postgres -- compare \
+    --database-url postgres://postgres:test@127.0.0.1:55432/postgres --capacity --out report.md
+```
+
+It needs podman (or `--container docker`) for the other servers, and PostgreSQL on the
+host's network rather than behind a published port, whose proxy would be measured instead
+(see [compare/](compare/README.md)). `--servers cadmus,fastapi`
+picks some, `--connections` sets the database connections each server keeps in all (48 by
+default), and `--capacity-for` the scenarios the capacity search runs.
 
 ## Loading a server of your own
 

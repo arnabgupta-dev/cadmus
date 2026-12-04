@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+mod compare;
+
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -111,6 +113,10 @@ enum Command {
         #[arg(long)]
         json: Option<PathBuf>,
     },
+    /// Runs the same scenarios against Cadmus and the same app on Express, Fastify and
+    /// FastAPI, one server at a time, each on a new database of the same PostgreSQL server.
+    /// Needs `--features postgres` and podman (or docker) for the other servers.
+    Compare(compare::Options),
 }
 
 #[tokio::main]
@@ -176,9 +182,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 rows: if quick { rows.min(1_000) } else { rows },
                 database_url,
                 log,
+                pool: 16,
             };
             run_suite(options, out, json).await
         }
+        Command::Compare(options) => compare::run(options).await,
     }
 }
 
@@ -249,6 +257,7 @@ fn summary(rate: f64, outcome: &Outcome) -> String {
 
 // ---- the suite ------------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct RunOptions {
     only: Vec<String>,
     secs: f64,
@@ -259,6 +268,8 @@ struct RunOptions {
     rows: u32,
     database_url: Option<String>,
     log: bool,
+    /// Database connections the Cadmus server keeps.
+    pool: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -394,7 +405,13 @@ async fn start_server(
     options: &RunOptions,
 ) -> Result<Started, Box<dyn std::error::Error>> {
     let mut command = Process::new(std::env::current_exe()?);
-    command.args(["serve", "--rows", &options.rows.to_string()]);
+    command.args([
+        "serve",
+        "--rows",
+        &options.rows.to_string(),
+        "--pool",
+        &options.pool.to_string(),
+    ]);
     if bare {
         command.arg("--bare");
     }
@@ -617,6 +634,16 @@ async fn capacity(
             let meets = outcome.ms(0.99) <= options.slo_ms
                 && outcome.error_rate() <= 0.001
                 && outcome.throughput() >= rate * 0.95;
+            if !meets {
+                eprintln!(
+                    "{:>12}  {rate:.0}/s missed: p99 {:.2} ms, errors {:.2}% {:?}, answered {:.0}/s",
+                    "",
+                    outcome.ms(0.99),
+                    outcome.error_rate() * 100.0,
+                    outcome.statuses,
+                    outcome.throughput(),
+                );
+            }
             (meets, outcome.ms(0.99))
         }
     };

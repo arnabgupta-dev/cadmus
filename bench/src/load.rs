@@ -77,7 +77,9 @@ impl Target {
         self.header("content-type", content_type)
     }
 
-    fn request(&self, base: &str) -> Request<Full<Bytes>> {
+    /// The request, to the server at `base`.
+    #[must_use]
+    pub fn request(&self, base: &str) -> Request<Full<Bytes>> {
         let mut request = Request::builder()
             .method(self.method.clone())
             .uri(format!("{base}{}", self.path));
@@ -179,6 +181,56 @@ pub struct Memory {
     pub end_kib: u64,
 }
 
+/// The memory of process `pid` and of every process it started, from `/proc` (Linux only):
+/// a server of several processes, such as one per CPU, counts whole. Each process counts its
+/// proportional share (PSS), so pages that forked workers share are not counted once per
+/// worker; where that is not readable, its resident memory.
+#[must_use]
+pub fn server_kib(pid: u32) -> Option<u64> {
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Some(child) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            // `pid (name) state ppid ...`: the name may hold spaces, so read after the `)`.
+            let parent = std::fs::read_to_string(format!("/proc/{child}/stat"))
+                .ok()
+                .and_then(|stat| {
+                    let rest = stat.rsplit_once(')')?.1.to_owned();
+                    rest.split_whitespace().nth(1)?.parse::<u32>().ok()
+                });
+            if let Some(parent) = parent {
+                children.entry(parent).or_default().push(child);
+            }
+        }
+    }
+    let mut total = proportional_kib(pid).or_else(|| resident_kib(pid))?;
+    let mut queue = children.get(&pid).cloned().unwrap_or_default();
+    while let Some(next) = queue.pop() {
+        total += proportional_kib(next)
+            .or_else(|| resident_kib(next))
+            .unwrap_or(0);
+        queue.extend(children.get(&next).into_iter().flatten().copied());
+    }
+    Some(total)
+}
+
+fn proportional_kib(pid: u32) -> Option<u64> {
+    let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
+    rollup
+        .lines()
+        .find_map(|line| line.strip_prefix("Pss:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
 /// The resident memory of process `pid`, from `/proc` (Linux only).
 #[must_use]
 pub fn resident_kib(pid: u32) -> Option<u64> {
@@ -232,11 +284,19 @@ pub async fn run(
     let memory = pid.map(|pid| {
         tokio::spawn(async move {
             tokio::time::sleep_until(measure_from).await;
-            let first = resident_kib(pid).unwrap_or(0);
+            // Reading `/proc` for every process of a server takes milliseconds: on a thread of
+            // its own, so that it never holds up the requests being sent.
+            let sample = || async move {
+                tokio::task::spawn_blocking(move || server_kib(pid))
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            let first = sample().await.unwrap_or(0);
             let (mut peak, mut last) = (first, first);
             while Instant::now() < end {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                if let Some(now) = resident_kib(pid) {
+                if let Some(now) = sample().await {
                     peak = peak.max(now);
                     last = now;
                 }
