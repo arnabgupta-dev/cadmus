@@ -37,7 +37,9 @@ export SECRET_KEY=...
   open at once (`server.max_connections`); at the limit, connections with no request in
   progress for half a second are closed to make room, and new ones wait for it, while busy
   ones are left alone. A client sending nothing, or its headers a byte at a time, cannot hold
-  connections, and a burst of traffic slows down rather than failing.
+  connections, and a burst of traffic slows down rather than failing. New connections wait
+  in the kernel's queue of up to 4096 until they are accepted; Linux lowers that to
+  `net.core.somaxconn`, so check it is 4096 or more (`sysctl net.core.somaxconn`).
 - **Request log:** one line per request with method, address, status and duration (the
   query string is left out, and so are tokens in paths, such as those of password reset links),
   and a request id on every line, sent back in `X-Request-Id`.

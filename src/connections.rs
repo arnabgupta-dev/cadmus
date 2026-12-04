@@ -148,6 +148,41 @@ pub(crate) async fn serve(
     }
 }
 
+/// How many new connections the kernel holds for `serve` to accept. The standard library's
+/// 128 fills in a moment under a burst, or while `serve` is at its connection limit; past
+/// it, new connections are dropped and their clients wait a second or more to try again.
+/// The kernel lowers it to `net.core.somaxconn` (4096 by default on Linux).
+const BACKLOG: u32 = 4096;
+
+/// Listens on `address` (`host:port`), with room for [`BACKLOG`] connections not yet
+/// accepted.
+///
+/// # Errors
+/// The last error binding, or one for an address that resolves to nothing.
+pub(crate) async fn listen(address: &str) -> std::io::Result<TcpListener> {
+    let mut last = None;
+    for address in tokio::net::lookup_host(address).await? {
+        let socket = if address.is_ipv4() {
+            tokio::net::TcpSocket::new_v4()?
+        } else {
+            tokio::net::TcpSocket::new_v6()?
+        };
+        // As the standard library does, so a restarted server can bind again at once.
+        #[cfg(not(windows))]
+        socket.set_reuseaddr(true)?;
+        match socket.bind(address).and_then(|()| socket.listen(BACKLOG)) {
+            Ok(listener) => return Ok(listener),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("`{address}` names no address to listen on"),
+        )
+    }))
+}
+
 /// What a connection is doing, as its requests come and go.
 struct Activity {
     /// When the connection opened.
@@ -493,6 +528,29 @@ mod tests {
         newcomer.write_all(REQUEST).await.unwrap();
         assert!(response(&mut busy).await.unwrap().ends_with("finally"));
         assert!(response(&mut newcomer).await.unwrap().ends_with("hello"));
+    }
+
+    // Other systems keep their own, often smaller, limit on the queue.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_kernel_holds_hundreds_of_connections_not_yet_accepted() {
+        let listener = listen("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // None accepted: past the standard library's queue of 128, connecting would hang.
+        let connecting = (0..300).map(|_| TcpStream::connect(address));
+        let connected = tokio::time::timeout(
+            Duration::from_secs(5),
+            futures_util::future::join_all(connecting),
+        )
+        .await
+        .expect("every connection is queued");
+        assert!(connected.iter().all(Result::is_ok));
+    }
+
+    #[tokio::test]
+    async fn listening_on_an_address_that_names_nothing_fails() {
+        assert!(listen("no-such-host.invalid:3000").await.is_err());
+        assert!(listen("not an address").await.is_err());
     }
 
     #[tokio::test]

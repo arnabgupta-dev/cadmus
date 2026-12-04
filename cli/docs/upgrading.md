@@ -25,6 +25,12 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
     until there is room. Before, every open connection was asked to close, busy ones after
     their current request, so a burst of traffic past the limit made clients' next requests
     fail; now it slows down instead.
+  - **New connections wait in a longer queue.** The server now asks the kernel to hold up to
+    4096 connections it has not accepted yet, rather than the 128 it got before. Past the
+    queue, the kernel drops new connections and their clients wait a second or more before
+    trying again: under a burst, or at the connection limit, that cost a third of the
+    throughput and seconds of waiting. Linux lowers the queue to `net.core.somaxconn`, 4096
+    by default since Linux 5.4; raise that setting on older kernels.
 - New: the audit log, `App::audit_log()`: who changed what and when, with a History page per
   record, an Audit log page for superusers and `GET /api/<model>/<id>/history`; see
   [Audit log](audit-log.md). `migrate` adds its table once it is on. `ModelOptions` has a

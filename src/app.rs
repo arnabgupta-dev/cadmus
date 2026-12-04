@@ -1653,7 +1653,7 @@ impl App {
     /// Returns [`AdminError::Io`] if the address cannot be bound or the server fails.
     pub async fn serve(self) -> Result<(), AdminError> {
         let router = self.router()?;
-        let listener = tokio::net::TcpListener::bind(&self.bind).await?;
+        let listener = crate::connections::listen(&self.bind).await?;
         println!("listening on http://{}", listener.local_addr()?);
         let limits = crate::connections::Limits {
             max: self.max_connections,
