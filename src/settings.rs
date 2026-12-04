@@ -274,6 +274,12 @@ pub struct Settings {
     /// Signs login tokens. At least 32 bytes; keep it secret and out of the code, e.g.
     /// `env("SECRET_KEY")?`. `cadmus secret` prints a new one.
     pub secret_key: String,
+    /// Secret keys used before `secret_key`, to change it without logging anyone out
+    /// (default: none). Logins, admin cookies and e-mailed links they signed keep working
+    /// until they expire; everything new is signed with `secret_key`. Remove an old key once
+    /// `auth.token_lifetime` (an hour by default) and the longest e-mailed link have passed.
+    /// E.g. `env_list("PREVIOUS_SECRET_KEYS")`.
+    pub previous_secret_keys: Vec<String>,
     /// Where the data lives.
     pub database: DatabaseSettings,
     /// Listening, time limits, cross-origin access and proxies.
@@ -302,6 +308,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             secret_key: String::new(),
+            previous_secret_keys: Vec::new(),
             database: DatabaseSettings::default(),
             server: ServerSettings::default(),
             auth: AuthSettings::default(),
@@ -322,6 +329,7 @@ impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Settings")
             .field("secret_key", &"<hidden>")
+            .field("previous_secret_keys", &self.previous_secret_keys.len())
             .field("database", &self.database)
             .field("server", &self.server)
             .field("auth", &self.auth)
@@ -474,6 +482,10 @@ pub struct AuthSettings {
     /// How long an app stays logged in through refresh tokens without logging in again
     /// (default 30 days). Each refresh gives a new token; zero turns refresh tokens off.
     pub refresh_lifetime: Duration,
+    /// The longest an app stays logged in from when it logged in, however often it
+    /// refreshes (default zero: no limit, so an app used at least once every
+    /// `refresh_lifetime` stays logged in for ever). E.g. 90 days.
+    pub login_max_lifetime: Duration,
     /// Refuse accounts without two-factor authentication (default `false`).
     pub totp_required: bool,
     /// Send the login cookie over HTTPS only (default `true`). Turn it off only on your own
@@ -540,6 +552,7 @@ impl Default for AuthSettings {
             signup_groups: Vec::new(),
             token_lifetime: Duration::from_secs(3600),
             refresh_lifetime: Duration::from_secs(30 * 24 * 3600),
+            login_max_lifetime: Duration::ZERO,
             totp_required: false,
             cookie_secure: true,
             login_max_attempts: 5,
@@ -1022,6 +1035,23 @@ pub fn env(key: &str) -> Result<String, AdminError> {
 pub fn env_opt(key: &str) -> Option<String> {
     load_dotenv();
     std::env::var(key).ok().filter(|value| !value.is_empty())
+}
+
+/// Reads a list from an environment variable (after loading `.env`): its entries separated
+/// by commas, with spaces around them trimmed and empty ones skipped. Unset gives an empty
+/// list.
+#[must_use]
+pub fn env_list(key: &str) -> Vec<String> {
+    env_opt(key).map(|v| split_list(&v)).unwrap_or_default()
+}
+
+/// The entries of a comma-separated list, trimmed, without empty ones.
+pub(crate) fn split_list(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Reads an environment variable as any type that parses from text (`bool`, numbers,

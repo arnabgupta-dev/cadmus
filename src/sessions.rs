@@ -33,9 +33,42 @@ fn digest(token: &str) -> Option<String> {
     Some(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn expiry(ttl_secs: u64) -> chrono::DateTime<chrono::Utc> {
-    let ttl = i64::try_from(ttl_secs).unwrap_or(i64::MAX / 2);
-    chrono::Utc::now() + chrono::Duration::seconds(ttl.min(100 * 365 * 24 * 3600))
+/// How long logins last.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Lifetime {
+    /// How long a refresh token lasts unused.
+    pub(crate) ttl_secs: u64,
+    /// The longest a login lasts from when it started; `0` for no limit.
+    pub(crate) max_secs: u64,
+}
+
+fn seconds(secs: u64) -> chrono::Duration {
+    chrono::Duration::seconds(
+        i64::try_from(secs)
+            .unwrap_or(i64::MAX)
+            .min(100 * 365 * 24 * 3600),
+    )
+}
+
+/// When a token made now for a login that started at `started` expires.
+fn expiry(
+    lifetime: Lifetime,
+    started: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> chrono::DateTime<chrono::Utc> {
+    let unused = now + seconds(lifetime.ttl_secs);
+    if lifetime.max_secs == 0 {
+        unused
+    } else {
+        unused.min(started + seconds(lifetime.max_secs))
+    }
+}
+
+/// A new refresh token, and how many seconds it lasts.
+#[derive(Debug)]
+pub(crate) struct Issued {
+    pub(crate) token: String,
+    pub(crate) expires_in: u64,
 }
 
 async fn insert(
@@ -43,8 +76,18 @@ async fn insert(
     user_id: i32,
     family: &str,
     password_print: &str,
-    ttl_secs: u64,
-) -> Result<String, AdminError> {
+    started: chrono::DateTime<chrono::Utc>,
+    lifetime: Lifetime,
+) -> Result<Option<Issued>, AdminError> {
+    let now = chrono::Utc::now();
+    let expires = expiry(lifetime, started, now);
+    // A login past its longest lifetime gets no more tokens.
+    let Ok(expires_in) = u64::try_from((expires - now).num_seconds()) else {
+        return Ok(None);
+    };
+    if expires_in == 0 {
+        return Ok(None);
+    }
     let token = new_token();
     let digest = digest(&token).expect("a new token is well formed");
     refresh_token::ActiveModel {
@@ -52,14 +95,15 @@ async fn insert(
         family: Set(family.to_owned()),
         digest: Set(digest),
         password_print: Set(password_print.to_owned()),
-        created: Set(chrono::Utc::now()),
-        expires: Set(expiry(ttl_secs)),
+        created: Set(now),
+        started: Set(Some(started)),
+        expires: Set(expires),
         used: Set(None),
         ..Default::default()
     }
     .insert(db)
     .await?;
-    Ok(token)
+    Ok(Some(Issued { token, expires_in }))
 }
 
 /// Starts a login: the first refresh token of a new family. `password_print` is the
@@ -68,8 +112,8 @@ pub(crate) async fn start(
     db: &DatabaseConnection,
     user_id: i32,
     password_print: &str,
-    ttl_secs: u64,
-) -> Result<String, AdminError> {
+    lifetime: Lifetime,
+) -> Result<Issued, AdminError> {
     // Tidy up this account's expired tokens while we are here.
     refresh_token::Entity::delete_many()
         .filter(refresh_token::Column::UserId.eq(user_id))
@@ -80,7 +124,16 @@ pub(crate) async fn start(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    insert(db, user_id, &family, password_print, ttl_secs).await
+    let issued = insert(
+        db,
+        user_id,
+        &family,
+        password_print,
+        chrono::Utc::now(),
+        lifetime,
+    )
+    .await?;
+    Ok(issued.expect("a login that starts now has time left"))
 }
 
 /// The current, unexpired token with this value. A spent token ends its whole family and
@@ -115,11 +168,12 @@ pub(crate) async fn find(
 
 /// Spends `current` and returns the next token of its family, or `None` if it was spent
 /// meanwhile (two refreshes racing with one token): that counts as reuse and ends the family.
+/// `None` too, ending the family, once the login has lasted as long as it may.
 pub(crate) async fn rotate(
     db: &DatabaseConnection,
     current: &refresh_token::Model,
-    ttl_secs: u64,
-) -> Result<Option<String>, AdminError> {
+    lifetime: Lifetime,
+) -> Result<Option<Issued>, AdminError> {
     let spent = refresh_token::Entity::update_many()
         .col_expr(refresh_token::Column::Used, Expr::value(chrono::Utc::now()))
         .filter(refresh_token::Column::Id.eq(current.id))
@@ -130,16 +184,21 @@ pub(crate) async fn rotate(
         end_family(db, &current.family).await?;
         return Ok(None);
     }
-    Ok(Some(
-        insert(
-            db,
-            current.user_id,
-            &current.family,
-            &current.password_print,
-            ttl_secs,
-        )
-        .await?,
-    ))
+    // Logins from before 0.5 did not record when they started: they count from now.
+    let started = current.started.unwrap_or_else(chrono::Utc::now);
+    let next = insert(
+        db,
+        current.user_id,
+        &current.family,
+        &current.password_print,
+        started,
+        lifetime,
+    )
+    .await?;
+    if next.is_none() {
+        end_family(db, &current.family).await?;
+    }
+    Ok(next)
 }
 
 /// Ends every token of a family: a logout, or a login that can no longer continue.
@@ -169,6 +228,42 @@ pub(crate) async fn end(db: &DatabaseConnection, token: &str) -> Result<(), Admi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_never_outlives_its_login() {
+        let started = chrono::Utc::now() - chrono::Duration::days(80);
+        let now = chrono::Utc::now();
+        let days = |n: u64| n * 24 * 3600;
+        let unlimited = Lifetime {
+            ttl_secs: days(30),
+            max_secs: 0,
+        };
+        assert_eq!(
+            expiry(unlimited, started, now),
+            now + chrono::Duration::days(30)
+        );
+        let capped = Lifetime {
+            ttl_secs: days(30),
+            max_secs: days(90),
+        };
+        assert_eq!(
+            expiry(capped, started, now),
+            started + chrono::Duration::days(90)
+        );
+        let early = Lifetime {
+            ttl_secs: days(30),
+            max_secs: days(365),
+        };
+        assert_eq!(
+            expiry(early, started, now),
+            now + chrono::Duration::days(30)
+        );
+        let over = Lifetime {
+            ttl_secs: days(30),
+            max_secs: days(60),
+        };
+        assert!(expiry(over, started, now) < now);
+    }
 
     #[test]
     fn only_well_formed_tokens_have_a_digest() {

@@ -33,9 +33,14 @@ const TOTP_STEP_SECS: u64 = 30;
 #[derive(Clone)]
 pub struct AuthConfig {
     jwt_secret: Vec<u8>,
+    /// Secrets used before `jwt_secret`: what they signed is still accepted, never signed.
+    previous_secrets: Vec<Vec<u8>>,
     pub(crate) token_ttl_secs: u64,
     /// How long an app's login lasts through refresh tokens; `0` for no refresh tokens.
     pub(crate) refresh_ttl_secs: u64,
+    /// The longest an app's login lasts from when it logged in, however often it is
+    /// refreshed; `0` for no limit.
+    pub(crate) login_max_secs: u64,
     pub(crate) totp_required: bool,
     pub(crate) cookie_secure: bool,
     pub(crate) login_max_attempts: u32,
@@ -54,8 +59,10 @@ impl std::fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthConfig")
             .field("jwt_secret", &"<redacted>")
+            .field("previous_secrets", &self.previous_secrets.len())
             .field("token_ttl_secs", &self.token_ttl_secs)
             .field("refresh_ttl_secs", &self.refresh_ttl_secs)
+            .field("login_max_secs", &self.login_max_secs)
             .field("totp_required", &self.totp_required)
             .field("cookie_secure", &self.cookie_secure)
             .field("login_max_attempts", &self.login_max_attempts)
@@ -94,8 +101,10 @@ impl AuthConfig {
         }
         Ok(Self {
             jwt_secret,
+            previous_secrets: Vec::new(),
             token_ttl_secs: 3600,
             refresh_ttl_secs: 30 * 24 * 3600,
+            login_max_secs: 0,
             totp_required: false,
             cookie_secure: true,
             login_max_attempts: 5,
@@ -112,7 +121,9 @@ impl AuthConfig {
     /// | Variable | Meaning |
     /// |---|---|
     /// | `ADMIN_JWT_SECRET` | **Required.** Token signing secret, at least 32 bytes |
+    /// | `ADMIN_JWT_PREVIOUS_SECRETS` | Secrets used before it, separated by commas: tokens they signed keep working (see [`AuthConfig::previous_secrets`]) |
     /// | `ADMIN_JWT_TTL_SECS` | Token lifetime in seconds (default 3600) |
+    /// | `ADMIN_LOGIN_MAX_LIFETIME_SECS` | The longest an app's login lasts through refresh tokens, from when it logged in; `0` for no limit (default 0) |
     /// | `ADMIN_TOTP_REQUIRED` | `true` refuses users without a TOTP secret (default `false`) |
     /// | `ADMIN_COOKIE_SECURE` | `false` allows the cookie over plain HTTP, for local development only (default `true`) |
     /// | `ADMIN_LOGIN_MAX_ATTEMPTS` | Login attempts allowed per account in one lockout period; `0` disables the limit (default 5) |
@@ -134,6 +145,16 @@ impl AuthConfig {
         let secret = lookup("ADMIN_JWT_SECRET")
             .ok_or_else(|| AdminError::Config("ADMIN_JWT_SECRET is not set".into()))?;
         let mut config = Self::new(secret)?;
+        if let Some(v) = lookup("ADMIN_JWT_PREVIOUS_SECRETS") {
+            config = config.previous_secrets(crate::settings::split_list(&v))?;
+        }
+        if let Some(v) = lookup("ADMIN_LOGIN_MAX_LIFETIME_SECS") {
+            config.login_max_secs = v.parse().map_err(|_| {
+                AdminError::Config(
+                    "ADMIN_LOGIN_MAX_LIFETIME_SECS must be a non-negative integer".into(),
+                )
+            })?;
+        }
         if let Some(v) = lookup("ADMIN_JWT_TTL_SECS") {
             config.token_ttl_secs = v.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| {
                 AdminError::Config("ADMIN_JWT_TTL_SECS must be a positive integer".into())
@@ -181,6 +202,43 @@ impl AuthConfig {
     pub fn refresh_ttl_secs(mut self, secs: u64) -> Self {
         self.refresh_ttl_secs = secs;
         self
+    }
+
+    /// The longest an app's login lasts from when it logged in, however often its refresh
+    /// token is traded for a new one; `0` (the default) for no limit, so a login used at
+    /// least once every [`AuthConfig::refresh_ttl_secs`] lasts for ever.
+    #[must_use]
+    pub fn login_max_lifetime_secs(mut self, secs: u64) -> Self {
+        self.login_max_secs = secs;
+        self
+    }
+
+    /// Secrets used before the current one. Login tokens, admin cookies and e-mailed links
+    /// they signed are still accepted until they expire; everything new is signed with the
+    /// current secret. So to change the secret without logging anyone out, make the old one
+    /// the previous secret, and remove it once the longest-lived of those has expired
+    /// (`token_ttl_secs`, or the longest e-mailed link, whichever is longer).
+    ///
+    /// # Errors
+    /// Returns [`AdminError::Config`] if a secret is shorter than 32 bytes.
+    pub fn previous_secrets<S: Into<Vec<u8>>>(
+        mut self,
+        secrets: impl IntoIterator<Item = S>,
+    ) -> Result<Self, AdminError> {
+        let secrets: Vec<Vec<u8>> = secrets.into_iter().map(Into::into).collect();
+        if secrets.iter().any(|s| s.len() < MIN_SECRET_BYTES) {
+            return Err(AdminError::Config(format!(
+                "each previous secret must be at least {MIN_SECRET_BYTES} bytes"
+            )));
+        }
+        self.previous_secrets = secrets;
+        Ok(self)
+    }
+
+    /// The current secret, then the previous ones.
+    fn secrets(&self) -> impl Iterator<Item = &[u8]> {
+        std::iter::once(self.jwt_secret.as_slice())
+            .chain(self.previous_secrets.iter().map(Vec::as_slice))
     }
 
     /// Refuses logins from users that have no TOTP secret.
@@ -305,9 +363,9 @@ impl AuthConfig {
 
     /// A key for one purpose, derived from the secret, so a token made for one purpose (such
     /// as a login in progress) can never pass for another (such as a session).
-    fn purpose_key(&self, purpose: &str) -> Vec<u8> {
-        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.jwt_secret)
-            .expect("HMAC accepts keys of any length");
+    fn purpose_key(secret: &[u8], purpose: &str) -> Vec<u8> {
+        let mut mac =
+            Hmac::<sha2::Sha256>::new_from_slice(secret).expect("HMAC accepts keys of any length");
         // An earlier name of the framework. Changing it would sign everything differently.
         mac.update(b"heraapi:");
         mac.update(purpose.as_bytes());
@@ -323,7 +381,7 @@ impl AuthConfig {
         jsonwebtoken::encode(
             &Header::new(Algorithm::HS256),
             claims,
-            &EncodingKey::from_secret(&self.purpose_key(purpose))
+            &EncodingKey::from_secret(&Self::purpose_key(&self.jwt_secret, purpose))
                 .map_err(|e| AdminError::Config(format!("could not create signing key: {e}")))?,
         )
         .map_err(|e| AdminError::Config(format!("could not sign token: {e}")))
@@ -335,25 +393,22 @@ impl AuthConfig {
         purpose: &str,
         token: &str,
     ) -> Option<T> {
-        DecodingKey::from_secret(&self.purpose_key(purpose))
-            .ok()
-            .and_then(|key| {
-                jsonwebtoken::decode::<T>(token, &key, &Validation::new(Algorithm::HS256))
-                    .ok()
-                    .map(|data| data.claims)
-            })
+        self.secrets()
+            .find_map(|secret| decode(&Self::purpose_key(secret, purpose), token))
     }
 
     pub(crate) fn verify(&self, token: &str) -> Option<Claims> {
-        // `Validation::new` pins the algorithm and checks `exp`.
-        DecodingKey::from_secret(&self.jwt_secret)
-            .ok()
-            .and_then(|key| {
-                jsonwebtoken::decode::<Claims>(token, &key, &Validation::new(Algorithm::HS256))
-                    .ok()
-                    .map(|data| data.claims)
-            })
+        self.secrets().find_map(|secret| decode(secret, token))
     }
+}
+
+/// The claims of `token` if `key` signed it and it is unexpired.
+fn decode<T: serde::de::DeserializeOwned>(key: &[u8], token: &str) -> Option<T> {
+    // `Validation::new` pins the algorithm and checks `exp`.
+    let key = DecodingKey::from_secret(key).ok()?;
+    jsonwebtoken::decode::<T>(token, &key, &Validation::new(Algorithm::HS256))
+        .ok()
+        .map(|data| data.claims)
 }
 
 fn parse_bool(key: &str, value: &str) -> Result<bool, AdminError> {
@@ -1656,6 +1711,58 @@ mod tests {
         let other = AuthConfig::new("ffffffffffffffffffffffffffffffff").unwrap();
         assert!(other.verify(&token).is_none());
         assert!(config.verify("not.a.token").is_none());
+    }
+
+    #[test]
+    fn a_previous_secret_still_opens_what_it_signed_but_signs_nothing() {
+        const OLD: &str = "0123456789abcdef0123456789abcdef";
+        const NEW: &str = "fedcba9876543210fedcba9876543210";
+        let old = AuthConfig::new(OLD).unwrap();
+        let token = old.issue("root", "some-hash").unwrap();
+        let link = old
+            .seal("link", &serde_json::json!({"exp": unix_now() + 60, "n": 1}))
+            .unwrap();
+
+        let rotated = AuthConfig::new(NEW)
+            .unwrap()
+            .previous_secrets([OLD])
+            .unwrap();
+        assert_eq!(rotated.verify(&token).unwrap().sub, "root");
+        let opened: serde_json::Value = rotated.open("link", &link).unwrap();
+        assert_eq!(opened["n"], 1);
+        // Still only for its own purpose.
+        assert!(rotated.open::<serde_json::Value>("reset", &link).is_none());
+
+        // New tokens are signed with the current secret only.
+        let fresh = rotated.issue("root", "some-hash").unwrap();
+        assert!(old.verify(&fresh).is_none());
+        assert!(AuthConfig::new(NEW).unwrap().verify(&fresh).is_some());
+
+        // Once the previous secret is removed, what it signed stops working.
+        assert!(AuthConfig::new(NEW).unwrap().verify(&token).is_none());
+        assert!(
+            AuthConfig::new(NEW)
+                .unwrap()
+                .previous_secrets(["short"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn previous_secrets_and_the_login_cap_come_from_the_environment() {
+        let config = AuthConfig::from_lookup(|key| match key {
+            "ADMIN_JWT_SECRET" => Some("fedcba9876543210fedcba9876543210".into()),
+            "ADMIN_JWT_PREVIOUS_SECRETS" => {
+                Some("0123456789abcdef0123456789abcdef, 1111111111111111111111111111111111".into())
+            }
+            "ADMIN_LOGIN_MAX_LIFETIME_SECS" => Some("7776000".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(config.previous_secrets.len(), 2);
+        assert_eq!(config.login_max_secs, 7_776_000);
+        let old = AuthConfig::new("1111111111111111111111111111111111").unwrap();
+        assert!(config.verify(&old.issue("root", "h").unwrap()).is_some());
     }
 
     #[test]

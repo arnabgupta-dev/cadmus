@@ -59,7 +59,8 @@ account, so a login ends as soon as any of these happens:
 | The account is deactivated or deleted | every login, refresh token and API key stops working at once. Deactivating deletes the API keys and refresh tokens, so reactivating the account does not bring them back; login tokens that have not expired yet (an hour by default) would work again, so change the password too if they may have leaked. |
 | The account loses staff status | it can no longer use the admin; its API logins and keys keep working. |
 | Its permissions change | the next request already uses the new ones. |
-| `SECRET_KEY` changes | everyone is logged out. |
+| The login began more than `auth.login_max_lifetime` ago (no limit by default) | an app's refresh is refused, however recently it refreshed; it logs in again. |
+| `SECRET_KEY` changes | everyone is logged out, unless the old key is kept in `previous_secret_keys` (see below). |
 
 **Log out** in the admin removes the cookie from that browser, and the server refuses its
 token from then on, so a copy taken before is useless too. The server remembers this in
@@ -67,6 +68,27 @@ memory: with several instances, or after a restart, a copied token works again u
 expires. `POST /api/auth/logout` with the refresh token ends an app's login; its login token
 keeps working until it expires. To end every login of an account at once, change its
 password (or deactivate it).
+
+### Changing the secret key
+
+`SECRET_KEY` signs login tokens, admin cookies, e-mailed links and logins in progress. To
+change it without logging anyone out, keep the old key as a previous one for a while:
+
+```sh
+SECRET_KEY=<the new key>                 # cadmus secret prints one
+PREVIOUS_SECRET_KEYS=<the old key>       # several, separated by commas
+```
+
+```rust
+secret_key: env("SECRET_KEY")?,
+previous_secret_keys: env_list("PREVIOUS_SECRET_KEYS"),
+```
+
+Everything new is signed with the new key; what the old one signed keeps working until it
+expires. Remove the old key once that has happened: after `auth.token_lifetime` (an hour)
+and the longest e-mailed link (a sign-up link lasts a day, an invitation a week). Refresh
+tokens are not signed, so apps stay logged in either way. If the old key leaked, don't keep
+it: change it outright, which logs everyone out.
 
 ## Programs
 

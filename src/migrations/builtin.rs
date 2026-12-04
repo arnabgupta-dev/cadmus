@@ -179,6 +179,11 @@ pub(crate) fn auth() -> Vec<Migration> {
                     ["family"],
                 )),
         ),
+        // Added in 0.5: when a login began, for `auth.login_max_lifetime`.
+        Migration::new("0004_login_started").add_column(
+            crate::tables::name("auth_refresh_token"),
+            Column::new("started", Type::TimestampTz).null(),
+        ),
     ]
 }
 

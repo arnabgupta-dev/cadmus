@@ -370,6 +370,9 @@ pub(crate) mod refresh_token {
         /// Fingerprint of the password hash at login: changing the password ends the login.
         pub password_print: String,
         pub created: DateTimeUtc,
+        /// When the login began, carried from token to token, so it can end however often
+        /// it is refreshed. `None` for logins from before 0.5.
+        pub started: Option<DateTimeUtc>,
         pub expires: DateTimeUtc,
         /// When it was traded for a new token; `None` while it is the current one.
         pub used: Option<DateTimeUtc>,

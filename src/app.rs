@@ -210,6 +210,7 @@ impl App {
         }
         let Settings {
             secret_key,
+            previous_secret_keys,
             database: _,
             server,
             auth,
@@ -225,8 +226,11 @@ impl App {
 
         let mut auth_config = AuthConfig::new(secret_key)
             .map_err(|e| setting_error("secret_key", e))?
+            .previous_secrets(previous_secret_keys)
+            .map_err(|e| setting_error("previous_secret_keys", e))?
             .token_ttl_secs(auth.token_lifetime.as_secs().max(1))
             .refresh_ttl_secs(auth.refresh_lifetime.as_secs())
+            .login_max_lifetime_secs(auth.login_max_lifetime.as_secs())
             .totp_required(auth.totp_required)
             .cookie_secure(auth.cookie_secure)
             .login_limit(auth.login_max_attempts, auth.login_lockout.as_secs().max(1))
@@ -2209,7 +2213,10 @@ fn check_settings(settings: &Settings) -> Result<(), AdminError> {
         ));
     }
     check_database_url("database.url", &settings.database.url)?;
-    AuthConfig::new(settings.secret_key.clone()).map_err(|e| setting_error("secret_key", e))?;
+    AuthConfig::new(settings.secret_key.clone())
+        .map_err(|e| setting_error("secret_key", e))?
+        .previous_secrets(settings.previous_secret_keys.clone())
+        .map_err(|e| setting_error("previous_secret_keys", e))?;
     settings.admin.ui()?;
     base_path(Some(settings.admin.path.clone()), "/admin")
         .map_err(|e| setting_error("admin.path", e))?;

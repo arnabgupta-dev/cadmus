@@ -333,6 +333,79 @@ async fn refresh_tokens_rotate_and_a_reused_one_ends_the_login() {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
+/// Moves when every login began `secs` into the past.
+async fn logins_began_ago(db: &DatabaseConnection, secs: i64) {
+    use sea_orm::ConnectionTrait;
+    use sea_orm::sea_query::{Alias, Query};
+    let began = chrono::Utc::now() - chrono::Duration::seconds(secs);
+    let update = Query::update()
+        .table(Alias::new("auth_refresh_token"))
+        .value(Alias::new("started"), began)
+        .to_owned();
+    db.execute(&update).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_login_ends_at_its_longest_lifetime_however_often_it_refreshes() {
+    let (app, db) = site(auth().refresh_ttl_secs(3600).login_max_lifetime_secs(5400)).await;
+    let first = password_login(&app, "member", PASSWORD).await.json();
+    assert_eq!(first["refresh_expires_in"], 3600);
+    let r1 = first["refresh_token"].as_str().unwrap().to_owned();
+
+    // Half an hour in, the next token lasts only until the hour and a half is up.
+    logins_began_ago(&db, 1800).await;
+    let second = post_json(&app, "/api/auth/refresh", json!({ "refresh_token": r1 })).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.text);
+    let left = second.json()["refresh_expires_in"].as_u64().unwrap();
+    assert!((3590..=3600).contains(&left), "{left}");
+    let r2 = second.json()["refresh_token"].as_str().unwrap().to_owned();
+
+    // An hour and a half in, refreshing ends the login rather than extending it.
+    logins_began_ago(&db, 5400).await;
+    let over = post_json(&app, "/api/auth/refresh", json!({ "refresh_token": r2 })).await;
+    assert_eq!(over.status, StatusCode::UNAUTHORIZED, "{}", over.text);
+    assert_eq!(over.json()["error"]["code"], "invalid_refresh_token");
+
+    // Logging in again starts a new login with its full lifetime.
+    let again = password_login(&app, "member", PASSWORD).await.json();
+    assert_eq!(again["refresh_expires_in"], 3600);
+}
+
+#[tokio::test]
+async fn a_new_secret_key_with_the_old_one_kept_logs_nobody_out() {
+    const NEW: &str = "fedcba9876543210fedcba9876543210";
+    let (app, db) = site(auth()).await;
+    let token = password_login(&app, "member", PASSWORD).await.json()["access_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cookie = admin_login(&app, "root").await.unwrap();
+
+    let rotated = App::new(
+        db.clone(),
+        AuthConfig::new(NEW)
+            .unwrap()
+            .previous_secrets([SECRET])
+            .unwrap(),
+    )
+    .model::<note::Entity>(ModelOptions::new())
+    .router()
+    .unwrap();
+    assert_eq!(bearer(&rotated, &token, "/api/note").await, StatusCode::OK);
+    let page = send(&rotated, get("/admin/").header(header::COOKIE, &cookie.0)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text);
+
+    // Without the old key, the same token is refused.
+    let replaced = App::new(db.clone(), AuthConfig::new(NEW).unwrap())
+        .model::<note::Entity>(ModelOptions::new())
+        .router()
+        .unwrap();
+    assert_eq!(
+        bearer(&replaced, &token, "/api/note").await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
 #[tokio::test]
 async fn refresh_tokens_can_be_turned_off() {
     let (app, _db) = site(auth().refresh_ttl_secs(0)).await;

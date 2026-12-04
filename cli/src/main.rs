@@ -350,6 +350,9 @@ pub fn register(app: App) -> App {{
 DATABASE_URL={url}
 # Signs login tokens. `cadmus secret` prints a new one.
 SECRET_KEY=
+# When changing SECRET_KEY, the old one here keeps everyone logged in until
+# their logins expire; remove it after a week.
+# PREVIOUS_SECRET_KEYS=
 # On your own machine: lets the login cookie work over plain http://.
 # Leave it unset in production.
 DEBUG=true
@@ -469,6 +472,7 @@ pub fn settings() -> Result<Settings, AdminError> {{
 
     Ok(Settings {{
         secret_key: env("SECRET_KEY")?,
+        previous_secret_keys: env_list("PREVIOUS_SECRET_KEYS"),
         database: DatabaseSettings {{
             // The address picks the database: sqlite://db.sqlite3?mode=rwc,
             // postgres://user:password@host/name or mysql://user:password@host/name
@@ -1459,6 +1463,7 @@ mod tests {
         let settings = std::fs::read_to_string(root.join("src/settings.rs")).unwrap();
         assert!(settings.contains(r#"site_title: "blog".into(),"#));
         assert!(settings.contains(r#"secret_key: env("SECRET_KEY")?,"#));
+        assert!(settings.contains(r#"previous_secret_keys: env_list("PREVIOUS_SECRET_KEYS"),"#));
         assert!(
             std::fs::read_to_string(root.join("src/main.rs"))
                 .unwrap()

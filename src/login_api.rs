@@ -104,15 +104,22 @@ fn totp_setup_required() -> AdminError {
 /// Signs the tokens for an account whose login is complete, and records the login.
 pub(crate) async fn issue(state: &AdminState, user: &AdminUser) -> Result<TokenPair, AdminError> {
     let access_token = state.auth.issue(&user.username, &user.password_hash)?;
-    let ttl = state.auth.refresh_ttl_secs;
-    let refresh_token = match &state.accounts {
-        Some(db) if ttl > 0 => match crate::users::find_account(db, &user.username).await? {
-            Some(account) => Some(
-                crate::sessions::start(db, account.id, &fingerprint(&user.password_hash), ttl)
+    let lifetime = refresh_lifetime(state);
+    let refresh = match &state.accounts {
+        Some(db) if lifetime.ttl_secs > 0 => {
+            match crate::users::find_account(db, &user.username).await? {
+                Some(account) => Some(
+                    crate::sessions::start(
+                        db,
+                        account.id,
+                        &fingerprint(&user.password_hash),
+                        lifetime,
+                    )
                     .await?,
-            ),
-            None => None,
-        },
+                ),
+                None => None,
+            }
+        }
         _ => None,
     };
     state.users.logged_in(&user.username).await?;
@@ -120,9 +127,16 @@ pub(crate) async fn issue(state: &AdminState, user: &AdminUser) -> Result<TokenP
         access_token,
         token_type: "Bearer",
         expires_in: state.auth.token_ttl_secs,
-        refresh_expires_in: refresh_token.as_ref().map(|_| ttl),
-        refresh_token,
+        refresh_expires_in: refresh.as_ref().map(|r| r.expires_in),
+        refresh_token: refresh.map(|r| r.token),
     })
+}
+
+fn refresh_lifetime(state: &AdminState) -> crate::sessions::Lifetime {
+    crate::sessions::Lifetime {
+        ttl_secs: state.auth.refresh_ttl_secs,
+        max_secs: state.auth.login_max_secs,
+    }
 }
 
 /// Finishes a login whose first factor is proven (another site vouched for the person, or
@@ -237,8 +251,8 @@ pub(crate) async fn refresh(
     Json(body): Json<RefreshBody>,
 ) -> ApiResult<Json<TokenPair>> {
     let db = state.accounts.as_ref().ok_or_else(refresh_refused)?;
-    let ttl = state.auth.refresh_ttl_secs;
-    if ttl == 0 {
+    let lifetime = refresh_lifetime(&state);
+    if lifetime.ttl_secs == 0 {
         return Err(refresh_refused().into());
     }
     let current = crate::sessions::find(db, &body.refresh_token)
@@ -261,15 +275,15 @@ pub(crate) async fn refresh(
         crate::sessions::end_family(db, &current.family).await?;
         return Err(refresh_refused().into());
     };
-    let next = crate::sessions::rotate(db, &current, ttl)
+    let next = crate::sessions::rotate(db, &current, lifetime)
         .await?
         .ok_or_else(refresh_refused)?;
     Ok(Json(TokenPair {
         access_token: state.auth.issue(&user.username, &user.password_hash)?,
         token_type: "Bearer",
         expires_in: state.auth.token_ttl_secs,
-        refresh_token: Some(next),
-        refresh_expires_in: Some(ttl),
+        refresh_token: Some(next.token),
+        refresh_expires_in: Some(next.expires_in),
     }))
 }
 

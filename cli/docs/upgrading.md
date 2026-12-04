@@ -5,6 +5,21 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
+## 0.5 (in progress)
+
+- **Run `migrate`** before starting 0.5: it adds a column to `auth_refresh_token`
+  (migration `auth.0004_login_started`). Until it has run, apps can't refresh their logins.
+- **Changing `SECRET_KEY` no longer has to log everyone out.** Put the old key in
+  `previous_secret_keys` (for example `env_list("PREVIOUS_SECRET_KEYS")`): what it signed
+  keeps working until it expires, and everything new is signed with the new key. See
+  [Changing the secret key](authentication.md#changing-the-secret-key). `AuthConfig` has
+  `previous_secrets`, and `ADMIN_JWT_PREVIOUS_SECRETS` for `AuthConfig::from_env`.
+- **Logins can have a longest lifetime.** `auth.login_max_lifetime` (no limit by default)
+  ends an app's login that long after it began, however often it refreshes. Logins from
+  before the upgrade count from their first refresh after it. `AuthConfig` has
+  `login_max_lifetime_secs`, and `ADMIN_LOGIN_MAX_LIFETIME_SECS` for `from_env`.
+- `Settings` and `AuthSettings` have new fields, so build them with `..Default::default()`.
+
 ## 0.4
 
 - Faster under load:

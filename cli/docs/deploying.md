@@ -80,7 +80,8 @@ export SECRET_KEY=...
    sent down a connection the app had just closed.
 3. **Secrets.** Set `DATABASE_URL` and `SECRET_KEY` on the server, keep `.env` out of git,
    and use a different `SECRET_KEY` for each environment (`cadmus secret` prints one).
-   Changing it logs everyone out.
+   Changing it logs everyone out, unless you keep the old one in `previous_secret_keys` for
+   a while (see [Changing the secret key](authentication.md#changing-the-secret-key)).
 4. **Migrations.** Run `migrate` once per deployment, before starting the new version (see
    [Migrations](#migrations) below).
 5. **Uploads.** If you use the local folder backend, keep that folder on storage that

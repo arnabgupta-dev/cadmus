@@ -59,6 +59,12 @@ working when the password changes, the account is deactivated or deleted, or it 
 `auth.refresh_lifetime` (30 days) without being used. Refresh tokens need the built-in
 accounts; set `refresh_lifetime` to zero to turn them off.
 
+A login used at least once a month lasts for ever unless you cap it: with
+`auth.login_max_lifetime` set (for example 90 days), refreshing never takes a login past that
+long after it began, and then the app logs in again. `refresh_expires_in` says how long the
+new refresh token lasts, which near the end is less than `refresh_lifetime`. The last access
+token can outlast the login by up to `token_lifetime`.
+
 ## Two-factor login
 
 An account with two-factor login answers the first step with `401` and a challenge:
