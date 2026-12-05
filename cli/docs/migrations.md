@@ -39,8 +39,11 @@ SQL for the database it runs on. `cargo run -- sqlmigrate 0002` prints that SQL.
   MySQL is the exception: it saves table changes as it goes. If a migration fails halfway
   on MySQL, look at what it changed (`sqlmigrate` shows its SQL), undo or finish that by
   hand, then run `migrate` again (or `migrate --fake` to record it as applied).
-- Nothing stops two `migrate` runs at the same time. Run it once per deployment, not in
-  every copy of the server (see [Deploying](deploying.md#migrations)).
+- Two `migrate` runs take turns: the first holds a lock in the database (the table
+  `cadmus_migration_lock`) and the second waits for it, up to ten minutes
+  (`App::migration_lock_wait`), then finds nothing left to do. If the first stops without
+  letting go, its lock expires after a minute. Running it once per deployment is still the
+  clearer setup (see [Deploying](deploying.md#migrations)).
 - Applied migrations are recorded in the `cadmus_migration` table;
   `cargo run -- showmigrations` lists which ones this database has had.
 - The built-in tables (accounts, uploads) have migrations of their own, applied before yours.

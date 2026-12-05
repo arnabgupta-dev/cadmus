@@ -624,3 +624,59 @@ async fn a_database_ahead_of_the_code_is_refused() {
         .to_string();
     assert!(error.contains("which this code does not have"), "{error}");
 }
+
+#[tokio::test]
+async fn two_migrates_at_once_take_turns() {
+    let db = common::database().await;
+    let first = app_v1(&db);
+    let second = app_v1(&db);
+    let (a, b) = tokio::join!(
+        first.migrate_to(None, false),
+        second.migrate_to(None, false)
+    );
+    a.unwrap();
+    b.unwrap();
+    // Both finished, nothing was applied twice, and the lock was let go.
+    let all = query_strings(&db, "SELECT COUNT(*) FROM cadmus_migration").await;
+    let distinct = query_strings(
+        &db,
+        "SELECT COUNT(*) FROM (SELECT DISTINCT app, name FROM cadmus_migration) d",
+    )
+    .await;
+    assert_eq!(all, distinct);
+    assert_ne!(all, ["0"], "the built-in migrations ran");
+    assert!(
+        query_strings(&db, "SELECT holder FROM cadmus_migration_lock")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_held_lock_makes_migrate_wait_and_an_expired_one_is_taken_over() {
+    let db = common::database().await;
+    let app = app_v1(&db).migration_lock_wait(std::time::Duration::from_secs(1));
+    app.migrate().await.unwrap();
+    let far = chrono::Utc::now().timestamp() + 3600;
+    db.execute_unprepared(&format!(
+        "INSERT INTO cadmus_migration_lock (id, holder, since, expires) VALUES (1, 'other:1', 0, {far})"
+    ))
+    .await
+    .unwrap();
+    let error = app.migrate().await.unwrap_err().to_string();
+    assert!(error.contains("another `migrate` (other:1)"), "{error}");
+
+    // Its holder stopped an hour ago: the lock is taken over.
+    db.execute_unprepared(&format!(
+        "UPDATE cadmus_migration_lock SET expires = {}",
+        chrono::Utc::now().timestamp() - 3600
+    ))
+    .await
+    .unwrap();
+    app.migrate().await.unwrap();
+    assert!(
+        query_strings(&db, "SELECT holder FROM cadmus_migration_lock")
+            .await
+            .is_empty()
+    );
+}

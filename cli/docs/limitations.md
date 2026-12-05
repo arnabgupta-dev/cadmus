@@ -52,7 +52,6 @@ Cadmus is young. These are the gaps known today, in the version these pages desc
 - On SQLite, decimals are stored as floating-point numbers, exact to about 15 digits; use
   PostgreSQL or MySQL for larger exact amounts.
 - Migrations do not handle database enums, or changing a primary key.
-- `migrate` takes no lock: run it once per deployment, not in every copy of the server.
 - `dump` and `load` copy the project's models, not the built-in accounts and groups;
   binary columns cannot be copied. A model pointing to itself loads in any order, but two
   models pointing to each other may be refused by a database that checks foreign keys.

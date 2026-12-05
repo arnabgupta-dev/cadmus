@@ -5,6 +5,12 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
+## 0.7 (in progress)
+
+- **`migrate` takes a lock** in the database (a new table, `cadmus_migration_lock`, made by
+  the first `migrate`), so copies that run it at the same time take turns.
+  `App::migration_lock_wait` sets how long one waits (ten minutes by default).
+
 ## 0.6
 
 - **Copying records between databases**: the `dump` and `load` commands, the admin's

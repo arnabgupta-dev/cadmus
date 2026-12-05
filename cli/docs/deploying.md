@@ -96,9 +96,11 @@ export SECRET_KEY=...
 
 ## Migrations
 
-`migrate` does not take a lock, so two copies running it at the same moment can both try
-to apply the same migration. With a single server, running it just before `serve` (as in the
-container below) is fine. With several copies, run it **once**, as its own step:
+`migrate` holds a lock in the database while it works, so copies that run it at the same
+moment take turns: the others wait (up to ten minutes, `App::migration_lock_wait`) and then
+find nothing left to do. Running it just before `serve` in every copy (as in the container
+below) is therefore safe. It is still clearer, and starts copies faster, to run it **once**,
+as its own step:
 
 - a release or pre-deploy command (Fly.io `release_command`, Heroku `release`, Render's
   pre-deploy command),

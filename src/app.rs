@@ -70,6 +70,8 @@ pub struct App {
     tables: Vec<TableStep>,
     /// The project's migrations; `None` keeps the tables in sync with the models instead.
     migrations: Option<Vec<Migration>>,
+    /// How long `migrate` waits for another `migrate` to finish.
+    migration_lock_wait: std::time::Duration,
     uploads: Option<Uploads>,
     routes: Router,
     /// What [`App::api_routes`] says of its routes, for the documentation.
@@ -151,6 +153,7 @@ impl App {
             schema: Vec::new(),
             tables: Vec::new(),
             migrations: None,
+            migration_lock_wait: std::time::Duration::from_secs(600),
             uploads: None,
             routes: Router::new(),
             documented: crate::routing::Documented::default(),
@@ -1284,6 +1287,29 @@ impl App {
         target: Option<&str>,
         fake: bool,
     ) -> Result<Vec<MigrationEvent>, AdminError> {
+        // One `migrate` at a time, even when every copy of the server runs it at startup.
+        let lock = crate::migrations::lock::MigrationLock::take(&self.db, self.migration_lock_wait)
+            .await?;
+        let result = self.migrate_locked(target, fake).await;
+        lock.release().await;
+        result
+    }
+
+    /// How long `migrate` waits for another `migrate` to finish before giving up (default
+    /// ten minutes). While one runs, it holds a lock in the database (the table
+    /// `cadmus_migration_lock`); if it stops without letting go, the lock expires after a
+    /// minute.
+    #[must_use]
+    pub fn migration_lock_wait(mut self, wait: std::time::Duration) -> Self {
+        self.migration_lock_wait = wait;
+        self
+    }
+
+    async fn migrate_locked(
+        &self,
+        target: Option<&str>,
+        fake: bool,
+    ) -> Result<Vec<MigrationEvent>, AdminError> {
         let mut events = Vec::new();
         runner::ensure_history(&self.db).await?;
         for app in self.builtin_apps() {
@@ -1406,6 +1432,7 @@ impl App {
             .map(|base| crate::tables::name(base).to_owned())
             .collect();
         known.push(crate::migrations::runner::HISTORY.to_owned());
+        known.push(crate::migrations::lock::LOCK.to_owned());
         let modelled: Vec<String> = self
             .model_tables()?
             .into_iter()

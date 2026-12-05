@@ -28,6 +28,7 @@
 mod codegen;
 mod diff;
 mod entity;
+pub(crate) mod lock;
 pub(crate) mod runner;
 mod sql;
 
