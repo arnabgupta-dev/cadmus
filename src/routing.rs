@@ -647,6 +647,16 @@ where
         self
     }
 
+    /// Runs the methods added so far again when they fail for a moment (a deadlock, a lost
+    /// connection), as [`crate::retry::RetryLayer`] does with `retry`: `GET`, `PUT` and
+    /// `DELETE` only. For `POST` and `PATCH`, add a [`crate::retry::RetryLayer`] with
+    /// [`crate::retry::RetryLayer::any_method`] to the route yourself.
+    #[must_use]
+    pub fn retry(mut self, retry: crate::retry::Retry) -> Self {
+        self.router = self.router.layer(crate::retry::RetryLayer::new(retry));
+        self
+    }
+
     /// Marks the method added last as on its way out.
     #[must_use]
     pub fn deprecated(mut self) -> Self {

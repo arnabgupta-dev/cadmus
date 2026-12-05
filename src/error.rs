@@ -93,6 +93,24 @@ pub enum AdminError {
 }
 
 impl AdminError {
+    /// Whether the error is a failure of the moment that trying again may get past: the
+    /// database broke a deadlock or a serialization conflict by stopping this transaction,
+    /// was busy or locked, or the connection dropped or could not be had from the pool.
+    /// [`crate::retry::RetryLayer`] tries a route again on these.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        let Self::Db(db) = self else {
+            return false;
+        };
+        if matches!(
+            db,
+            sea_orm::DbErr::ConnectionAcquire(_) | sea_orm::DbErr::Conn(_)
+        ) {
+            return true;
+        }
+        is_transient_message(&db.to_string())
+    }
+
     /// An application-specific error with its own status and code.
     ///
     /// ```
@@ -229,8 +247,13 @@ impl AdminError {
 /// under the admin path.
 impl IntoResponse for AdminError {
     fn into_response(self) -> Response {
+        let transient = self.is_transient();
         let (status, info) = self.describe();
-        info.text(status)
+        let mut response = info.text(status);
+        if transient {
+            response.extensions_mut().insert(crate::retry::Transient);
+        }
+        response
     }
 }
 
@@ -269,9 +292,14 @@ impl<E: Into<AdminError>> From<E> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let transient = self.0.is_transient();
         let (status, info) = self.0.describe();
         // In the default shape; the error middleware re-renders it if the site has its own.
-        info.json(status, None)
+        let mut response = info.json(status, None);
+        if transient {
+            response.extensions_mut().insert(crate::retry::Transient);
+        }
+        response
     }
 }
 
@@ -450,6 +478,30 @@ fn is_check_violation(message: &str) -> bool {
     message.contains("CHECK constraint failed")
         || message.contains("violates check constraint")
         || (message.contains("Check constraint") && message.contains("is violated"))
+}
+
+/// Whether a database error's text names a failure of the moment, as each database words
+/// it: PostgreSQL's serialization failure (40001) and deadlock (40P01), MySQL's deadlock
+/// and lock wait timeout, SQLite's busy and locked database, and dropped
+/// connections.
+fn is_transient_message(message: &str) -> bool {
+    const MARKS: [&str; 11] = [
+        "40001",
+        "40P01",
+        "could not serialize access",
+        "deadlock detected",
+        "Deadlock found",
+        "Lock wait timeout exceeded",
+        "database is locked",
+        "database table is locked",
+        "SQLITE_BUSY",
+        "connection reset",
+        "broken pipe",
+    ];
+    let lower = message.to_ascii_lowercase();
+    MARKS.iter().any(|mark| message.contains(mark))
+        || lower.contains("pool timed out")
+        || lower.contains("connection closed")
 }
 
 fn under(path: &str, base: &str) -> bool {

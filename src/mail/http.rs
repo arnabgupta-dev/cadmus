@@ -752,11 +752,7 @@ impl Mailer for HttpMailer {
 
 /// A `Retry-After` value: seconds, or a date.
 fn retry_after(value: &str) -> Option<Duration> {
-    if let Ok(seconds) = value.trim().parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
-    }
-    let when = DateTime::parse_from_rfc2822(value.trim()).ok()?;
-    (when.with_timezone(&Utc) - Utc::now()).to_std().ok()
+    crate::retry::parse_retry_after(value)
 }
 
 /// The start of a service's answer, for the log.

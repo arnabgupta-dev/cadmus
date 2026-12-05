@@ -1,6 +1,7 @@
 //! Trying again: [`Retry`] runs an operation until it succeeds, waiting longer between
 //! attempts, for calls to other services that fail now and then (a payment provider that
-//! answers `503`, a connection that drops).
+//! answers `503`, a connection that drops). [`RetryLayer`] does the same for a route of
+//! yours, when the database fails it for a moment (a deadlock, a lost connection).
 //!
 //! ```ignore
 //! use std::time::Duration;
@@ -29,11 +30,18 @@
 //!     .await?;
 //! ```
 
+use std::convert::Infallible;
 use std::fmt::Display;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{Method, header};
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 
 /// What to do after a failed attempt, as the function given to [`Retry::run_if`] decides.
@@ -278,6 +286,171 @@ impl Retry {
             tokio::time::sleep(wait).await;
             attempt += 1;
         }
+    }
+}
+
+/// Put on the response of an error worth trying again (see
+/// [`crate::AdminError::is_transient`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Transient;
+
+/// Runs a route again when it fails for a moment: when it answers with an error that
+/// [`crate::AdminError::is_transient`] (a deadlock, a serialization failure, a busy or
+/// locked database, a dropped connection), as `?` on a database call in a handler returning
+/// [`crate::ApiResult`] does. Add it to a route as any layer, or with
+/// [`crate::routing::ApiMethod::retry`].
+///
+/// Only methods that are safe to repeat are retried (`GET`, `HEAD`, `OPTIONS`, `PUT` and
+/// `DELETE`) unless [`RetryLayer::any_method`] says otherwise, and only requests whose body
+/// is at most 1 MiB, which is kept to send again.
+///
+/// ```ignore
+/// use cadmus::retry::{Retry, RetryLayer};
+///
+/// let routes = Router::new().route(
+///     "/transfers/{id}",
+///     put(save_transfer).layer(RetryLayer::new(Retry::new().attempts(4))),
+/// );
+/// ```
+#[derive(Clone, Debug)]
+pub struct RetryLayer {
+    retry: Retry,
+    any_method: bool,
+    max_body: usize,
+}
+
+impl RetryLayer {
+    /// Retries as `retry` says (its attempts, waits and time limit; its hook too).
+    #[must_use]
+    pub fn new(retry: Retry) -> Self {
+        Self {
+            retry,
+            any_method: false,
+            max_body: 1024 * 1024,
+        }
+    }
+
+    /// Also retries `POST` and `PATCH`: only for handlers that make all their changes in one
+    /// transaction, so that a failed attempt left nothing behind.
+    #[must_use]
+    pub fn any_method(mut self) -> Self {
+        self.any_method = true;
+        self
+    }
+
+    /// The largest body kept to send again (default 1 MiB); larger requests are not retried.
+    #[must_use]
+    pub fn max_body(mut self, bytes: usize) -> Self {
+        self.max_body = bytes;
+        self
+    }
+}
+
+impl<S> tower::Layer<S> for RetryLayer {
+    type Service = RetryService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        RetryService {
+            inner,
+            layer: self.clone(),
+        }
+    }
+}
+
+/// The service [`RetryLayer`] wraps a route in.
+#[derive(Clone, Debug)]
+pub struct RetryService<S> {
+    inner: S,
+    layer: RetryLayer,
+}
+
+impl<S> tower::Service<Request> for RetryService<S>
+where
+    S: tower::Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    S::Future: Send + 'static,
+{
+    type Response = Response;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: Request) -> Self::Future {
+        // The service made ready serves the first attempt; clones of it the others.
+        let clone = self.inner.clone();
+        let mut inner = std::mem::replace(&mut self.inner, clone);
+        let layer = self.layer.clone();
+        Box::pin(async move {
+            let method = request.method().clone();
+            let repeatable = layer.any_method
+                || matches!(
+                    method,
+                    Method::GET | Method::HEAD | Method::OPTIONS | Method::PUT | Method::DELETE
+                );
+            let length = request
+                .headers()
+                .get(header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<usize>().ok())
+                .or_else(|| {
+                    axum::body::HttpBody::size_hint(request.body())
+                        .exact()
+                        .and_then(|n| usize::try_from(n).ok())
+                });
+            // Without a length, only methods that carry no body are kept.
+            let fits = length.map_or(
+                matches!(
+                    method,
+                    Method::GET | Method::HEAD | Method::OPTIONS | Method::DELETE
+                ),
+                |length| length <= layer.max_body,
+            );
+            if !repeatable || !fits {
+                return inner.call(request).await;
+            }
+            let (parts, body) = request.into_parts();
+            let Ok(bytes) = axum::body::to_bytes(body, layer.max_body).await else {
+                return Ok(crate::AdminError::custom(
+                    axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                    "too_large",
+                    "the request body is larger than it can be",
+                )
+                .into_response());
+            };
+            let started = tokio::time::Instant::now();
+            let mut attempt = 1;
+            loop {
+                let request = Request::from_parts(parts.clone(), Body::from(bytes.clone()));
+                let response = inner.call(request).await?;
+                if response.extensions().get::<Transient>().is_none()
+                    || attempt >= layer.retry.attempts
+                {
+                    return Ok(response);
+                }
+                let wait = layer.retry.wait_before(attempt + 1, None);
+                if let Some(limit) = layer.retry.within
+                    && started.elapsed() + wait >= limit
+                {
+                    return Ok(response);
+                }
+                let what = format!(
+                    "{} {}: the database failed for a moment",
+                    parts.method,
+                    parts.uri.path()
+                );
+                layer.retry.report(&RetryEvent {
+                    attempt,
+                    wait,
+                    error: &what,
+                });
+                tokio::time::sleep(wait).await;
+                inner = inner.clone();
+                std::future::poll_fn(|cx| inner.poll_ready(cx)).await?;
+                attempt += 1;
+            }
+        })
     }
 }
 

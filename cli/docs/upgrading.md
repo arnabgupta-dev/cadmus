@@ -25,6 +25,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - **A permission policy of your own**: `App::policy(..)` with a `Policy` that decides per
   model, per record and per list who may do what. Without one nothing changes. See
   [Rules of your own](accounts.md#rules-of-your-own-a-policy).
+- **Retries**: `cadmus::Retry` for calls to other services (attempts, a time limit,
+  growing waits, `Retry-After`), and `.retry(..)` on a route (or `RetryLayer`) to try it
+  again when the database fails it for a moment. `AdminError::is_transient` tells such
+  failures apart. See [Retries](retries.md).
 
 ## 0.6
 
