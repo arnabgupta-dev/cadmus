@@ -5,7 +5,7 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
-## 0.5 (in progress)
+## 0.5
 
 - **Run `migrate`** before starting 0.5: it adds a column to `auth_refresh_token`
   (migration `auth.0004_login_started`). Until it has run, apps can't refresh their logins.

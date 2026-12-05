@@ -91,7 +91,7 @@ Each database driver is a Cargo feature, and a project compiles only the one it 
 `cadmus new --database postgres` sets it; `cadmus add postgres` adds one later:
 
 ```toml
-cadmus = { version = "0.4", default-features = false, features = ["postgres"] }
+cadmus = { version = "0.5", default-features = false, features = ["postgres"] }
 ```
 
 The features are `sqlite` (the default), `postgres` and `mysql` (MariaDB too). An address
