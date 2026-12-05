@@ -5,7 +5,7 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
-## 0.6 (in progress)
+## 0.6
 
 - **Copying records between databases**: the `dump` and `load` commands, the admin's
   **Data** page for superusers (`App::data_page(false)` turns it off) and

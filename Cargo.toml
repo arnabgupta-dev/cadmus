@@ -1,6 +1,6 @@
 [package]
 name = "cadmus"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 # The oldest Rust that builds it; set by SeaORM and SQLx. CI checks it.
 rust-version = "1.94"
