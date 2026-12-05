@@ -588,13 +588,18 @@ mod tests {
     #[tokio::test]
     async fn values_expire_and_the_oldest_make_room() {
         let cache = MemoryCache::new(4);
+        // No sleeping: a value kept for no time has expired as soon as it is read.
         cache
-            .set("a", b"1".to_vec(), Duration::from_millis(20))
+            .set("a", b"1".to_vec(), Duration::from_secs(60))
             .await
             .unwrap();
         assert_eq!(cache.get("a").await.unwrap(), Some(b"1".to_vec()));
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        cache.set("a", b"2".to_vec(), Duration::ZERO).await.unwrap();
         assert_eq!(cache.get("a").await.unwrap(), None);
+        assert!(
+            cache.lock().is_empty(),
+            "an expired value is dropped when read"
+        );
 
         for (n, key) in ["b", "c", "d", "e"].iter().enumerate() {
             let ttl = Duration::from_secs(10 + n as u64);

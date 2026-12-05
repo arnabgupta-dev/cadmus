@@ -504,13 +504,14 @@ mod tests {
             .await;
         assert_eq!((result, tries.load(Ordering::SeqCst)), (Err(404), 1));
 
-        // Waits of 10, 20, 40 ms...: within 50 ms there is room for three attempts.
+        // Waits of 100, 200, 400 ms...: within 500 ms there is room for three attempts (the
+        // third starts at 300 ms; a fourth would at 700), with 200 ms to spare for a slow machine.
         tries.store(0, Ordering::SeqCst);
         let result: Result<(), &str> = Retry::new()
             .attempts(10)
-            .wait(Duration::from_millis(10), Duration::from_secs(60))
+            .wait(Duration::from_millis(100), Duration::from_secs(60))
             .no_jitter()
-            .within(Duration::from_millis(50))
+            .within(Duration::from_millis(500))
             .run(|| async {
                 tries.fetch_add(1, Ordering::SeqCst);
                 Err("down")

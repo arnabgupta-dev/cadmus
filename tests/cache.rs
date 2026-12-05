@@ -179,7 +179,7 @@ async fn redis_keeps_values_for_every_copy() {
         cadmus::RedisCache::new(&url, Duration::from_secs(2)).unwrap(),
         &prefix,
     );
-    one.set("shared", &json!({ "n": 1 }), Duration::from_secs(1))
+    one.set("shared", &json!({ "n": 1 }), Duration::from_secs(60))
         .await;
     assert_eq!(two.get::<Value>("shared").await, Some(json!({ "n": 1 })));
     two.delete("shared").await;
