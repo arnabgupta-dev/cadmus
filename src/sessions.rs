@@ -210,19 +210,21 @@ pub(crate) async fn end_family(db: &DatabaseConnection, family: &str) -> Result<
     Ok(())
 }
 
-/// Ends the login this token belongs to, spent or not. Unknown tokens are ignored.
-pub(crate) async fn end(db: &DatabaseConnection, token: &str) -> Result<(), AdminError> {
+/// Ends the login this token belongs to, spent or not, and says whose it was. Unknown
+/// tokens are ignored.
+pub(crate) async fn end(db: &DatabaseConnection, token: &str) -> Result<Option<i32>, AdminError> {
     let Some(digest) = digest(token.trim()) else {
-        return Ok(());
+        return Ok(None);
     };
-    if let Some(found) = refresh_token::Entity::find()
+    let Some(found) = refresh_token::Entity::find()
         .filter(refresh_token::Column::Digest.eq(digest))
         .one(db)
         .await?
-    {
-        end_family(db, &found.family).await?;
-    }
-    Ok(())
+    else {
+        return Ok(None);
+    };
+    end_family(db, &found.family).await?;
+    Ok(Some(found.user_id))
 }
 
 #[cfg(test)]

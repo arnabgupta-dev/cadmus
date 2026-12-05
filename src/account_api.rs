@@ -139,7 +139,7 @@ pub(crate) async fn password(
         .find(&account.username)
         .await?
         .ok_or(AdminError::Unauthorized)?;
-    Ok(Json(crate::login_api::issue(&state, &user).await?))
+    Ok(Json(crate::login_api::tokens(&state, &user).await?))
 }
 
 // ---- two-factor ------------------------------------------------------------------------------
@@ -368,6 +368,21 @@ pub(crate) async fn api_key_create(
     )
     .await?;
     tracing::info!(username = %account.username, name = body.name.trim(), "API key created, through the API");
+    if let Some(audit) = &state.audit {
+        let details = [
+            ("name", serde_json::json!(body.name.trim())),
+            ("read_only", serde_json::json!(body.read_only)),
+        ];
+        crate::login_log::account_change(
+            audit,
+            &account.username,
+            "api_key_created",
+            &details,
+            Some(&account.username),
+            "api",
+        )
+        .await;
+    }
     Ok((
         StatusCode::CREATED,
         no_store(json!({ "key": key, "name": body.name.trim(), "read_only": body.read_only })),
@@ -384,6 +399,17 @@ pub(crate) async fn api_key_revoke(
     let (db, account) = own(&state, &session).await?;
     if !users::revoke_api_key(&db, account.id, id).await? {
         return Err(AdminError::NotFound(format!("API key `{id}`")).into());
+    }
+    if let Some(audit) = &state.audit {
+        crate::login_log::account_change(
+            audit,
+            &account.username,
+            "api_key_revoked",
+            &[("key", serde_json::json!(id))],
+            Some(&account.username),
+            "api",
+        )
+        .await;
     }
     Ok(StatusCode::NO_CONTENT)
 }

@@ -177,6 +177,28 @@ fn via_name(via: Option<Via>) -> &'static str {
 /// `audit_entry` table.
 pub async fn record<C: ConnectionTrait>(db: &C, entry: AuditEntry) -> Result<(), AdminError> {
     let actor = acting_user();
+    let username = actor.as_ref().map(|a| a.username.clone());
+    let via = via_name(actor.as_ref().map(|a| a.via));
+    write(db, entry, username, via).await
+}
+
+/// Like [`record`], for an entry made outside any account's request (a login): the account
+/// and where it came from are given.
+pub(crate) async fn record_as<C: ConnectionTrait>(
+    db: &C,
+    entry: AuditEntry,
+    username: Option<&str>,
+    via: &str,
+) -> Result<(), AdminError> {
+    write(db, entry, username.map(str::to_owned), via).await
+}
+
+async fn write<C: ConnectionTrait>(
+    db: &C,
+    entry: AuditEntry,
+    username: Option<String>,
+    via: &str,
+) -> Result<(), AdminError> {
     let changes: serde_json::Map<String, Value> = entry
         .changes
         .into_iter()
@@ -184,8 +206,8 @@ pub async fn record<C: ConnectionTrait>(db: &C, entry: AuditEntry) -> Result<(),
         .collect();
     entry::ActiveModel {
         at: Set(Utc::now()),
-        username: Set(actor.as_ref().map(|a| a.username.clone())),
-        via: Set(via_name(actor.as_ref().map(|a| a.via)).to_owned()),
+        username: Set(username),
+        via: Set(via.to_owned()),
         model: Set(entry.model),
         object_id: Set(entry.object_id),
         action: Set(entry.action),

@@ -70,8 +70,8 @@ Cadmus is young. These are the gaps known today, in the version these pages desc
 - Changes made with SeaORM directly, or through a `Resource` of your own, are recorded only if
   your code calls `cadmus::audit::record`.
 - Entries are kept until you delete them; there is no setting to keep them for so long.
-- Logins and logouts are not recorded; an account that runs out of login attempts is only
-  logged as a warning.
+- Logging out of the admin is recorded only when the logout page is used, not when a login
+  simply expires.
 
 ## Uploads
 

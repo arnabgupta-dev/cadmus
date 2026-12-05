@@ -567,3 +567,120 @@ async fn app_code_records_entries_of_its_own_and_nothing_is_kept_when_off() {
     assert_eq!(changes(&log[0]), json!({ "status": ["open", "settled"] }));
     drop(db);
 }
+
+#[tokio::test]
+async fn logins_failures_lockouts_and_logouts_are_recorded() {
+    let db = common::database().await;
+    let auth = AuthConfig::new(SECRET)
+        .unwrap()
+        .login_limit(2, 120)
+        .api_keys(true)
+        .client_ip_header("X-Forwarded-For")
+        .unwrap();
+    let app = App::new(db.clone(), auth)
+        .model::<tag::Entity>(ModelOptions::new())
+        .audit_log();
+    app.migrate().await.unwrap();
+    create_superuser(&db, "root", PASSWORD).await.unwrap();
+    create_superuser(&db, "ada", PASSWORD).await.unwrap();
+    let router = app.router().unwrap();
+
+    let login = |username: &str, password: &str| {
+        let body = json!({ "username": username, "password": password });
+        Request::post("/api/auth/token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("X-Forwarded-For", "203.0.113.7")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    // An admin login, then logout.
+    let root = Browser::login(&router, "root").await;
+    let reply = root.post(&router, "/admin/logout", "").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.why());
+    // Through the API: a wrong password, then a login and its logout.
+    assert_eq!(send(&router, login("ada", "wrong")).await.status, 401);
+    let tokens = send(&router, login("ada", PASSWORD)).await.json();
+    let refresh = tokens["refresh_token"].as_str().unwrap();
+    let request = Request::post("/api/auth/logout")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "refresh_token": refresh }).to_string()))
+        .unwrap();
+    assert_eq!(send(&router, request).await.status, 204);
+    // A name that matches no account, until it runs out of attempts.
+    for expected in [401, 401, 429] {
+        assert_eq!(send(&router, login("ghost", "x")).await.status, expected);
+    }
+
+    let logged: Vec<(String, String, Option<String>, String)> = entries(&db, "auth_login")
+        .await
+        .iter()
+        .map(|e| {
+            (
+                e.object_id.clone(),
+                e.action.clone(),
+                e.username.clone(),
+                e.via.clone(),
+            )
+        })
+        .collect();
+    let row = |id: &str, action: &str, via: &str| {
+        (
+            id.to_owned(),
+            action.to_owned(),
+            Some(id.to_owned()),
+            via.to_owned(),
+        )
+    };
+    assert_eq!(
+        logged,
+        [
+            row("root", "login", "admin"),
+            row("root", "logout", "admin"),
+            row("ada", "login_failed", "api"),
+            row("ada", "login", "api"),
+            row("ada", "logout", "api"),
+            row("ghost", "login_failed", "api"),
+            row("ghost", "login_failed", "api"),
+            row("ghost", "locked_out", "api"),
+        ]
+    );
+    let failed = &entries(&db, "auth_login").await[2];
+    assert_eq!(
+        changes(failed),
+        json!({ "address": [null, "203.0.113.7"], "reason": [null, "wrong password"] })
+    );
+
+    // An API key made by its owner is recorded on the account.
+    let access = tokens["token"].as_str().unwrap();
+    let made = api(
+        &router,
+        "POST",
+        "/api/auth/me/api-keys",
+        access,
+        Some(json!({ "name": "laptop", "password": PASSWORD })),
+    )
+    .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let key = entries(&db, "auth_user").await;
+    let key = key
+        .iter()
+        .find(|e| e.action == "api_key_created")
+        .expect("an entry");
+    assert_eq!(
+        (key.label.as_str(), key.username.as_deref()),
+        ("ada", Some("ada"))
+    );
+    assert_eq!(changes(key)["name"], json!([null, "laptop"]));
+
+    // The audit log page lists them under Logins.
+    let root = Browser::login(&router, "root").await;
+    let page = root
+        .get(&router, "/admin/system/audit?model=auth_login")
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.why());
+    assert!(
+        page.body.contains("Logins") && page.body.contains("locked_out"),
+        "{}",
+        page.why()
+    );
+}

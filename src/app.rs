@@ -1327,6 +1327,19 @@ impl App {
         result
     }
 
+    /// Writes an audit entry for a change a command made to an account, if the log is on.
+    async fn command_change(
+        &self,
+        username: &str,
+        action: &str,
+        details: &[(&str, serde_json::Value)],
+    ) {
+        if self.audit.is_on() {
+            crate::login_log::account_change(&self.db, username, action, details, None, "system")
+                .await;
+        }
+    }
+
     /// How long `migrate` waits for another `migrate` to finish before giving up (default
     /// ten minutes). While one runs, it holds a lock in the database (the table
     /// `cadmus_migration_lock`); if it stops without letting go, the lock expires after a
@@ -2177,6 +2190,12 @@ impl App {
                 if let Some(email) = email {
                     set_email(&self.db, &username, &email).await?;
                 }
+                self.command_change(
+                    &username,
+                    "create",
+                    &[("is_superuser", serde_json::json!(true))],
+                )
+                .await;
                 println!("created superuser `{username}`");
                 if !methods.password {
                     let names: Vec<&str> =
@@ -2194,16 +2213,34 @@ impl App {
             } => {
                 let password = read_password(password_stdin)?;
                 change_password(&self.db, &username, &password).await?;
+                self.command_change(
+                    &username,
+                    "update",
+                    &[("password", serde_json::json!(crate::audit::HIDDEN))],
+                )
+                .await;
                 println!("password changed for `{username}`");
                 Ok(())
             }
             Command::Totp { username, disable } => {
                 if disable {
                     disable_totp(&self.db, &username).await?;
+                    self.command_change(
+                        &username,
+                        "update",
+                        &[("two_factor", serde_json::json!(false))],
+                    )
+                    .await;
                     println!("two-factor authentication is off for `{username}`");
                     return Ok(());
                 }
                 let secret = enable_totp(&self.db, &username).await?;
+                self.command_change(
+                    &username,
+                    "update",
+                    &[("two_factor", serde_json::json!(true))],
+                )
+                .await;
                 let uri = totp_uri(&self.settings.site_title, &username, &secret);
                 if let Ok(code) = qrcode::QrCode::new(&uri) {
                     let picture = code
@@ -2241,6 +2278,15 @@ impl App {
                     read_only,
                 )
                 .await?;
+                self.command_change(
+                    &username,
+                    "api_key_created",
+                    &[
+                        ("name", serde_json::json!(name.trim())),
+                        ("read_only", serde_json::json!(read_only)),
+                    ],
+                )
+                .await;
                 println!("API key for `{username}` (shown only now; it is not stored):");
                 println!("  {key}");
                 println!("send it as: Authorization: Bearer {key}");
@@ -2251,6 +2297,12 @@ impl App {
             }
             Command::Promote { username } => {
                 promote(&self.db, &username).await?;
+                self.command_change(
+                    &username,
+                    "update",
+                    &[("is_superuser", serde_json::json!(true))],
+                )
+                .await;
                 println!("`{username}` is now a superuser");
                 Ok(())
             }

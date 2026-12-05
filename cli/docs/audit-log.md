@@ -23,6 +23,16 @@ Then run `cargo run -- migrate`: it adds the table the log needs, `audit_entry`.
   fields are recorded as the list of ids.
 - The superusers' changes to accounts and groups: details, staff and superuser flags, groups
   and permissions. A new password is recorded as changed, never its value.
+- **Logins**, under the model `auth_login` (**Logins** in the log's filter), with the
+  account's username as the record: each login (`login`), wrong password or code
+  (`login_failed`, with the reason), refusal for having used up the attempts
+  (`locked_out`) and logout (`logout`), from the admin (`admin`) or an app (`api`), with the
+  client's address. A name that matches no account is recorded as typed. An entry that
+  cannot be written is logged as a warning and never stops a login.
+- Other changes to an account's powers and keys, on the account's History page: API keys
+  made and revoked (`api_key_created`, `api_key_revoked`), and the commands
+  `createsuperuser`, `promote`, `changepassword` and `totp` (shown as made by the app,
+  `system`).
 - An entry is written **in the same transaction as the change**: if one is not saved,
   neither is the other. A save that changes nothing, or that a model's own checks refuse,
   leaves no entry.

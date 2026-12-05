@@ -1382,6 +1382,21 @@ async fn api_key_create(
         Err(other) => return Err(other),
     };
     tracing::info!(username = %session.username, name = entered.name.trim(), "API key created");
+    if let Some(audit) = &state.audit {
+        let details = [
+            ("name", serde_json::json!(entered.name.trim())),
+            ("read_only", serde_json::json!(entered.read_only)),
+        ];
+        crate::login_log::account_change(
+            audit,
+            &session.username,
+            "api_key_created",
+            &details,
+            Some(&session.username),
+            "admin",
+        )
+        .await;
+    }
     // Shown on this response only, never again, so no redirect.
     let page = render_api_keys(&state, &session, Some(&key), &NEW_KEY_FORM, None, None).await?;
     Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], page).into_response())
@@ -1399,6 +1414,17 @@ async fn api_key_revoke(
     let account = own_account(&state, &session).await?;
     if !users::revoke_api_key(database(&state)?, account.id, key).await? {
         return Err(AdminError::NotFound(format!("API key `{key}`")));
+    }
+    if let Some(audit) = &state.audit {
+        crate::login_log::account_change(
+            audit,
+            &session.username,
+            "api_key_revoked",
+            &[("key", serde_json::json!(key))],
+            Some(&session.username),
+            "admin",
+        )
+        .await;
     }
     tracing::info!(username = %session.username, key, "API key revoked");
     Ok(Redirect::to(&format!(
@@ -1421,6 +1447,21 @@ async fn user_api_key_revoke(
     let key = parse_id("key", &key)?;
     if !users::revoke_api_key(database(&state)?, id, key).await? {
         return Err(AdminError::NotFound(format!("API key `{key}`")));
+    }
+    if let Some(audit) = &state.audit
+        && let Some(owner) = crate::users::user::Entity::find_by_id(id)
+            .one(audit)
+            .await?
+    {
+        crate::login_log::account_change(
+            audit,
+            &owner.username,
+            "api_key_revoked",
+            &[("key", serde_json::json!(key))],
+            Some(&session.username),
+            "admin",
+        )
+        .await;
     }
     tracing::info!(by = %session.username, user = id, key, "API key revoked");
     Ok(Redirect::to(&format!(

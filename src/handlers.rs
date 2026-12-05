@@ -561,6 +561,13 @@ async fn logout(
     if let Some(claims) = auth::cookie_claims(&parts.headers, &state) {
         auth::end_login(&state, &claims);
     }
+    crate::login_log::note(
+        &state,
+        crate::login_log::Event::LoggedOut,
+        &session.username,
+        "admin",
+    )
+    .await;
     let removal = Cookie::build((COOKIE, "")).path(state.base.clone()).build();
     Ok((
         jar.remove(removal),

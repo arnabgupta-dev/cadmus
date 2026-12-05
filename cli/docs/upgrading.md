@@ -14,6 +14,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   `App::login_attempt_store(DatabaseLoginStore::new(app.db().clone()))`, or a `LoginAttemptStore`
   of your own; `App::login_attempt_store_down` chooses what happens while it fails (count
   in memory by default). A new built-in table, `auth_login_attempt`, is made by `migrate`.
+- **Logins are in the audit log** (when it is on): logins, failed attempts, lock-outs and
+  logouts, under the model `auth_login`, and API keys made and revoked and the account
+  commands (`createsuperuser`, `promote`, `changepassword`, `totp`) on the account. Expect
+  more entries than before; nothing needs changing.
 
 ## 0.6
 

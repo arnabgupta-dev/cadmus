@@ -149,6 +149,7 @@ pub(crate) fn entry_view(state: &AdminState, entry: entry::Model) -> EntryView {
             (Some(r), _) => r.label().to_owned(),
             (None, "auth_user") => "User".to_owned(),
             (None, "auth_group") => "Group".to_owned(),
+            (None, crate::login_log::MODEL) => "Login".to_owned(),
             (None, other) => other.to_owned(),
         },
         model: entry.model,
@@ -226,6 +227,7 @@ async fn audit_log(
                 .into_iter()
                 .flatten(),
         )
+        .chain([(crate::login_log::MODEL.to_owned(), "Logins".to_owned())])
         .collect();
     let encode = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let mut filter_qs = String::new();

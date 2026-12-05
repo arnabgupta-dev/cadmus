@@ -103,6 +103,19 @@ fn totp_setup_required() -> AdminError {
 
 /// Signs the tokens for an account whose login is complete, and records the login.
 pub(crate) async fn issue(state: &AdminState, user: &AdminUser) -> Result<TokenPair, AdminError> {
+    let tokens = tokens(state, user).await?;
+    crate::login_log::note(
+        state,
+        crate::login_log::Event::LoggedIn,
+        &user.username,
+        "api",
+    )
+    .await;
+    Ok(tokens)
+}
+
+/// Signs fresh tokens for an account, as after a login or a change of password.
+pub(crate) async fn tokens(state: &AdminState, user: &AdminUser) -> Result<TokenPair, AdminError> {
     let access_token = state.auth.issue(&user.username, &user.password_hash)?;
     let lifetime = refresh_lifetime(state);
     let refresh = match &state.accounts {
@@ -169,7 +182,7 @@ pub(crate) async fn password(
     credentials: &crate::auth::Credentials,
     address: Option<IpAddr>,
 ) -> Result<LoginOutcome, AdminError> {
-    let (user, key) = crate::auth::check_password(state, credentials, address).await?;
+    let (user, key) = crate::auth::check_password(state, credentials, address, "api").await?;
     let code = credentials
         .totp
         .as_deref()
@@ -178,6 +191,13 @@ pub(crate) async fn password(
     match (&user.totp_secret, code) {
         (Some(secret), Some(code)) => {
             if !second_factor(state, &user.username, secret, code).await? {
+                crate::login_log::note(
+                    state,
+                    crate::login_log::Event::WrongCode,
+                    &user.username,
+                    "api",
+                )
+                .await;
                 return Err(AdminError::Unauthorized);
             }
         }
@@ -214,11 +234,16 @@ pub(crate) async fn totp(
         .open::<Pending>(PENDING_PURPOSE, body.challenge.trim())
         .ok_or_else(expired)?;
     let address = state.auth.client_ip(&parts);
-    state
-        .limiter
-        .attempt(&pending.sub, address)
-        .await
-        .map_err(|retry_after_secs| AdminError::RateLimited { retry_after_secs })?;
+    if let Err(retry_after_secs) = state.limiter.attempt(&pending.sub, address).await {
+        crate::login_log::note(
+            &state,
+            crate::login_log::Event::LockedOut,
+            &pending.sub,
+            "api",
+        )
+        .await;
+        return Err(AdminError::RateLimited { retry_after_secs }.into());
+    }
     let user = state.users.find(&pending.sub).await?.ok_or_else(expired)?;
     let accepted = match &user.totp_secret {
         Some(secret) => second_factor(&state, &user.username, secret, body.code.trim()).await?,
@@ -227,6 +252,13 @@ pub(crate) async fn totp(
     };
     if !accepted {
         tracing::warn!(username = %user.username, "wrong authenticator code for an API login");
+        crate::login_log::note(
+            &state,
+            crate::login_log::Event::WrongCode,
+            &user.username,
+            "api",
+        )
+        .await;
         return Err(AdminError::Unauthorized.into());
     }
     state.limiter.succeeded(&user.username, address).await;
@@ -294,8 +326,19 @@ pub(crate) async fn logout(
     State(state): Shared,
     Json(body): Json<RefreshBody>,
 ) -> ApiResult<StatusCode> {
-    if let Some(db) = &state.accounts {
-        crate::sessions::end(db, &body.refresh_token).await?;
+    if let Some(db) = &state.accounts
+        && let Some(account) = crate::sessions::end(db, &body.refresh_token).await?
+        && let Some(account) = crate::users::user::Entity::find_by_id(account)
+            .one(db)
+            .await?
+    {
+        crate::login_log::note(
+            &state,
+            crate::login_log::Event::LoggedOut,
+            &account.username,
+            "api",
+        )
+        .await;
     }
     Ok(StatusCode::NO_CONTENT)
 }

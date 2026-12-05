@@ -71,6 +71,7 @@ mod jobs_admin;
 mod limit;
 mod login;
 mod login_api;
+mod login_log;
 mod login_store;
 mod mail;
 pub mod metrics;
@@ -341,6 +342,19 @@ impl Admin {
 
     /// Everything except file transfers: requests that should be answered quickly.
     pub(crate) fn page_routes(&self) -> axum::Router {
+        let router = self.page_routes_inner();
+        if self.state.audit.is_some() {
+            // Login entries carry the client's address.
+            router.layer(axum::middleware::from_fn_with_state(
+                Arc::clone(&self.state),
+                login_log::remember_client,
+            ))
+        } else {
+            router
+        }
+    }
+
+    fn page_routes_inner(&self) -> axum::Router {
         let mut router =
             handlers::router(Arc::clone(&self.state)).merge(api::router(Arc::clone(&self.state)));
         if self.state.docs.is_some() {

@@ -259,6 +259,13 @@ async fn finish(state: &AdminState, username: &str) -> Result<Cookie<'static>, A
         .find(username)
         .await?
         .ok_or(AdminError::Unauthorized)?;
+    crate::login_log::note(
+        state,
+        crate::login_log::Event::LoggedIn,
+        &user.username,
+        "admin",
+    )
+    .await;
     let token = state.auth.issue(&user.username, &user.password_hash)?;
     Ok(session_cookie(state, token))
 }
@@ -341,6 +348,13 @@ async fn code_submit(
     };
     let address = state.auth.client_ip(&parts);
     if let Err(retry_after_secs) = state.limiter.attempt(&pending.sub, address).await {
+        crate::login_log::note(
+            &state,
+            crate::login_log::Event::LockedOut,
+            &pending.sub,
+            "admin",
+        )
+        .await;
         return too_many(&state, Mode::Code, retry_after_secs);
     }
     let Some(user) = state.users.find(&pending.sub).await? else {
@@ -361,6 +375,13 @@ async fn code_submit(
     };
     if !accepted {
         tracing::warn!(username = %user.username, "wrong authenticator code at the second step");
+        crate::login_log::note(
+            &state,
+            crate::login_log::Event::WrongCode,
+            &user.username,
+            "admin",
+        )
+        .await;
         return login_page_as(
             &state,
             StatusCode::UNAUTHORIZED,

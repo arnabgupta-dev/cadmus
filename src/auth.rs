@@ -719,6 +719,7 @@ pub(crate) async fn check_password(
     state: &AdminState,
     credentials: &Credentials,
     address: Option<IpAddr>,
+    place: crate::login_log::Place,
 ) -> Result<(AdminUser, String), AdminError> {
     if !state.auth.methods.password {
         return Err(AdminError::Forbidden(
@@ -732,14 +733,11 @@ pub(crate) async fn check_password(
     let key = user
         .as_ref()
         .map_or_else(|| typed.to_lowercase(), |u| u.username.clone());
-    state
-        .limiter
-        .attempt(&key, address)
-        .await
-        .map_err(|retry_after_secs| {
-            tracing::warn!(login = %typed, ?address, "login attempts exhausted");
-            AdminError::RateLimited { retry_after_secs }
-        })?;
+    if let Err(retry_after_secs) = state.limiter.attempt(&key, address).await {
+        tracing::warn!(login = %typed, ?address, "login attempts exhausted");
+        crate::login_log::note(state, crate::login_log::Event::LockedOut, &key, place).await;
+        return Err(AdminError::RateLimited { retry_after_secs });
+    }
 
     // Argon2 is deliberately slow; run it on the blocking pool so it cannot stall other
     // requests. The decoy hash too: the first use makes it.
@@ -751,6 +749,7 @@ pub(crate) async fn check_password(
     })
     .await?;
     let Some(mut user) = user.filter(|_| verdict.matches()) else {
+        crate::login_log::note(state, crate::login_log::Event::WrongPassword, &key, place).await;
         return Err(AdminError::Unauthorized);
     };
     if verdict == crate::passwords::Verdict::Outdated {
@@ -799,11 +798,18 @@ pub(crate) async fn login(
     credentials: &Credentials,
     address: Option<IpAddr>,
 ) -> Result<String, AdminError> {
-    let (user, key) = check_password(state, credentials, address).await?;
+    let (user, key) = check_password(state, credentials, address, "admin").await?;
     match &user.totp_secret {
         Some(secret) => {
             let code = credentials.totp.as_deref().unwrap_or_default();
             if !second_factor(state, &user.username, secret, code).await? {
+                crate::login_log::note(
+                    state,
+                    crate::login_log::Event::WrongCode,
+                    &user.username,
+                    "admin",
+                )
+                .await;
                 return Err(AdminError::Unauthorized);
             }
         }
@@ -818,6 +824,13 @@ pub(crate) async fn login(
         ));
     }
     state.users.logged_in(&user.username).await?;
+    crate::login_log::note(
+        state,
+        crate::login_log::Event::LoggedIn,
+        &user.username,
+        "admin",
+    )
+    .await;
     state.auth.issue(&user.username, &user.password_hash)
 }
 
