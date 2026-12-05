@@ -156,6 +156,32 @@
     document.querySelectorAll(".prose h2[id], .prose h3[id]").forEach(function (h) { observer.observe(h); });
   }
 
+  // The showcase's tabs: one page of the admin at a time, chosen by click or arrow keys.
+  var tour = document.querySelector("[data-tour]");
+  if (tour) {
+    var tabs = Array.prototype.slice.call(tour.querySelectorAll('[role="tab"]'));
+    var show = function (chosen, focus) {
+      tabs.forEach(function (tab) {
+        var on = tab === chosen;
+        tab.setAttribute("aria-selected", on ? "true" : "false");
+        tab.tabIndex = on ? 0 : -1;
+        document.getElementById(tab.getAttribute("aria-controls")).hidden = !on;
+      });
+      if (focus) chosen.focus();
+    };
+    tabs.forEach(function (tab, i) {
+      tab.addEventListener("click", function () { show(tab, false); });
+      tab.addEventListener("keydown", function (event) {
+        var next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        show(tabs[(next + tabs.length) % tabs.length], true);
+      });
+    });
+    tour.classList.add("live");
+    show(tabs[0], false);
+  }
+
   // The hero demo: types each step's commands, prints their output, then shows the admin
   // they make, and starts over. It waits while paused, scrolled away or in a hidden tab.
   var demo = document.querySelector("[data-demo]");

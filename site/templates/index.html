@@ -101,9 +101,33 @@
 
   <section class="showcase">
     <div class="wrap">
-      <div class="browser">
-        <div class="browser-bar"><span></span><span></span><span></span><p>localhost:3000/admin/book</p></div>
-        <img class="shot-light" src="assets/admin-light.png" alt="The Cadmus admin site: a list of books with search, filters by author and date, and bulk actions" width="1280" height="760" loading="lazy"><img class="shot-dark" src="assets/admin-dark.png" alt="The Cadmus admin site: a list of books with search, filters by author and date, and bulk actions" width="1280" height="760" loading="lazy">
+      <div class="tour" data-tour>
+        <div class="tour-tabs" role="tablist" aria-label="Pages of the admin site">
+          <button type="button" role="tab" id="tour-tab-list" aria-controls="tour-list">Lists</button>
+          <button type="button" role="tab" id="tour-tab-inline" aria-controls="tour-inline">Related records</button>
+          <button type="button" role="tab" id="tour-tab-dashboard" aria-controls="tour-dashboard">Dashboard</button>
+        </div>
+        <figure class="tour-panel" role="tabpanel" id="tour-list" aria-labelledby="tour-tab-list">
+          <div class="browser">
+            <div class="browser-bar"><span></span><span></span><span></span><p>localhost:3000/admin/book</p></div>
+            <img class="shot-light" src="assets/admin-light.png" alt="The Cadmus admin site: a list of books with search, filters by author and date, a column of loans and bulk actions" width="1280" height="760" loading="lazy"><img class="shot-dark" src="assets/admin-dark.png" alt="The Cadmus admin site: a list of books with search, filters by author and date, a column of loans and bulk actions" width="1280" height="760" loading="lazy">
+          </div>
+          <figcaption>Search, filters, sorting and actions on many rows at once, with <a href="docs/admin.html#columns-of-your-own">columns of your own</a> such as each book's loans.</figcaption>
+        </figure>
+        <figure class="tour-panel" role="tabpanel" id="tour-inline" aria-labelledby="tour-tab-inline">
+          <div class="browser">
+            <div class="browser-bar"><span></span><span></span><span></span><p>localhost:3000/admin/author/1</p></div>
+            <img class="shot-light" src="assets/inline-light.png" alt="An author's page in the admin, with a table of her four books edited on the same page and an empty row to add another" width="1280" height="760" loading="lazy"><img class="shot-dark" src="assets/inline-dark.png" alt="An author's page in the admin, with a table of her four books edited on the same page and an empty row to add another" width="1280" height="760" loading="lazy">
+          </div>
+          <figcaption>An author and her books on one page: <a href="docs/relations.html">related records</a> are added, changed and deleted with the record they belong to, and every change goes to the <a href="docs/audit-log.html">audit log</a>.</figcaption>
+        </figure>
+        <figure class="tour-panel" role="tabpanel" id="tour-dashboard" aria-labelledby="tour-tab-dashboard">
+          <div class="browser">
+            <div class="browser-bar"><span></span><span></span><span></span><p>localhost:3000/admin/</p></div>
+            <img class="shot-light" src="assets/dashboard-light.png" alt="The admin's dashboard with three figures, books, loans and books out now, above a line chart of loans per month" width="1280" height="760" loading="lazy"><img class="shot-dark" src="assets/dashboard-dark.png" alt="The admin's dashboard with three figures, books, loans and books out now, above a line chart of loans per month" width="1280" height="760" loading="lazy">
+          </div>
+          <figcaption>Figures and charts of your own on the <a href="docs/admin.html#dashboard">dashboard</a>, made from a few lines of Rust; the same blocks build <a href="docs/admin.html#pages-of-your-own">pages of your own</a>.</figcaption>
+        </figure>
       </div>
     </div>
   </section>
@@ -144,15 +168,15 @@
       <div class="features">
         <a class="feature" href="docs/admin.html">
           <span class="feature-icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11"/></svg></span>
-          <h3>Admin site</h3><p>Lists, search, filters, bulk actions, many-to-many checkboxes and related records. Responsive, light and dark.</p>
+          <h3>Admin site</h3><p>Lists, search, filters and actions, related records on the same page, a dashboard and pages of your own. Responsive, light and dark.</p>
         </a>
         <a class="feature" href="docs/rest-api.html">
           <span class="feature-icon"><svg viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg></span>
-          <h3>REST API</h3><p>JSON endpoints for every model, with filtering, sorting, paging and clear errors.</p>
+          <h3>REST API</h3><p>JSON endpoints for every model, with filtering, sorting, paging, history and clear errors.</p>
         </a>
         <a class="feature" href="docs/migrations.html">
           <span class="feature-icon"><svg viewBox="0 0 24 24"><path d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Z"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg></span>
-          <h3>Migrations</h3><p>makemigrations writes the change, migrate applies it. Renames, data changes and rollbacks.</p>
+          <h3>Migrations</h3><p>makemigrations writes the change, migrate applies it. Renames, data changes, rollbacks, and taking over a database that already exists.</p>
         </a>
         <a class="feature" href="docs/accounts.html">
           <span class="feature-icon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6"/></svg></span>
@@ -160,7 +184,7 @@
         </a>
         <a class="feature" href="docs/login-methods.html">
           <span class="feature-icon"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg></span>
-          <h3>Login methods</h3><p>Passwords, two-factor codes, login links, and Google, Microsoft, GitHub, Facebook or any OIDC provider.</p>
+          <h3>Login methods</h3><p>Passwords, two-factor codes, login links, and Google, Microsoft, GitHub, Facebook or any OIDC provider. Sign-up rules edited in the admin.</p>
         </a>
         <a class="feature" href="docs/authentication.html">
           <span class="feature-icon"><svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M16 7l3 3M14 9l2 2"/></svg></span>
@@ -172,7 +196,23 @@
         </a>
         <a class="feature" href="docs/databases.html">
           <span class="feature-icon"><svg viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5M3 18l9 5 9-5" transform="translate(0 -2)"/></svg></span>
-          <h3>Three databases</h3><p>SQLite, PostgreSQL or MySQL, chosen by one address. Same behaviour on each.</p>
+          <h3>Three databases</h3><p>SQLite, PostgreSQL or MySQL, chosen by one address. Same behaviour on each, and records copied from one to another.</p>
+        </a>
+        <a class="feature" href="docs/api-docs.html">
+          <span class="feature-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h5"/></svg></span>
+          <h3>API documentation</h3><p>An OpenAPI document with Swagger UI and ReDoc, covering the models and your own routes, read from their handlers.</p>
+        </a>
+        <a class="feature" href="docs/email.html">
+          <span class="feature-icon"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+          <h3>E-mail</h3><p>Login links, resets and invitations over SMTP, or through Azure Communication Services, SES, SendGrid, Mailgun, Postmark or Resend.</p>
+        </a>
+        <a class="feature" href="docs/jobs.html">
+          <span class="feature-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+          <h3>Background jobs</h3><p>Tasks that run every so often, once at a time across servers, with their history in the admin.</p>
+        </a>
+        <a class="feature" href="docs/audit-log.html">
+          <span class="feature-icon"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-5 3 3 5-6"/></svg></span>
+          <h3>Audit log &amp; metrics</h3><p>Who changed what and when, with a history per record; Prometheus metrics and OpenTelemetry traces.</p>
         </a>
       </div>
     </div>

@@ -190,6 +190,16 @@ svg.filled { fill: currentColor; stroke: none; }
 .showcase { padding: 24px 0 40px; }
 .browser { border-radius: var(--radius); overflow: hidden; background: var(--code-bg); border: 1px solid var(--line-strong); box-shadow: var(--shadow-lg); }
 .browser img { width: 100%; }
+/* The showcase: three pages of the admin. Without the script they are shown one under another. */
+.tour-tabs { display: none; justify-content: center; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
+.tour.live .tour-tabs { display: flex; }
+.tour-tabs button { height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--bg-raised); color: var(--muted); font: 500 .9rem var(--font); cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
+.tour-tabs button:hover { color: var(--ink); border-color: var(--brand); }
+.tour-tabs button[aria-selected="true"] { background: var(--brand); border-color: var(--brand); color: #fff; }
+.tour-panel { margin: 0 0 32px; }
+.tour.live .tour-panel { margin-bottom: 0; }
+.tour-panel[hidden] { display: none; }
+.tour-panel figcaption { max-width: 720px; margin: 16px auto 0; text-align: center; color: var(--muted); font-size: .95rem; line-height: 1.55; }
 /* Screenshots follow the site's theme, including the light/dark switch. */
 .shot-dark { display: none !important; }
 :root[data-theme="dark"] .shot-dark { display: block !important; }
