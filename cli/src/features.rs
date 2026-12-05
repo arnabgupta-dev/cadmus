@@ -21,6 +21,8 @@ pub(crate) enum Kind {
     Mail,
     /// Traces sent to an OpenTelemetry collector.
     Traces,
+    /// Where the cache keeps values.
+    Cache,
 }
 
 pub(crate) struct Feature {
@@ -95,6 +97,11 @@ pub(crate) const FEATURES: &[Feature] = &[
         name: "resend",
         kind: Kind::Mail,
         next: "set MAIL_URL=resend://API_KEY in .env, and mail.from to an address of a verified domain",
+    },
+    Feature {
+        name: "redis",
+        kind: Kind::Cache,
+        next: "set CACHE_URL in .env (e.g. redis://localhost:6379/0, or rediss://user:password@host:6380 for TLS)",
     },
     Feature {
         name: "otel",

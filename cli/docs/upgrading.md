@@ -29,6 +29,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   growing waits, `Retry-After`), and `.retry(..)` on a route (or `RetryLayer`) to try it
   again when the database fails it for a moment. `AdminError::is_transient` tells such
   failures apart. See [Retries](retries.md).
+- **A cache**: `Cache` in handlers (`get_or_set`, `get`, `set`, `delete`), `.cached(..)` on
+  a `GET` route (or `CacheLayer`) to keep whole answers, in memory by default or in Redis
+  with the new `redis` feature and `cache.url`. See [Caching](caching.md). `Settings` has a
+  new section, `cache`; settings written with `..Default::default()` need no change.
 
 ## 0.6
 

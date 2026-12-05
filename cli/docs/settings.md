@@ -79,6 +79,7 @@ admin.accent_color: accent colour must be #rgb or #rrggbb, got `red`
 | `home` | `enabled`, `title`, `tagline` |
 | `uploads` | `storage_url` (off until set), `max_file_bytes` (1 GiB), `max_chunk_bytes` (8 MiB), `expire_after` (a day) |
 | `mail` | `url` (SMTP, with the `smtp` feature; unset writes messages to the log), `from` |
+| `cache` | `url` (`memory://` until set; `redis://` or `rediss://` with the `redis` feature), `prefix` (`cadmus:`): see [Caching](caching.md) |
 | `log_level` | `LogLevel::INFO`; `DEBUG` also shows every SQL statement |
 | `rate_limit` | `enabled` (`true`), `anonymous` (120 a minute per address), `logged_in` (600 a minute per account or API key), `admin` (`None`: not limited), `rules`: see [Rate limits](rate-limits.md) |
 

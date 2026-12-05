@@ -95,7 +95,7 @@ sending e-mail and cloud storage are features you add now or later:
 `cadmus new blog --features google,github,smtp`, or `cadmus add google` inside the project.
 The features are `sqlite` (the default), `postgres`, `mysql`; `google`, `microsoft`,
 `github`, `facebook`, `oidc`, `magic-link`; `smtp`, `acs`, `ses`, `sendgrid`, `mailgun`,
-`postmark`, `resend`; `s3`, `azure`, `gcs`; `otel`. `cadmus add` turns
+`postmark`, `resend`; `s3`, `azure`, `gcs`; `redis`; `otel`. `cadmus add` turns
 them on in `Cargo.toml`, adds login methods to `src/settings.rs` and their keys to `.env`.
 Without the command, they are ordinary Cargo features: `cargo add cadmus --features google`.
 

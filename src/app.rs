@@ -103,6 +103,7 @@ pub struct App {
     rate_limits: RateLimits,
     login_store: Option<Arc<dyn crate::LoginAttemptStore>>,
     policy: Option<Arc<dyn crate::Policy>>,
+    cache: crate::Cache,
     login_store_down: crate::StoreDown,
     error_format: Option<crate::ErrorFormat>,
     authenticate: Option<crate::auth::AuthenticateFn>,
@@ -185,6 +186,7 @@ impl App {
             rate_limits: RateLimits::default(),
             login_store: None,
             policy: None,
+            cache: crate::Cache::new(crate::MemoryCache::default(), "cadmus:"),
             login_store_down: crate::StoreDown::Memory,
             error_format: None,
             authenticate: None,
@@ -261,6 +263,7 @@ impl App {
             mail,
             log_level,
             rate_limit,
+            cache,
         } = settings;
 
         let mut auth_config = AuthConfig::new(secret_key)
@@ -390,6 +393,8 @@ impl App {
         }
         app.log_level = Some(log_level);
         app = app.rate_limit(rate_limit);
+        app.cache = crate::cache::from_url(cache.url.as_deref(), &cache.prefix)
+            .map_err(|e| setting_error("cache.url", e))?;
         Ok(app)
     }
 
@@ -1169,6 +1174,21 @@ impl App {
         self
     }
 
+    /// Keeps cached values in `store` instead of what `cache.url` says (this process's memory
+    /// by default), with keys starting with `prefix`.
+    #[must_use]
+    pub fn cache_store(mut self, store: impl crate::CacheStore, prefix: &str) -> Self {
+        self.cache = crate::Cache::new(store, prefix);
+        self
+    }
+
+    /// The app's cache, for jobs, tasks and commands; handlers take [`crate::Cache`] as an
+    /// argument instead.
+    #[must_use]
+    pub fn cache(&self) -> crate::Cache {
+        self.cache.clone()
+    }
+
     /// What happens to logins while the [`LoginAttemptStore`] fails: count them in this
     /// process's memory (the default, [`StoreDown::Memory`]), refuse them
     /// ([`StoreDown::Refuse`]), or let them through uncounted ([`StoreDown::Allow`], which
@@ -1923,6 +1943,8 @@ impl App {
         if let Some(uploads) = admin.upload_routes() {
             router = router.merge(uploads);
         }
+        // Handlers and the route cache find the cache here.
+        router = router.layer(axum::Extension(self.cache.clone()));
         // Errors, including the time limit's, are put into the format of their area.
         router = admin.handle_errors(router);
         // Outside the error handling, so that the allowance headers survive it; a refusal is

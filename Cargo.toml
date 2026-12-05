@@ -54,6 +54,8 @@ resend = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
 # Traces sent to an OpenTelemetry collector over OTLP (HTTP), set up from the standard
 # OTEL_* variables.
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "dep:reqwest", "reqwest/blocking", "dep:rustls", "dep:rustls-platform-verifier"]
+# A cache in Redis (or Valkey), for `cache.url = "redis://..."`.
+redis = ["dep:fred"]
 
 [dependencies]
 # JSON Schemas of the types your own documented routes take and answer with (`routing`).
@@ -117,6 +119,8 @@ libsqlite3-sys = { version = "0.39.1", optional = true }
 # Under jsonwebtoken, for EdDSA ID tokens: 5.1.0 fixes RUSTSEC-2026-0620.
 curve25519-dalek = "5.1.0"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+# Redis client, for the `redis` feature.
+fred = { version = "10.1", default-features = false, features = ["i-std", "enable-rustls-ring"], optional = true }
 
 # Raising the open-file limit so `server.max_connections` connections fit.
 [target.'cfg(unix)'.dependencies]

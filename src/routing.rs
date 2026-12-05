@@ -657,6 +657,14 @@ where
         self
     }
 
+    /// Keeps the answers of the `GET` added so far for `ttl`, per address and per login, as
+    /// [`crate::cache::CacheLayer`] does.
+    #[must_use]
+    pub fn cached(mut self, ttl: std::time::Duration) -> Self {
+        self.router = self.router.layer(crate::cache::CacheLayer::new(ttl));
+        self
+    }
+
     /// Marks the method added last as on its way out.
     #[must_use]
     pub fn deprecated(mut self) -> Self {

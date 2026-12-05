@@ -81,8 +81,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # For the Redis cache's test.
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
+      TEST_REDIS_URL: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -130,7 +141,7 @@ jobs:
         run: |
           for set in sqlite postgres mysql "sqlite,magic-link" "sqlite,smtp" "sqlite,google" \
                      "sqlite,microsoft" "sqlite,github" "sqlite,facebook" "sqlite,oidc" "sqlite,otel" \
-                     "sqlite,acs" "sqlite,ses" "sqlite,sendgrid" "sqlite,mailgun" "sqlite,postmark" "sqlite,resend"; do
+                     "sqlite,acs" "sqlite,ses" "sqlite,sendgrid" "sqlite,mailgun" "sqlite,postmark" "sqlite,resend" "sqlite,redis"; do
             echo "== $set"
             cargo clippy -p cadmus --no-default-features --features "$set" --locked
           done

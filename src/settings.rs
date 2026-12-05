@@ -307,6 +307,8 @@ pub struct Settings {
     pub log_level: LogLevel,
     /// How many requests each caller may make.
     pub rate_limit: RateLimitSettings,
+    /// Where cached values are kept.
+    pub cache: CacheSettings,
 }
 
 impl Default for Settings {
@@ -326,6 +328,7 @@ impl Default for Settings {
             mail: MailSettings::default(),
             log_level: LogLevel::INFO,
             rate_limit: RateLimitSettings::default(),
+            cache: CacheSettings::default(),
         }
     }
 }
@@ -347,6 +350,7 @@ impl std::fmt::Debug for Settings {
             .field("uploads", &self.uploads)
             .field("mail", &self.mail)
             .field("log_level", &self.log_level)
+            .field("cache", &self.cache)
             .finish()
     }
 }
@@ -997,6 +1001,36 @@ impl std::fmt::Debug for MailSettings {
         f.debug_struct("MailSettings")
             .field("url", &self.url.as_ref().map(|_| "<hidden>"))
             .field("from", &self.from)
+            .finish()
+    }
+}
+
+/// The cache ([`crate::Cache`]): this process's memory until `url` names a Redis server.
+#[derive(Clone)]
+pub struct CacheSettings {
+    /// `memory://` (the default when unset) or a Redis server: `redis://host:6379/0`, or
+    /// `rediss://user:password@host:6380` for TLS (with the `redis` feature). Usually
+    /// `env_opt("CACHE_URL")`, as it can hold a password.
+    pub url: Option<String>,
+    /// Put before every key, so that several apps can share one Redis (default `cadmus:`).
+    pub prefix: String,
+}
+
+impl Default for CacheSettings {
+    fn default() -> Self {
+        Self {
+            url: None,
+            prefix: "cadmus:".into(),
+        }
+    }
+}
+
+// The URL can hold a password.
+impl std::fmt::Debug for CacheSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CacheSettings")
+            .field("url", &self.url.as_ref().map(|_| "<hidden>"))
+            .field("prefix", &self.prefix)
             .finish()
     }
 }

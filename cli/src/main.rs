@@ -367,6 +367,8 @@ PUBLIC_URL=http://localhost:3000
 # or through a service (with its feature: cadmus add sendgrid ...): sendgrid://API_KEY,
 # ses://eu-west-1, mailgun://API_KEY@mg.example.com, postmark://TOKEN, resend://API_KEY,
 # or an Azure Communication Services connection string (endpoint=https://...;accesskey=...)
+# A cache shared by every copy of the server (with: cadmus add redis). Unset: memory.
+# CACHE_URL=redis://localhost:6379/0
 # Your front end, if people log in to it through the API:
 # APP_URL=http://localhost:5173
 # LOG_LEVEL=debug
@@ -557,6 +559,12 @@ pub fn settings() -> Result<Settings, AdminError> {{
             // the log, so on your machine you can copy them from the terminal.
             url: env_opt("MAIL_URL"),
             from: Some("{name} <noreply@example.com>".into()),
+        }},
+        cache: CacheSettings {{
+            // Values kept by cadmus::Cache and routes marked .cached(..): this process's
+            // memory until CACHE_URL names a Redis server (with: cadmus add redis).
+            url: env_opt("CACHE_URL"),
+            ..Default::default()
         }},
         log_level: env_or("LOG_LEVEL", LogLevel::INFO)?,
         rate_limit: RateLimitSettings {{

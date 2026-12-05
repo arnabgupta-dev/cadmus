@@ -87,6 +87,11 @@ Cadmus is young. These are the gaps known today, in the version these pages desc
 - Routes added with `App::routes` (rather than `App::api_routes`) are not added to the API
   documentation automatically.
 - The API documentation viewers load from a CDN rather than being bundled.
+- The cache does not forget kept answers when records change: they last until they expire,
+  or until your code calls `cache.delete`. When many requests miss the same key at once,
+  each works the value out.
+- Routes retried with `.retry(..)` are tried again only on database failures of the
+  moment, not on errors of your own; use `cadmus::Retry` inside the handler for those.
 
 Found something else, or need one of these? Open an issue on
 [GitHub](https://github.com/arnabgupta-dev/cadmus/issues).

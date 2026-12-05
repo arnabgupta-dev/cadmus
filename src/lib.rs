@@ -44,6 +44,7 @@ mod app;
 pub mod audit;
 mod audit_admin;
 mod auth;
+pub mod cache;
 mod columns;
 mod connections;
 mod cors;
@@ -111,6 +112,9 @@ pub use auth::{
     AdminUser, ApiKeyOwner, AuthConfig, AuthRequest, Authenticated, CurrentUser, EnvUserStore,
     UserStore, hash_password, hash_password_async, totp_uri, verify_totp,
 };
+#[cfg(feature = "redis")]
+pub use cache::RedisCache;
+pub use cache::{Cache, CacheStore, MemoryCache};
 pub use columns::{ListColumn, ListFilter};
 pub use cors::Cors;
 pub use docs::DocsConfig;
