@@ -13,8 +13,9 @@ Cadmus is young. These are the gaps known today, in the version these pages desc
 - API keys cannot be limited to some models (only read-only).
 - An account is linked to another site by e-mail address only (there is no "connect"
   button), and its e-mail address cannot be changed through the API.
-- Per-record permissions are ownership only: one owner per row (see
-  [Rows owned by accounts](accounts.md#rows-owned-by-accounts)), not sharing rules.
+- Per-record rules beyond one owner per row are code of your own, in a policy
+  ([Rules of your own](accounts.md#rules-of-your-own-a-policy)); there is no screen for
+  sharing rules.
 - Login attempt limits and request rate limits are per server process unless you give them
   a shared store ([Two-factor](two-factor.md#several-copies-of-the-server),
   [Rate limits](rate-limits.md#several-instances)).

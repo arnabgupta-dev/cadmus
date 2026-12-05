@@ -19,8 +19,8 @@ use crate::access::Action;
 use crate::auth::{Credentials, Session};
 use crate::error::{AdminError, ApiError, ApiResult};
 use crate::handlers::{
-    ListParams, check_file_ids, list_query, owned_row, owner_filter, parse_sort, sortable,
-    stamp_owner, writable_row,
+    ListParams, check_file_ids, list_query, owned_row, parse_sort, sortable, stamp_owner,
+    writable_row,
 };
 use crate::login_api::{LoginOutcome, TokenPair};
 use crate::resource::{Input, Resource, Row, WriteMode};
@@ -254,7 +254,9 @@ async fn list(
     }
     let mut query = list_query(&state, resource, &params);
     query.filters = crate::handlers::parse_filters(resource, &raw, true)?;
-    query.filters.extend(owner_filter(resource, &session));
+    query
+        .filters
+        .extend(crate::handlers::row_filters(resource, &session).await?);
     if let Some(per_page) = params.per_page {
         query.per_page = per_page.clamp(1, MAX_PER_PAGE);
     }
@@ -399,7 +401,7 @@ async fn write(
     session.require_bearer()?;
     let resource = state.api_resource(model)?.as_ref();
     session.require(model, Action::Change)?;
-    let current = writable_row(resource, session, id).await?;
+    let current = writable_row(resource, session, id, Action::Change).await?;
     let mut input = json_input(resource, body, false)?;
     // A PATCH that leaves the owner out keeps it.
     if mode == WriteMode::Replace
@@ -449,7 +451,7 @@ async fn delete(
     session.require_bearer()?;
     let resource = state.api_resource(&model)?.as_ref();
     session.require(&model, Action::Delete)?;
-    writable_row(resource, &session, &id).await?;
+    writable_row(resource, &session, &id, Action::Delete).await?;
     crate::acting::scope(&session, crate::acting::Via::Api, resource.delete(&id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }

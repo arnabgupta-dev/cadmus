@@ -287,7 +287,40 @@ pub(crate) async fn owned_row(
     {
         return Err(missing());
     }
+    if !session
+        .can_record(resource.slug(), Action::View, &row)
+        .await?
+    {
+        return Err(missing());
+    }
     Ok(row)
+}
+
+/// The conditions that limit lists of `resource` to what this account may see: its own
+/// rows, for a model with `owned_by`, and those the app's policy adds.
+pub(crate) async fn row_filters(
+    resource: &dyn Resource,
+    session: &Session,
+) -> Result<Vec<Filter>, AdminError> {
+    let mut filters: Vec<Filter> = owner_filter(resource, session).into_iter().collect();
+    filters.extend(session.policy_scope(resource.slug()).await?);
+    Ok(filters)
+}
+
+/// Refuses `action` (change or delete) on `row` if the app's policy does not allow it.
+pub(crate) async fn check_record(
+    resource: &dyn Resource,
+    session: &Session,
+    action: Action,
+    row: &Row,
+) -> Result<(), AdminError> {
+    if session.can_record(resource.slug(), action, row).await? {
+        return Ok(());
+    }
+    Err(AdminError::Forbidden(format!(
+        "you may not {} this record",
+        action.as_str()
+    )))
 }
 
 /// The row behind `id`, if this account may change or delete it: one it may see (see
@@ -298,12 +331,32 @@ pub(crate) async fn writable_row(
     resource: &dyn Resource,
     session: &Session,
     id: &str,
+    action: Action,
 ) -> Result<Row, AdminError> {
     let row = owned_row(resource, session, id).await?;
     if resource.options().is_locked(&row) {
         return Err(locked_error());
     }
+    check_record(resource, session, action, &row).await?;
     Ok(row)
+}
+
+/// Whether this account may `action` (change or delete) the row behind `id`, for bulk
+/// changes: it is not locked, and the policy allows it. Rows that cannot be read may not.
+async fn may_write(resource: &dyn Resource, session: &Session, id: &str, action: Action) -> bool {
+    if session.policy.is_none() {
+        return !is_locked(resource, id).await;
+    }
+    match resource.get(id).await {
+        Ok(Some(row)) => {
+            !resource.options().is_locked(&row)
+                && session
+                    .can_record(resource.slug(), action, &row)
+                    .await
+                    .unwrap_or(false)
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn locked_error() -> AdminError {
@@ -390,10 +443,14 @@ pub(crate) async fn check_file_ids(
     Ok(())
 }
 
-/// A list query with this account's ownership condition added.
-fn scoped(mut query: ListQuery, resource: &dyn Resource, session: &Session) -> ListQuery {
-    query.filters.extend(owner_filter(resource, session));
-    query
+/// A list query with the conditions of what this account may see added.
+async fn scoped(
+    mut query: ListQuery,
+    resource: &dyn Resource,
+    session: &Session,
+) -> Result<ListQuery, AdminError> {
+    query.filters.extend(row_filters(resource, session).await?);
+    Ok(query)
 }
 
 // ---- login -------------------------------------------------------------------------------
@@ -598,7 +655,7 @@ async fn index(State(state): Shared, session: Session) -> Result<Html<String>, A
         }
         // One broken model should not take the whole dashboard down with it.
         let count = resource
-            .list(&scoped(ListQuery::first(1), resource.as_ref(), &session))
+            .list(&scoped(ListQuery::first(1), resource.as_ref(), &session).await?)
             .await
             .ok()
             .map(|p| p.total);
@@ -1054,7 +1111,7 @@ async fn choices(
             value: term.clone(),
         });
         // Text that cannot be an id of this model matches no row by id.
-        if let Ok(page) = target.list(&scoped(by_id, target, &session)).await {
+        if let Ok(page) = target.list(&scoped(by_id, target, &session).await?).await {
             rows.extend(page.rows);
         }
     }
@@ -1070,7 +1127,9 @@ async fn choices(
         let mut search = ListQuery::first(SUGGESTIONS);
         search.search = (!term.is_empty()).then(|| term.clone());
         search.sort = label_field(target).map(|f| f.name.clone());
-        let page = target.list(&scoped(search, target, &session)).await?;
+        let page = target
+            .list(&scoped(search, target, &session).await?)
+            .await?;
         more = page.total > SUGGESTIONS;
         let first = rows.first().map(|row| display(row.get(pk)));
         rows.extend(
@@ -1254,7 +1313,7 @@ async fn list(
     session.require(&model, Action::View)?;
     let mut query = list_query(&state, resource, &params);
     query.filters = parse_filters(resource, &raw, false)?;
-    query.filters.extend(owner_filter(resource, &session));
+    query.filters.extend(row_filters(resource, &session).await?);
     let filters = filter_views(&state, &session, resource, &raw).await?;
     let actions = bulk_choices(resource, &session);
     let (filter_qs, filter_pairs) = filter_query(&raw);
@@ -1644,7 +1703,7 @@ async fn reference_input(
         return Ok(RefInput::default());
     };
     let page = target
-        .list(&scoped(ListQuery::first(MAX_CHOICES), target, session))
+        .list(&scoped(ListQuery::first(MAX_CHOICES), target, session).await?)
         .await?;
     if page.total > MAX_CHOICES {
         let labels = search_labels(target, &[current.to_owned()]).await?;
@@ -1989,7 +2048,7 @@ async fn related_lists(
                 op: FilterOp::Equal,
                 value: id.to_owned(),
             });
-            let page = other.list(&scoped(query, other, session)).await?;
+            let page = other.list(&scoped(query, other, session).await?).await?;
             let pk = pk_name(other).unwrap_or_default();
             let encode =
                 |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
@@ -2043,7 +2102,20 @@ async fn render_form(
         None => Vec::new(),
     };
     // A new record can always be saved here: the page itself required `add`.
-    let can_save = id.is_none() || (session.can(resource.slug(), Action::Change) && !locked);
+    // What the app's policy says about this record, if there is one.
+    let (policy_change, policy_delete) = match row {
+        Some(row) if session.policy.is_some() => (
+            session
+                .can_record(resource.slug(), Action::Change, row)
+                .await?,
+            session
+                .can_record(resource.slug(), Action::Delete, row)
+                .await?,
+        ),
+        _ => (true, true),
+    };
+    let can_save =
+        id.is_none() || (session.can(resource.slug(), Action::Change) && !locked && policy_change);
     let inline_tables = inlines::views(state, session, resource, id, echo, can_save).await?;
     render(
         state,
@@ -2065,7 +2137,7 @@ async fn render_form(
             named => row.is_some_and(|row| record_name(resource, row).is_some()),
             error => error,
             can_save,
-            can_delete => session.can(resource.slug(), Action::Delete) && !locked,
+            can_delete => session.can(resource.slug(), Action::Delete) && !locked && policy_delete,
             history => state.audit.is_some() && !resource.options().not_audited,
             record_actions => Value::from(Serde(if id.is_some() {
                 actions::buttons(resource, session, |a| a.record)
@@ -2469,7 +2541,7 @@ async fn update(
 ) -> Result<Response, AdminError> {
     let resource = state.resource(&model)?.as_ref();
     session.require(&model, Action::Change)?;
-    let current = writable_row(resource, &session, &id).await?;
+    let current = writable_row(resource, &session, &id, Action::Change).await?;
     let (form, stored) = read_form(&state, &session, resource, request).await?;
     let mut input = form_input(resource, &form);
     stamp_owner(resource, &session, &mut input, false);
@@ -2512,7 +2584,7 @@ async fn delete(
     session.check_csrf(form.get(CSRF_FIELD).map(String::as_str))?;
     let resource = state.resource(&model)?.as_ref();
     session.require(&model, Action::Delete)?;
-    writable_row(resource, &session, &id).await?;
+    writable_row(resource, &session, &id, Action::Delete).await?;
     crate::acting::scope(&session, crate::acting::Via::Admin, resource.delete(&id)).await?;
     Ok(Redirect::to(&format!(
         "{}/{model}?notice=deleted",
@@ -2661,7 +2733,7 @@ async fn bulk(
     }
     let (mut done, mut failed) = (0_u64, 0_u64);
     // Rows of other accounts are left out, as if they had not been picked.
-    if owner_filter(resource, &session).is_some() {
+    if owner_filter(resource, &session).is_some() || session.policy.is_some() {
         let mut own = Vec::new();
         for id in ids {
             if owned_row(resource, &session, &id).await.is_ok() {
@@ -2675,7 +2747,7 @@ async fn bulk(
     if name == "delete" {
         session.require(&model, Action::Delete)?;
         for id in &ids {
-            if is_locked(resource, id).await {
+            if !may_write(resource, &session, id, Action::Delete).await {
                 failed += 1;
                 continue;
             }
@@ -2705,7 +2777,7 @@ async fn bulk(
             crate::resource::ActionKind::Set { field, value } => {
                 let input: Input = HashMap::from([(field.clone(), Some(value.clone()))]);
                 for id in &ids {
-                    if is_locked(resource, id).await {
+                    if !may_write(resource, &session, id, Action::Change).await {
                         failed += 1;
                         continue;
                     }

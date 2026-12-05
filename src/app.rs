@@ -102,6 +102,7 @@ pub struct App {
     mailer: Option<Arc<dyn crate::mail::Mailer>>,
     rate_limits: RateLimits,
     login_store: Option<Arc<dyn crate::LoginAttemptStore>>,
+    policy: Option<Arc<dyn crate::Policy>>,
     login_store_down: crate::StoreDown,
     error_format: Option<crate::ErrorFormat>,
     authenticate: Option<crate::auth::AuthenticateFn>,
@@ -183,6 +184,7 @@ impl App {
             mailer: None,
             rate_limits: RateLimits::default(),
             login_store: None,
+            policy: None,
             login_store_down: crate::StoreDown::Memory,
             error_format: None,
             authenticate: None,
@@ -1157,6 +1159,16 @@ impl App {
         self
     }
 
+    /// A permission policy of your own: code that decides who may do what to which record,
+    /// for the admin, the REST API and [`crate::CurrentUser::can`]. Without one, the
+    /// permissions given to accounts and groups decide, as before; a policy is handed what
+    /// they say and can keep, widen or narrow it. See [`crate::Policy`].
+    #[must_use]
+    pub fn policy(mut self, policy: impl crate::Policy) -> Self {
+        self.policy = Some(Arc::new(policy));
+        self
+    }
+
     /// What happens to logins while the [`LoginAttemptStore`] fails: count them in this
     /// process's memory (the default, [`StoreDown::Memory`]), refuse them
     /// ([`StoreDown::Refuse`]), or let them through uncounted ([`StoreDown::Allow`], which
@@ -1854,6 +1866,7 @@ impl App {
             .auth_shared(self.auth.clone(), Arc::clone(&self.users))
             .rate_limits(self.rate_limits.clone())
             .login_store(self.login_store.clone(), self.login_store_down)
+            .policy(self.policy.clone())
             .error_format_shared(self.error_format.clone())
             .authenticate_shared(self.authenticate.clone())
             .jobs(self.job_runner())

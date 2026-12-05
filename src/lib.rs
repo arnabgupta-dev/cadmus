@@ -79,6 +79,7 @@ pub mod migrations;
 mod oauth;
 mod pages;
 mod passwords;
+mod policy;
 mod rate_limit;
 mod request_id;
 mod resource;
@@ -132,6 +133,7 @@ pub use mail::HttpMailer;
 pub use mail::SmtpMailer;
 pub use mail::{Email, LogMailer, Mailer};
 pub use pages::{AdminPage, Chart, PageContent, PageForm, PageRequest, Stat, Table};
+pub use policy::Policy;
 pub use rate_limit::{
     Decision, MemoryStore, ParseRateError, Rate, RateKey, RateLimit, RateLimitService,
     RateLimitStore, RateRequest, RateRule, StoreDown,
@@ -251,6 +253,8 @@ pub(crate) struct AdminState {
     pub(crate) ended_logins: used::EndedLogins,
     /// The project's jobs, for the admin's Jobs page; `None` when it has none.
     pub(crate) jobs: Option<jobs::Jobs>,
+    /// The project's permission policy, if any.
+    pub(crate) policy: Option<policy::Shared>,
     /// Where the audit log is read from; `None` when it is off.
     pub(crate) audit: Option<sea_orm::DatabaseConnection>,
     /// The project's database, when the Data page is on.
@@ -422,6 +426,7 @@ pub struct AdminBuilder {
     error_format: Option<error::ErrorFormat>,
     authenticate: Option<auth::AuthenticateFn>,
     jobs: Option<jobs::Jobs>,
+    policy: Option<policy::Shared>,
     audit: Option<sea_orm::DatabaseConnection>,
     data: Option<sea_orm::DatabaseConnection>,
     /// The app's encryption keys, as [`App`] shares them with its models.
@@ -484,6 +489,11 @@ impl AdminBuilder {
     }
 
     /// The project's jobs, as [`App`] registers them.
+    pub(crate) fn policy(mut self, policy: Option<Arc<dyn Policy>>) -> Self {
+        self.policy = policy.map(policy::Shared);
+        self
+    }
+
     pub(crate) fn jobs(mut self, jobs: Option<jobs::Jobs>) -> Self {
         self.jobs = jobs;
         self
@@ -730,6 +740,7 @@ impl AdminBuilder {
                 used_steps: used::UsedSteps::default(),
                 ended_logins: used::EndedLogins::default(),
                 jobs: self.jobs,
+                policy: self.policy,
                 audit: self.audit,
                 data: self.data,
                 cipher: self.cipher.unwrap_or_default(),

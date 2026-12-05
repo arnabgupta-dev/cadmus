@@ -22,6 +22,9 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   with retries, a record of tasks that kept failing, and the admin's Tasks page. See
   [Jobs](jobs.md#one-off-tasks). A new table, `job_task`, is made by `migrate` once the app
   has a task.
+- **A permission policy of your own**: `App::policy(..)` with a `Policy` that decides per
+  model, per record and per list who may do what. Without one nothing changes. See
+  [Rules of your own](accounts.md#rules-of-your-own-a-policy).
 
 ## 0.6
 

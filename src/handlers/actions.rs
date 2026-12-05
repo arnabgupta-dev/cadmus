@@ -326,10 +326,17 @@ async fn allowed_ids(
     }
     // Rows of other accounts are left out, as if they had not been asked for; a record must
     // exist.
-    if owner_filter(resource, session).is_some() || ids.len() == 1 {
+    if owner_filter(resource, session).is_some() || session.policy.is_some() || ids.len() == 1 {
         let mut kept = Vec::new();
         for id in ids {
-            if owned_row(resource, session, &id).await.is_ok() {
+            let Ok(row) = owned_row(resource, session, &id).await else {
+                continue;
+            };
+            // An action changes its records, as far as the policy is concerned.
+            if session
+                .can_record(resource.slug(), crate::Action::Change, &row)
+                .await?
+            {
                 kept.push(id);
             }
         }

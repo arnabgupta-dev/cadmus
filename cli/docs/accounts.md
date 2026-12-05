@@ -78,6 +78,68 @@ for every account that is not a superuser, in the admin and the API:
 Superusers see every row and can give a row to another account by changing its owner. The
 account still needs the model's permissions (view, add, change, delete) as usual.
 
+### Rules of your own (a policy)
+
+When permissions per model and ownership are not enough (editors change only the posts of
+their own desk, nobody deletes a published invoice, a team sees only its projects), give the
+app a **policy**: code that decides who may do what to which record.
+
+```rust
+use cadmus::{Action, AdminError, CurrentUser, Filter, FilterOp, Policy, Row};
+
+struct Desks;
+
+#[async_trait::async_trait]
+impl Policy for Desks {
+    // May they do this to this record? Asked after the model-level permission said yes.
+    async fn allows_record(
+        &self,
+        user: &CurrentUser,
+        model: &str,
+        action: Action,
+        record: &Row,
+    ) -> Result<bool, AdminError> {
+        if model != "post" || user.is_superuser() {
+            return Ok(true);
+        }
+        let desk = record.get("desk").and_then(|v| v.as_str()).unwrap_or_default();
+        let published = record.get("published").and_then(|v| v.as_bool()).unwrap_or(false);
+        Ok(match action {
+            Action::Change => desk == desk_of(user.username()),
+            Action::Delete => !published,
+            _ => true,
+        })
+    }
+
+    // Conditions on every list of the model, so lists match what may be viewed.
+    async fn scope(&self, user: &CurrentUser, model: &str) -> Result<Vec<Filter>, AdminError> {
+        Ok(Vec::new())
+    }
+}
+
+let app = models::register(app).policy(Desks);
+```
+
+All three methods have defaults that keep the usual permissions, so implement only what
+you need:
+
+- `allows(user, model, action, allowed)`: whether the account may do `action` to the model
+  at all (its list, its Add button, its pages). `allowed` is what its permissions say
+  (`true` for superusers); return it unchanged to keep them, or narrow or widen it. It runs
+  for every model on each admin page, so it must be quick and cannot reach the database.
+- `allows_record(user, model, action, record)`: per record, for viewing, changing and
+  deleting, in the admin (forms, inline tables, bulk actions and actions of your own, which
+  count as changes) and the REST API. A record that may not be viewed answers "not found".
+  The record's page hides **Save** and **Delete** when they would be refused.
+- `scope(user, model)`: conditions added to every list of the model the account sees
+  (lists, counts, search boxes, the API), so that lists show only what `allows_record` lets
+  it view.
+
+A read-only API key can still only view, whatever the policy says. In routes of your own,
+`CurrentUser::can` asks the policy too, and `CurrentUser::can_record` asks about a record.
+
+### Changes and lock-outs
+
 - Changes apply at once: permissions are checked on every request, so deactivating an
   account locks it out immediately, even if it is logged in.
 - Nobody can remove their own access or delete their own account, so a superuser always

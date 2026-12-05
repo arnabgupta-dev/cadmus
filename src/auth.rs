@@ -1135,6 +1135,8 @@ pub(crate) struct Session {
     api_key: bool,
     /// What the app's own authentication attached, for [`CurrentUser::data`].
     data: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// The app's permission policy, if it has one.
+    pub(crate) policy: Option<crate::policy::Shared>,
 }
 
 /// A request as the function given to [`crate::App::authenticate_with`] sees it.
@@ -1303,6 +1305,7 @@ impl Session {
             read_only: false,
             api_key: false,
             data: None,
+            policy: state.policy.clone(),
         }))
     }
 
@@ -1324,6 +1327,7 @@ impl Session {
             read_only: found.read_only,
             api_key: true,
             data: found.data,
+            policy: state.policy.clone(),
         }))
     }
 
@@ -1362,6 +1366,7 @@ impl Session {
             read_only: owner.read_only,
             api_key: true,
             data: None,
+            policy: state.policy.clone(),
         }))
     }
 
@@ -1403,9 +1408,58 @@ impl Session {
         require_permission(&self.access, self.read_only, model, name)
     }
 
-    /// Whether this account may do `action` on `model`.
+    /// Whether this account may do `action` on `model`: its permissions, then the app's
+    /// policy.
     pub(crate) fn can(&self, model: &str, action: Action) -> bool {
-        (!self.read_only || action == Action::View) && self.access.allows(model, action)
+        if self.read_only && action != Action::View {
+            return false;
+        }
+        let allowed = self.access.allows(model, action);
+        match &self.policy {
+            Some(policy) => policy.0.allows(&self.as_user(), model, action, allowed),
+            None => allowed,
+        }
+    }
+
+    /// This account as the policy sees it.
+    pub(crate) fn as_user(&self) -> CurrentUser {
+        CurrentUser {
+            username: self.username.clone(),
+            access: self.access.clone(),
+            read_only: self.read_only,
+            csrf: None,
+            data: self.data.clone(),
+            policy: None,
+        }
+    }
+
+    /// Whether the policy lets this account do `action` to `record` of `model`.
+    pub(crate) async fn can_record(
+        &self,
+        model: &str,
+        action: Action,
+        record: &crate::resource::Row,
+    ) -> Result<bool, AdminError> {
+        match &self.policy {
+            Some(policy) => {
+                policy
+                    .0
+                    .allows_record(&self.as_user(), model, action, record)
+                    .await
+            }
+            None => Ok(true),
+        }
+    }
+
+    /// The conditions the policy adds to lists of `model`.
+    pub(crate) async fn policy_scope(
+        &self,
+        model: &str,
+    ) -> Result<Vec<crate::resource::Filter>, AdminError> {
+        match &self.policy {
+            Some(policy) => policy.0.scope(&self.as_user(), model).await,
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Refuses the request unless this account may do `action` on `model`.
@@ -1541,6 +1595,8 @@ pub struct CurrentUser {
     /// The session's CSRF token, for requests that came with the session cookie.
     csrf: Option<String>,
     data: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// The app's permission policy; `None` in the account a policy is handed.
+    policy: Option<crate::policy::Shared>,
 }
 
 impl CurrentUser {
@@ -1588,7 +1644,43 @@ impl CurrentUser {
     /// uploads). A read-only API key may only view.
     #[must_use]
     pub fn can(&self, model: &str, action: Action) -> bool {
-        (!self.read_only || action == Action::View) && self.access.allows(model, action)
+        if self.read_only && action != Action::View {
+            return false;
+        }
+        let allowed = self.access.allows(model, action);
+        match &self.policy {
+            Some(policy) => {
+                let plain = Self {
+                    policy: None,
+                    ..self.clone()
+                };
+                policy.0.allows(&plain, model, action, allowed)
+            }
+            None => allowed,
+        }
+    }
+
+    /// Whether the app's [`crate::Policy`] lets the account do `action` to `record` of
+    /// `model` (always `true` without a policy). Check [`CurrentUser::can`] first.
+    ///
+    /// # Errors
+    /// The policy's own errors.
+    pub async fn can_record(
+        &self,
+        model: &str,
+        action: Action,
+        record: &crate::resource::Row,
+    ) -> Result<bool, AdminError> {
+        match &self.policy {
+            Some(policy) => {
+                let plain = Self {
+                    policy: None,
+                    ..self.clone()
+                };
+                policy.0.allows_record(&plain, model, action, record).await
+            }
+            None => Ok(true),
+        }
     }
 
     /// Refuses with `403` unless the account may do `action` on `model`.
@@ -1682,6 +1774,7 @@ impl CurrentUser {
             access: session.access,
             read_only: session.read_only,
             data: session.data,
+            policy: session.policy,
         }))
     }
 }

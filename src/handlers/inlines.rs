@@ -348,7 +348,10 @@ pub(super) async fn views(
                 op: FilterOp::Equal,
                 value: parent_id.to_owned(),
             });
-            let page = r.child.list(&scoped(query, r.child, session)).await?;
+            let page = r
+                .child
+                .list(&scoped(query, r.child, session).await?)
+                .await?;
             total = page.total;
             for row in &page.rows {
                 let id = display(row.get(pk));
@@ -569,6 +572,7 @@ pub(super) async fn plan<'a>(
                 if locked {
                     return Err(locked_error());
                 }
+                crate::handlers::check_record(child, session, Action::Delete, &row).await?;
                 plan.steps.push(Step {
                     inline: plan.inlines.len(),
                     n,
@@ -587,6 +591,7 @@ pub(super) async fn plan<'a>(
             if locked {
                 return Err(locked_error());
             }
+            crate::handlers::check_record(child, session, Action::Change, &row).await?;
             stamp_owner(child, session, &mut input, false);
             plan.steps.push(Step {
                 inline: plan.inlines.len(),
