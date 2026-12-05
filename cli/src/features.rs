@@ -67,6 +67,36 @@ pub(crate) const FEATURES: &[Feature] = &[
         next: "set MAIL_URL in .env (e.g. smtps://user:password@smtp.example.com); until then messages go to the log",
     },
     Feature {
+        name: "acs",
+        kind: Kind::Mail,
+        next: "set MAIL_URL in .env to the Communication Services connection string (endpoint=https://...;accesskey=...), and mail.from to an address of its verified domain",
+    },
+    Feature {
+        name: "ses",
+        kind: Kind::Mail,
+        next: "set MAIL_URL=ses://eu-west-1 (your region) and AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY in .env, and mail.from to a verified address",
+    },
+    Feature {
+        name: "sendgrid",
+        kind: Kind::Mail,
+        next: "set MAIL_URL=sendgrid://API_KEY in .env (add ?region=eu for an EU account), and mail.from to a verified sender",
+    },
+    Feature {
+        name: "mailgun",
+        kind: Kind::Mail,
+        next: "set MAIL_URL=mailgun://API_KEY@your-sending-domain in .env (add ?region=eu for an EU account)",
+    },
+    Feature {
+        name: "postmark",
+        kind: Kind::Mail,
+        next: "set MAIL_URL=postmark://SERVER_TOKEN in .env, and mail.from to a sender signature",
+    },
+    Feature {
+        name: "resend",
+        kind: Kind::Mail,
+        next: "set MAIL_URL=resend://API_KEY in .env, and mail.from to an address of a verified domain",
+    },
+    Feature {
         name: "otel",
         kind: Kind::Traces,
         next: "set OTEL_EXPORTER_OTLP_ENDPOINT (e.g. http://localhost:4318) and OTEL_SERVICE_NAME in .env to send traces",
@@ -77,7 +107,7 @@ pub(crate) const FEATURES: &[Feature] = &[
             code: "    methods.push(AuthMethod::MagicLink);\n",
             env: "",
         },
-        next: "login links are on; they are e-mailed (add smtp, or copy them from the log)",
+        next: "login links are on; they are e-mailed (add smtp or an e-mail service, or copy them from the log)",
     },
     Feature {
         name: "google",

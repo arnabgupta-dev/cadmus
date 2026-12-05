@@ -324,26 +324,11 @@ impl Methods {
     }
 }
 
-/// An HTTP client whose TLS uses `ring` and the operating system's certificate store.
+/// The client for providers: answers come directly, so redirects are not followed (they
+/// would only hide mistakes).
 #[cfg(feature = "oauth")]
 fn build_http_client() -> Result<reqwest::Client, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
-        .map_err(|e| format!("cannot load the system's certificates: {e}"))?;
-    let tls = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
-    reqwest::Client::builder()
-        .tls_backend_preconfigured(tls)
-        .timeout(HTTP_TIMEOUT)
-        .user_agent(concat!("cadmus/", env!("CARGO_PKG_VERSION")))
-        // Providers answer directly; following redirects would only hide mistakes.
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())
+    crate::https::client(HTTP_TIMEOUT)
 }
 
 fn check_public_url(text: &str) -> Result<String, AdminError> {

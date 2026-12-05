@@ -129,7 +129,8 @@ jobs:
       - name: One feature at a time
         run: |
           for set in sqlite postgres mysql "sqlite,magic-link" "sqlite,smtp" "sqlite,google" \
-                     "sqlite,microsoft" "sqlite,github" "sqlite,facebook" "sqlite,oidc" "sqlite,otel"; do
+                     "sqlite,microsoft" "sqlite,github" "sqlite,facebook" "sqlite,oidc" "sqlite,otel" \
+                     "sqlite,acs" "sqlite,ses" "sqlite,sendgrid" "sqlite,mailgun" "sqlite,postmark" "sqlite,resend"; do
             echo "== $set"
             cargo clippy -p cadmus --no-default-features --features "$set" --locked
           done

@@ -43,6 +43,14 @@ oauth = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
 magic-link = []
 # Sending e-mail over SMTP; without it, messages are written to the log.
 smtp = ["dep:lettre"]
+# Sending e-mail through a service's HTTP API instead, chosen by `mail.url`, with the same
+# HTTPS client as logins through other sites.
+acs = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
+ses = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
+sendgrid = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
+mailgun = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
+postmark = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
+resend = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
 # Traces sent to an OpenTelemetry collector over OTLP (HTTP), set up from the standard
 # OTEL_* variables.
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "dep:reqwest", "reqwest/blocking", "dep:rustls", "dep:rustls-platform-verifier"]

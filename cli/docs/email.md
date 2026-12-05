@@ -2,7 +2,7 @@
 title: E-mail
 section: Guides
 order: 120
-summary: Sending login links, password resets and invitations, over SMTP or your own mail service.
+summary: Sending login links, password resets and invitations, over SMTP or through Azure Communication Services, Amazon SES, SendGrid, Mailgun, Postmark or Resend.
 ---
 
 Login links, password resets and invitations are sent by e-mail. Until `mail.url` is set,
@@ -28,8 +28,55 @@ mail: MailSettings {
 | `smtp://user:password@host:587?tls=required` | STARTTLS, port 587 |
 | `smtp://localhost:1025` | unencrypted, accepted only to this machine (a test inbox such as Mailpit) |
 
-Any provider with an SMTP service works. To send through an HTTP API instead, implement
-`cadmus::Mailer` (one `send` method) and pass it to `App::mailer`.
+Any provider with an SMTP service works.
+
+## Through an e-mail service
+
+Some services have no SMTP, or work better through their HTTP API. `mail.url` names the
+service, and each one is its own feature, so a project compiles only the service it uses:
+
+| Service | Feature | `MAIL_URL` |
+|---|---|---|
+| Azure Communication Services | `acs` | the resource's connection string, `endpoint=https://NAME.communication.azure.com/;accesskey=KEY`, or `acs://KEY@NAME.communication.azure.com` |
+| Amazon SES | `ses` | `ses://eu-west-1` (your region) with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`) set, or `ses://KEY_ID:SECRET@eu-west-1` |
+| SendGrid | `sendgrid` | `sendgrid://API_KEY`; add `?region=eu` for an EU account |
+| Mailgun | `mailgun` | `mailgun://API_KEY@mg.example.com` (your sending domain); add `?region=eu` for an EU account |
+| Postmark | `postmark` | `postmark://SERVER_TOKEN`; add `?stream=NAME` for a message stream other than `outbound` |
+| Resend | `resend` | `resend://API_KEY` |
+
+`cadmus add sendgrid` (or the service you use) turns the feature on. Keys go in as the
+service shows them, `+`, `/` and `=` included. `mail.from` must be an address the service
+lets you send from: on Communication Services an address of the domain connected to the
+resource (its display name is set there, not by `mail.from`), elsewhere a verified sender
+or an address of a verified domain.
+
+A message the service refuses (a wrong key, a sender it does not know) is logged with the
+service's own words. When the service is busy (`429`) or failing (`5xx`), or cannot be
+reached, the message is tried again up to four times in all, waiting 1, 2 and 4 seconds, or
+as long as the service asks, up to a minute. This happens in the background, so nobody
+waits for it. Communication Services and Resend are told it is the same message each time
+and drop a repeat; the others have no way to, so in the rare case where a service failed
+after accepting a message, it may arrive twice.
+
+Built in code rather than from settings, the same mailer is `HttpMailer::new(url, from)`,
+and `.attempts(n, first_wait)` changes how often it tries:
+
+```rust
+let mailer = cadmus::HttpMailer::new(&env("MAIL_URL")?, "Acme <noreply@acme.com>")?
+    .attempts(6, std::time::Duration::from_secs(2));
+let app = app.mailer(mailer);
+```
+
+`?endpoint=https://...` on `MAIL_URL` sends to another address of the service's API (a
+proxy, or a test server: `http://` is accepted only to this machine).
+
+Amazon SES takes keys only, from `MAIL_URL` or the `AWS_*` variables: not yet the roles of
+EC2, ECS or EKS. Communication Services takes its access key: not yet a managed identity.
+
+## Another service
+
+For anything else, implement `cadmus::Mailer` (one `send` method) and pass it to
+`App::mailer`.
 
 ## What is sent
 

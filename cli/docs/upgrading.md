@@ -16,6 +16,11 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   documents them from their handlers' arguments and return types. `App::routes` works as
   before. See [In the API documentation](custom-code.md#in-the-api-documentation). Cadmus
   now depends on `schemars` 1, re-exported as `cadmus::schemars`.
+- **E-mail through a service's HTTP API:** Azure Communication Services, Amazon SES,
+  SendGrid, Mailgun, Postmark and Resend, each its own feature (`acs`, `ses`, `sendgrid`,
+  `mailgun`, `postmark`, `resend`), chosen by `mail.url`. A `Mailer` of your own for one of
+  them can go. A `mail.url` that is not `smtp://` or `smtps://` now names a service; before,
+  it stopped the server.
 - **`inspectdb` carries check constraints over**, as `.check(name, condition)` on each
   model's registration line.
 - **Run `migrate`** before starting 0.6: it adds the `auth_signup_rule` table (migration

@@ -371,19 +371,7 @@ impl App {
                             .into(),
                     )
                 })?;
-            #[cfg(feature = "smtp")]
-            {
-                app.mailer = Some(Arc::new(crate::mail::SmtpMailer::new(&url, &from)?));
-            }
-            #[cfg(not(feature = "smtp"))]
-            {
-                let _ = (url, from);
-                return Err(AdminError::Config(
-                    "mail.url is set, but cadmus was built without its `smtp` feature. In \
-                     Cargo.toml: cadmus = { ..., features = [\"smtp\"] } (or `cadmus add smtp`)"
-                        .into(),
-                ));
-            }
+            app.mailer = Some(crate::mail::from_url(&url, &from)?);
         }
         app.log_level = Some(log_level);
         app = app.rate_limit(rate_limit);

@@ -58,14 +58,14 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Database::Sqlite)]
         database: Database,
         /// More of the framework to build in, comma-separated: login methods (google,
-        /// microsoft, github, facebook, oidc, magic-link), smtp for sending e-mail, storage
-        /// (s3, azure, gcs) or another database driver. `cadmus add` adds more later.
+        /// microsoft, github, facebook, oidc, magic-link), e-mail (smtp, acs, ses, sendgrid,
+        /// mailgun, postmark, resend), storage (s3, azure, gcs) or another database driver. `cadmus add` adds more later.
         #[arg(long, value_delimiter = ',')]
         features: Vec<String>,
     },
     /// Turn on more of the framework in an existing project: login methods (google,
-    /// microsoft, github, facebook, oidc, magic-link), smtp, storage (s3, azure, gcs) or a
-    /// database driver (postgres, mysql, sqlite). Edits Cargo.toml, src/settings.rs and .env.
+    /// microsoft, github, facebook, oidc, magic-link), e-mail (smtp, acs, ses, sendgrid,
+    /// mailgun, postmark, resend), storage (s3, azure, gcs) or a database driver (postgres, mysql, sqlite). Edits Cargo.toml, src/settings.rs and .env.
     Add {
         /// Features to add, e.g. `google github`.
         #[arg(required = true, value_delimiter = ',')]
@@ -364,6 +364,9 @@ DEBUG=true
 PUBLIC_URL=http://localhost:3000
 # Sending e-mail (login links, password resets). Unset: messages go to the log.
 # MAIL_URL=smtps://user:password@smtp.example.com
+# or through a service (with its feature: cadmus add sendgrid ...): sendgrid://API_KEY,
+# ses://eu-west-1, mailgun://API_KEY@mg.example.com, postmark://TOKEN, resend://API_KEY,
+# or an Azure Communication Services connection string (endpoint=https://...;accesskey=...)
 # Your front end, if people log in to it through the API:
 # APP_URL=http://localhost:5173
 # LOG_LEVEL=debug

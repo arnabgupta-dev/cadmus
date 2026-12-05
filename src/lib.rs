@@ -55,6 +55,16 @@ mod error;
 mod handlers;
 mod home;
 mod html;
+#[cfg(any(
+    feature = "oauth",
+    feature = "acs",
+    feature = "ses",
+    feature = "sendgrid",
+    feature = "mailgun",
+    feature = "postmark",
+    feature = "resend"
+))]
+mod https;
 mod inspect;
 mod jobs;
 mod jobs_admin;
@@ -104,6 +114,15 @@ pub use home::HomeConfig;
 pub use html::clean_html;
 pub use jobs::{Job, JobContext, run as job_run, schedule as job_schedule};
 pub use login_api::{LoginOutcome, Logins, TokenPair};
+#[cfg(any(
+    feature = "acs",
+    feature = "ses",
+    feature = "sendgrid",
+    feature = "mailgun",
+    feature = "postmark",
+    feature = "resend"
+))]
+pub use mail::HttpMailer;
 #[cfg(feature = "smtp")]
 pub use mail::SmtpMailer;
 pub use mail::{Email, LogMailer, Mailer};

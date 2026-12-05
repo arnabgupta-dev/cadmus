@@ -94,7 +94,8 @@ rate limits and the REST API are always there; logins through other sites, login
 sending e-mail and cloud storage are features you add now or later:
 `cadmus new blog --features google,github,smtp`, or `cadmus add google` inside the project.
 The features are `sqlite` (the default), `postgres`, `mysql`; `google`, `microsoft`,
-`github`, `facebook`, `oidc`, `magic-link`; `smtp`; `s3`, `azure`, `gcs`; `otel`. `cadmus add` turns
+`github`, `facebook`, `oidc`, `magic-link`; `smtp`, `acs`, `ses`, `sendgrid`, `mailgun`,
+`postmark`, `resend`; `s3`, `azure`, `gcs`; `otel`. `cadmus add` turns
 them on in `Cargo.toml`, adds login methods to `src/settings.rs` and their keys to `.env`.
 Without the command, they are ordinary Cargo features: `cargo add cadmus --features google`.
 
@@ -622,8 +623,16 @@ mail: MailSettings {
 
 `smtps://` (TLS, port 465) and `smtp://...?tls=required` (STARTTLS, port 587) work with any
 provider's SMTP service. Unencrypted `smtp://` is accepted only to this machine, e.g. a test
-inbox such as Mailpit on `smtp://localhost:1025`. To send through an HTTP API instead,
-implement `cadmus::Mailer` (one `send` method) and pass it to `App::mailer`.
+inbox such as Mailpit on `smtp://localhost:1025`.
+
+Services without SMTP, or better through their HTTP API, are built in too, each its own
+feature: Azure Communication Services (`acs`, `MAIL_URL` its connection string), Amazon SES
+(`ses`, `ses://eu-west-1`), SendGrid (`sendgrid://API_KEY`), Mailgun
+(`mailgun://API_KEY@mg.example.com`), Postmark (`postmark://SERVER_TOKEN`) and Resend
+(`resend://API_KEY`). A busy or failing service is tried again in the background
+([details](https://arnabgupta-dev.github.io/cadmus/docs/email.html#through-an-e-mail-service)).
+For anything else, implement `cadmus::Mailer` (one `send` method) and pass it to
+`App::mailer`.
 
 - **Login links** (`AuthMethod::MagicLink`, the `magic-link` feature): the login page asks for an address and mails a
   link that works once, within 15 minutes. Opening it shows a button rather than logging in

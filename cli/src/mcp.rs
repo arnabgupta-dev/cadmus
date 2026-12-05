@@ -29,7 +29,7 @@ admin site and REST API endpoints, with accounts, permissions and migrations bui
 
 To build an app:
 1. new_project: creates the project folder. Pass `features` for what the app needs beyond \
-passwords: login methods (google, github, microsoft, facebook, oidc, magic-link), smtp, storage \
+passwords: login methods (google, github, microsoft, facebook, oidc, magic-link), e-mail (smtp, acs, ses, sendgrid, mailgun, postmark, resend), storage \
 (s3, azure, gcs); add_features adds more later.
 2. generate_model: once per kind of record; generate a model before the models that reference it.
 3. run makemigrations, then run migrate: creates the tables.
@@ -174,7 +174,7 @@ fn tools() -> Value {
                     "name": { "type": "string", "description": "Project name: lowercase letters, digits, `-` and `_`, starting with a letter." },
                     "database": { "type": "string", "enum": ["sqlite", "postgres", "mysql"], "description": "Database to start with (default sqlite, which needs nothing installed)." },
                     "framework_path": { "type": "string", "description": "Absolute path of a local Cadmus checkout to use instead of the crates.io version. Usually left out." },
-                    "features": { "type": "array", "items": { "type": "string" }, "description": "More of the framework to build in: login methods (google, microsoft, github, facebook, oidc, magic-link), smtp, storage (s3, azure, gcs), or another database driver. Only what is listed is compiled; add_features adds more later." },
+                    "features": { "type": "array", "items": { "type": "string" }, "description": "More of the framework to build in: login methods (google, microsoft, github, facebook, oidc, magic-link), e-mail (smtp, acs, ses, sendgrid, mailgun, postmark, resend), storage (s3, azure, gcs), or another database driver. Only what is listed is compiled; add_features adds more later." },
                 },
                 "required": ["directory", "name"],
             },
@@ -196,7 +196,7 @@ fn tools() -> Value {
         {
             "name": "add_features",
             "title": "Add framework features",
-            "description": "Turns on more of the framework in a project, as Cargo features: login methods (google, microsoft, github, facebook, oidc, magic-link), smtp for sending e-mail, storage (s3, azure, gcs) or a database driver (postgres, mysql, sqlite). Edits Cargo.toml, adds login methods to methods() in src/settings.rs, and adds the keys to fill in to .env. Afterwards, tell the user which keys to fill in (the result lists them).",
+            "description": "Turns on more of the framework in a project, as Cargo features: login methods (google, microsoft, github, facebook, oidc, magic-link), e-mail (smtp, acs, ses, sendgrid, mailgun, postmark, resend), storage (s3, azure, gcs) or a database driver (postgres, mysql, sqlite). Edits Cargo.toml, adds login methods to methods() in src/settings.rs, and adds the keys to fill in to .env. Afterwards, tell the user which keys to fill in (the result lists them).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
