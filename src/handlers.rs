@@ -176,7 +176,10 @@ pub(crate) fn render(
         manages_accounts => state.accounts.is_some()
             && session.is_some_and(|s| s.access.is_superuser()),
         // Whether to link to the Jobs page.
-        shows_jobs => state.jobs.is_some()
+        shows_jobs => state.jobs.as_ref().is_some_and(|j| !j.list.is_empty())
+            && session.is_some_and(|s| s.access.is_superuser()),
+        // Whether to link to the Tasks page.
+        shows_tasks => state.jobs.as_ref().is_some_and(|j| !j.tasks.list.is_empty())
             && session.is_some_and(|s| s.access.is_superuser()),
         // Whether to link to the Data page.
         shows_data => state.data.is_some() && !state.resources.is_empty()
@@ -696,6 +699,8 @@ pub(crate) fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "invitation_sent" => "Invitation sent.",
         "recovery_codes_new" => "New recovery codes made; the old ones no longer work.",
         "job_requested" => "The job runs as soon as a server that runs jobs looks, within seconds.",
+        "task_retried" => "The task is queued again, with its attempts counted afresh.",
+        "task_deleted" => "Task deleted.",
         _ => return None,
     })
 }

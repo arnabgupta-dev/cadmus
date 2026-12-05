@@ -2,7 +2,7 @@
 title: Jobs
 section: Guides
 order: 165
-summary: Chores that run on a schedule, once per run however many servers there are, with a record of every run in the admin.
+summary: Chores that run on a schedule, and one-off tasks queued in the background, each run on one server, retried when they fail, and recorded in the admin.
 ---
 
 Most apps have chores that nobody asks for: closing subscriptions whose period ended,
@@ -91,3 +91,65 @@ app.job(Job::every("digest", Duration::from_secs(3600), move |ctx| {
     async move { digest::send(&ctx.db, &mailer).await }
 }))
 ```
+
+## One-off tasks
+
+Some work should happen once, soon, but not while the person waits: sending a welcome
+e-mail after a sign-up, resizing an uploaded picture, calling another service. Register the
+kind of task, then **queue** one whenever there is work for it:
+
+```rust
+use std::time::Duration;
+use cadmus::Task;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+struct Welcome {
+    user_id: i32,
+}
+
+let app = models::register(app).task(
+    Task::new("send_welcome", |ctx| async move {
+        let Welcome { user_id } = ctx.payload()?;
+        welcome::send(&ctx.db, user_id).await
+    })
+    .attempts(5)
+    .wait(Duration::from_secs(30), Duration::from_secs(3600)),
+);
+```
+
+```rust
+// In a handler, a model's hook or a job:
+let txn = db.begin().await?;
+let user = signup::create(&txn, &form).await?;
+cadmus::tasks::queue(&txn, "send_welcome", &Welcome { user_id: user.id }).await?;
+txn.commit().await?;
+```
+
+Queued on the transaction of the change it follows, a task is queued only if the change is
+saved: no e-mail for a sign-up that was rolled back. `queue_at` takes a time to run it at.
+`migrate` adds the table tasks need, `job_task`.
+
+- **Where they run.** The same servers that run jobs (`serve`, unless
+  `App::jobs_in_server(false)`, and `cargo run -- jobs`) look for due tasks every second and
+  claim each before running it, so an attempt runs on one server. Each server runs up to 8
+  at once (`App::tasks_at_once`).
+- **When one fails** (it returns an error, panics, or takes longer than its time limit,
+  10 minutes by default, `Task::timeout`), it is tried again later: by default 5 attempts
+  in all, waiting 10 seconds before the second and twice as long before each next one, up to
+  an hour, each wait shortened at random by up to half so that tasks that failed together
+  do not come back together. `Task::retry_if` says which errors are worth another attempt;
+  others give up at once. `ctx.attempt` tells the task which attempt it is.
+- **When it keeps failing**, it is kept as **dead**, with its last error. Superusers see the
+  dead tasks, and those waiting, running and done, on the admin's **Tasks** page, and
+  retry (with its attempts counted afresh) or delete them there.
+- **If a server stops** in the middle of an attempt, another takes the task over once its
+  lease runs out (its time limit and a minute), counting the attempt as failed. Tasks still
+  running at a clean shutdown, past `App::shutdown_timeout`, go back in the queue without
+  counting the attempt.
+- An attempt can be cut off and run again, so make tasks safe to run twice (check whether
+  the e-mail was already sent, or pass an idempotency key to the service you call).
+- Finished tasks are kept for 7 days, dead ones until someone deletes them.
+
+`App::run_due_tasks()` runs whatever is due, each to its end, and returns how many ran: use
+it in tests.

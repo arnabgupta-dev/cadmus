@@ -109,6 +109,10 @@ pub struct App {
     commands: Vec<(String, String, CommandFn)>,
     /// The project's jobs.
     jobs: Vec<crate::Job>,
+    /// The project's kinds of one-off task.
+    tasks: Vec<crate::Task>,
+    /// How many tasks a server runs at once.
+    tasks_at_once: usize,
     /// Whether `serve` runs the jobs too.
     jobs_in_server: bool,
     /// Whether the audit log is on, shared with every model registered.
@@ -184,6 +188,8 @@ impl App {
             authenticate: None,
             commands: Vec::new(),
             jobs: Vec::new(),
+            tasks: Vec::new(),
+            tasks_at_once: 8,
             jobs_in_server: true,
             audit: crate::audit::Switch::default(),
             cipher: crate::encryption::Shared::default(),
@@ -813,9 +819,70 @@ impl App {
         self
     }
 
-    /// The project's jobs over its database, if it has any.
+    /// Adds a kind of one-off task, done in the background by the servers that run jobs:
+    /// queue work for it with [`crate::tasks::queue`], from a handler, a model's hook or a
+    /// job, on the transaction of the change it follows if there is one. A failed task is
+    /// tried again later, and one that keeps failing is kept as dead for a superuser to look
+    /// at on the admin's Tasks page. `migrate` adds the table tasks need (`job_task`).
+    ///
+    /// ```ignore
+    /// use cadmus::Task;
+    ///
+    /// app.task(Task::new("send_welcome", |ctx| async move {
+    ///     let user_id: i32 = ctx.payload()?;
+    ///     welcome::send(&ctx.db, user_id).await
+    /// }))
+    /// // later, after a sign-up:
+    /// cadmus::tasks::queue(&txn, "send_welcome", &user.id).await?;
+    /// ```
+    ///
+    /// # Panics
+    /// If the name is not made of letters, digits, `_` and `-`, or was given twice, or the
+    /// task has no attempts or a time limit of zero or over a day.
+    #[must_use]
+    pub fn task(mut self, task: crate::Task) -> Self {
+        if let Err(error) = task.check() {
+            panic!("{error}");
+        }
+        assert!(
+            !self.tasks.iter().any(|t| t.name == task.name),
+            "the task `{}` exists already",
+            task.name
+        );
+        self.tasks.push(task);
+        self
+    }
+
+    /// How many tasks each server runs at once (default 8). Others wait in the queue.
+    #[must_use]
+    pub fn tasks_at_once(mut self, count: usize) -> Self {
+        self.tasks_at_once = count.max(1);
+        self
+    }
+
+    /// Runs the tasks that are due now, each to its end (attempts that fail are recorded and
+    /// tried again later, as usual), and returns how many ran. For tests, and for running
+    /// tasks from a scheduler of your own.
+    ///
+    /// # Errors
+    /// If the task table cannot be read or written.
+    pub async fn run_due_tasks(&self) -> Result<usize, AdminError> {
+        match self.job_runner() {
+            Some(jobs) => jobs.tasks.run_due().await,
+            None => Ok(0),
+        }
+    }
+
+    /// The project's jobs and tasks over its database, if it has any.
     fn job_runner(&self) -> Option<crate::jobs::Jobs> {
-        (!self.jobs.is_empty()).then(|| crate::jobs::Jobs::new(self.db.clone(), self.jobs.clone()))
+        (!self.jobs.is_empty() || !self.tasks.is_empty()).then(|| {
+            crate::jobs::Jobs::new(
+                self.db.clone(),
+                self.jobs.clone(),
+                self.tasks.clone(),
+                self.tasks_at_once,
+            )
+        })
     }
 
     fn no_jobs() -> AdminError {
@@ -1432,7 +1499,7 @@ impl App {
                 legacy: Some((crate::tables::name("storage_file"), uploads_sync)),
             });
         }
-        if !self.jobs.is_empty() {
+        if !self.jobs.is_empty() || !self.tasks.is_empty() {
             apps.push(AppMigrations {
                 label: "jobs",
                 migrations: leak(builtin::jobs()),
@@ -2338,6 +2405,9 @@ impl App {
                 }
                 if !self.jobs.is_empty() {
                     add("GET", format!("{admin_base}/system/jobs"));
+                }
+                if !self.tasks.is_empty() {
+                    add("GET", format!("{admin_base}/system/tasks"));
                 }
                 if self.audit.is_on() {
                     add("GET", format!("{admin_base}/system/audit"));

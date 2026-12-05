@@ -90,6 +90,8 @@ pub mod settings;
 mod signup_rules;
 mod storage;
 mod tables;
+pub mod tasks;
+mod tasks_admin;
 #[cfg(feature = "otel")]
 mod telemetry;
 mod uploads;
@@ -145,6 +147,7 @@ pub use seaorm::{SeaOrmResource, invalid};
 pub use settings::{NavLink, Settings, Theme, UiSettings};
 pub use storage::{Sink, Storage};
 pub use tables::set_table_prefix;
+pub use tasks::{Task, TaskContext};
 pub use uploads::{Progress, Uploads, file, session};
 pub use users::{
     DbUserStore, change_password, create_superuser, disable_totp, enable_totp, group, identity,
@@ -152,7 +155,7 @@ pub use users::{
 };
 
 /// Template names and their built-in sources.
-const TEMPLATES: [(&str, &str); 25] = [
+const TEMPLATES: [(&str, &str); 26] = [
     ("base.html", include_str!("../templates/base.html")),
     ("login.html", include_str!("../templates/login.html")),
     ("index.html", include_str!("../templates/index.html")),
@@ -177,6 +180,7 @@ const TEMPLATES: [(&str, &str); 25] = [
     ),
     ("api_keys.html", include_str!("../templates/api_keys.html")),
     ("jobs.html", include_str!("../templates/jobs.html")),
+    ("tasks.html", include_str!("../templates/tasks.html")),
     ("data.html", include_str!("../templates/data.html")),
     ("signup.html", include_str!("../templates/signup.html")),
     ("job.html", include_str!("../templates/job.html")),
@@ -365,8 +369,13 @@ impl Admin {
             router = router.merge(oauth::router(Arc::clone(&self.state)));
         }
         router = router.merge(login::router(Arc::clone(&self.state)));
-        if self.state.jobs.is_some() {
-            router = router.merge(jobs_admin::router(Arc::clone(&self.state)));
+        if let Some(jobs) = &self.state.jobs {
+            if !jobs.list.is_empty() {
+                router = router.merge(jobs_admin::router(Arc::clone(&self.state)));
+            }
+            if !jobs.tasks.list.is_empty() {
+                router = router.merge(tasks_admin::router(Arc::clone(&self.state)));
+            }
         }
         if self.state.audit.is_some() {
             router = router.merge(audit_admin::router(Arc::clone(&self.state)));

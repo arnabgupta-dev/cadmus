@@ -61,8 +61,8 @@ Cadmus is young. These are the gaps known today, in the version these pages desc
 
 - Jobs run every so often (`Job::every`); there are no calendar schedules such as "at 03:00
   on weekdays" yet. A daily job runs a day after its last run started.
-- There is no queue of one-off tasks (send this e-mail in the background): jobs are
-  recurring chores.
+- Tasks are stored in the app's database and looked for every second: fine for thousands
+  an hour, not a replacement for a message broker at very high volume.
 - A failed run is not retried before the job's next time.
 
 ## Audit log

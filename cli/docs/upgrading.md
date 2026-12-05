@@ -18,6 +18,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   logouts, under the model `auth_login`, and API keys made and revoked and the account
   commands (`createsuperuser`, `promote`, `changepassword`, `totp`) on the account. Expect
   more entries than before; nothing needs changing.
+- **One-off background tasks**: `App::task(Task::new(..))` and `cadmus::tasks::queue`,
+  with retries, a record of tasks that kept failing, and the admin's Tasks page. See
+  [Jobs](jobs.md#one-off-tasks). A new table, `job_task`, is made by `migrate` once the app
+  has a task.
 
 ## 0.6
 

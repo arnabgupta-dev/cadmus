@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Tasks · {{ site.site_title }}{% endblock %}
+{% block crumbs %}<a href="{{ base }}/">Dashboard</a><span class="sep">/</span><span class="here">Tasks</span>{% endblock %}
+{% block head %}
+<style>
+.badge.dead { background: var(--danger-soft); color: var(--danger); }
+.badge.running { background: var(--accent-soft); color: var(--accent-ink); }
+.task-error, .task-payload { margin: 6px 0 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--sunken); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
+.status-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+td.act { white-space: nowrap; }
+td.act form { display: inline; margin: 0; }
+td.num { font-variant-numeric: tabular-nums; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Tasks</h1>
+    <p class="sub">One-off work done in the background. A task that fails is tried again later; one that keeps failing is kept as dead.</p>
+  </div>
+</div>
+<div class="panel" style="margin-bottom:16px">
+  <table class="cards">
+    <thead><tr><th scope="col">Task</th><th scope="col">Waiting</th><th scope="col">Running</th><th scope="col">Done (last 7 days)</th><th scope="col">Dead</th></tr></thead>
+    <tbody>
+    {% for row in counts %}
+      <tr>
+        <td data-label="Task"><strong>{{ row.task }}</strong></td>
+        <td data-label="Waiting" class="num">{{ row.queued }}</td>
+        <td data-label="Running" class="num">{{ row.running }}</td>
+        <td data-label="Done (last 7 days)" class="num">{{ row.done }}</td>
+        <td data-label="Dead" class="num">{% if row.dead %}<span class="badge dead">{{ row.dead }}</span>{% else %}0{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<nav class="status-tabs" aria-label="Show tasks that are">
+  {% for s, label in [("dead", "Dead"), ("queued", "Waiting"), ("running", "Running"), ("done", "Done")] %}
+  <a class="btn{% if s == status %} primary{% endif %}" href="{{ base }}/system/tasks?status={{ s }}"{% if s == status %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+<div class="panel">
+  {% if listed %}
+  <table class="cards">
+    <thead><tr><th scope="col">Task</th><th scope="col">Attempts</th><th scope="col">{% if status == "queued" %}Due{% else %}Queued{% endif %}</th><th scope="col">Details</th>{% if status == "dead" or status == "done" or status == "queued" %}<th scope="col"><span class="sr-only">Actions</span></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for t in listed %}
+      <tr>
+        <td data-label="Task"><strong>{{ t.task }}</strong> <span class="muted">#{{ t.id }}</span></td>
+        <td data-label="Attempts" class="num">{{ t.attempts }}</td>
+        <td data-label="{% if status == "queued" %}Due{% else %}Queued{% endif %}">{% if status == "queued" %}{{ t.run_at }}{% else %}{{ t.created }}{% endif %}{% if t.finished %}<br><span class="muted">ended {{ t.finished }}</span>{% endif %}</td>
+        <td data-label="Details"><pre class="task-payload">{{ t.payload }}</pre>{% if t.error %}<pre class="task-error">{{ t.error }}</pre>{% endif %}</td>
+        {% if status != "running" %}
+        <td class="act">
+          {% if status != "queued" %}<form method="post" action="{{ base }}/system/tasks/{{ t.id }}/retry" data-busy><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn" type="submit">Retry</button></form>{% endif %}
+          <form method="post" action="{{ base }}/system/tasks/{{ t.id }}/delete" data-busy><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn danger" type="submit">Delete</button></form>
+        </td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="empty">
+    <svg class="i" aria-hidden="true"><use href="#i-inbox"/></svg>
+    <strong>None</strong>
+    <p>No tasks are {% if status == "queued" %}waiting{% else %}{{ status }}{% endif %} right now.</p>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

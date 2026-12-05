@@ -24,6 +24,10 @@ use crate::error::AdminError;
 
 /// How often a server looks for due jobs.
 const POLL: Duration = Duration::from_secs(5);
+/// How often a server looks for due tasks.
+const TASK_POLL: Duration = Duration::from_secs(1);
+/// How often finished tasks are cleared away, in looks for tasks.
+const PRUNE_EVERY: u32 = 3600;
 /// How long a claim outlasts the job's time limit, for the run to be recorded.
 const LEASE_GRACE: Duration = Duration::from_secs(60);
 /// How many runs of each job are kept.
@@ -241,6 +245,10 @@ pub mod run {
 pub(crate) struct Jobs {
     pub(crate) db: DatabaseConnection,
     pub(crate) list: Arc<Vec<Job>>,
+    /// The kinds of one-off task this server runs.
+    pub(crate) tasks: crate::tasks::Tasks,
+    /// How many tasks this server runs at once.
+    tasks_at_once: usize,
     /// Names this server in the database, as the holder of the jobs it runs.
     worker: Arc<str>,
 }
@@ -261,7 +269,12 @@ fn whole_seconds(at: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 impl Jobs {
-    pub(crate) fn new(db: DatabaseConnection, list: Vec<Job>) -> Self {
+    pub(crate) fn new(
+        db: DatabaseConnection,
+        list: Vec<Job>,
+        tasks: Vec<crate::tasks::Task>,
+        tasks_at_once: usize,
+    ) -> Self {
         let host = std::env::var("HOSTNAME")
             .or_else(|_| std::env::var("COMPUTERNAME"))
             .unwrap_or_else(|_| "server".into());
@@ -269,10 +282,17 @@ impl Jobs {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
+        let worker: Arc<str> = format!("{host}-{}-{tag}", std::process::id()).into();
         Self {
+            tasks: crate::tasks::Tasks {
+                db: db.clone(),
+                list: Arc::new(tasks),
+                worker: Arc::clone(&worker),
+            },
             db,
             list: Arc::new(list),
-            worker: format!("{host}-{}-{tag}", std::process::id()).into(),
+            tasks_at_once,
+            worker,
         }
     }
 
@@ -282,6 +302,9 @@ impl Jobs {
 
     /// Adds a schedule for each job that has none: due at once.
     async fn add_schedules(&self) -> Result<(), AdminError> {
+        if self.list.is_empty() {
+            return Ok(());
+        }
         let known: Vec<String> = schedule::Entity::find()
             .select_only()
             .column(schedule::Column::Name)
@@ -571,9 +594,63 @@ impl Jobs {
     ) {
         let mut shutdown = std::pin::pin!(shutdown);
         let in_flight: InFlight = Arc::default();
+        let tasks_in_flight: Arc<Mutex<std::collections::HashSet<i64>>> = Arc::default();
         let mut tasks = tokio::task::JoinSet::new();
-        tracing::info!(jobs = self.list.len(), worker = %self.worker, "running jobs");
+        tracing::info!(
+            jobs = self.list.len(),
+            tasks = self.tasks.list.len(),
+            worker = %self.worker,
+            "running jobs"
+        );
+        let mut looks: u32 = 0;
+        let mut jobs_looked: Option<tokio::time::Instant> = None;
         loop {
+            looks = looks.wrapping_add(1);
+            let free = self.tasks_at_once.saturating_sub(
+                tasks_in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .len(),
+            );
+            match self.tasks.claim(free as u64).await {
+                Ok(claimed) => {
+                    for claimed in claimed {
+                        let runner = self.tasks.clone();
+                        let in_flight = Arc::clone(&tasks_in_flight);
+                        let id = claimed.id();
+                        in_flight
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(id);
+                        tasks.spawn(async move {
+                            if let Err(error) = runner.execute(claimed).await {
+                                tracing::error!(id, %error, "could not record a task's attempt");
+                            }
+                            in_flight
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .remove(&id);
+                        });
+                    }
+                }
+                Err(error) => tracing::error!(%error, "could not look for due tasks"),
+            }
+            if looks % PRUNE_EVERY == 1
+                && !self.tasks.list.is_empty()
+                && let Err(error) = self.tasks.prune().await
+            {
+                tracing::warn!(%error, "could not clear away finished tasks");
+            }
+            let jobs_due = jobs_looked.is_none_or(|at| at.elapsed() >= POLL);
+            if !jobs_due || self.list.is_empty() {
+                while tasks.try_join_next().is_some() {}
+                tokio::select! {
+                    () = tokio::time::sleep(TASK_POLL) => {}
+                    () = &mut shutdown => break,
+                }
+                continue;
+            }
+            jobs_looked = Some(tokio::time::Instant::now());
             match self.claim_due().await {
                 Ok(claims) => {
                     for claim in claims {
@@ -592,7 +669,7 @@ impl Jobs {
             // Forget the tasks that ended.
             while tasks.try_join_next().is_some() {}
             tokio::select! {
-                () = tokio::time::sleep(POLL) => {}
+                () = tokio::time::sleep(TASK_POLL) => {}
                 () = &mut shutdown => break,
             }
         }
@@ -608,6 +685,12 @@ impl Jobs {
             return;
         }
         tasks.abort_all();
+        let cut_tasks: Vec<i64> = tasks_in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+            .collect();
+        self.tasks.give_back(cut_tasks).await;
         let cut: Vec<(i32, String)> = lock(&in_flight).drain().collect();
         tracing::warn!(
             runs = cut.len(),
@@ -634,7 +717,7 @@ fn lock(in_flight: &InFlight) -> std::sync::MutexGuard<'_, HashMap<i32, String>>
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn panic_text(error: tokio::task::JoinError) -> String {
+pub(crate) fn panic_text(error: tokio::task::JoinError) -> String {
     let payload = error.into_panic();
     payload
         .downcast_ref::<&str>()
@@ -675,6 +758,7 @@ mod tests {
         db.get_schema_builder()
             .register(schedule::Entity)
             .register(run::Entity)
+            .register(crate::tasks::task::Entity)
             .sync(&db)
             .await
             .unwrap();
@@ -701,6 +785,8 @@ mod tests {
                     Ok(())
                 }),
             ],
+            Vec::new(),
+            8,
         );
         let stop = tokio::time::sleep(Duration::from_millis(300));
         jobs.clone()
@@ -722,6 +808,50 @@ mod tests {
             .unwrap();
         assert!(row.lease_owner.is_none() && row.lease_until.is_none());
         assert!(row.next_run <= Utc::now(), "due again at once");
+    }
+
+    #[tokio::test]
+    async fn a_server_runs_queued_tasks_and_gives_back_those_it_cut_off() {
+        use crate::tasks::{Task, task};
+        let db = database().await;
+        let quick = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = Arc::clone(&quick);
+        let jobs = Jobs::new(
+            db.clone(),
+            Vec::new(),
+            vec![
+                Task::new("quick", move |_| {
+                    let count = Arc::clone(&count);
+                    async move {
+                        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    }
+                }),
+                Task::new("slow", |_| async {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    Ok(())
+                }),
+            ],
+            8,
+        );
+        for _ in 0..3 {
+            crate::tasks::queue(&db, "quick", &()).await.unwrap();
+        }
+        let slow = crate::tasks::queue(&db, "slow", &()).await.unwrap();
+        let stop = tokio::time::sleep(Duration::from_millis(300));
+        jobs.clone()
+            .run_until(stop, Some(Duration::from_millis(100)))
+            .await;
+
+        assert_eq!(quick.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let slow = task::Entity::find_by_id(slow)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        // Back in the queue, its attempt not counted.
+        assert_eq!((slow.status.as_str(), slow.attempts), ("queued", 0));
+        assert!(slow.lease_until.is_none());
     }
 
     #[test]

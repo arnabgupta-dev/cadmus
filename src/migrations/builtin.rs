@@ -280,6 +280,29 @@ pub(crate) fn jobs() -> Vec<Migration> {
                     .column(Column::new("worker", Type::String(None)))
                     .index(Index::new(crate::tables::index("job_run", "job"), ["job"])),
             ),
+        // Added in 0.7: one-off tasks.
+        Migration::new("0002_tasks").create_table(
+            Table::new(crate::tables::name("job_task"))
+                .column(
+                    Column::new("id", Type::BigInteger)
+                        .primary_key()
+                        .auto_increment(),
+                )
+                .column(Column::new("task", Type::String(None)))
+                .column(Column::new("payload", Type::Text))
+                .column(Column::new("status", Type::String(None)))
+                .column(Column::new("attempts", Type::Integer))
+                .column(Column::new("run_at", Type::TimestampTz))
+                .column(Column::new("lease_until", Type::TimestampTz).null())
+                .column(Column::new("worker", Type::String(None)).null())
+                .column(Column::new("error", Type::Text).null())
+                .column(Column::new("created", Type::TimestampTz))
+                .column(Column::new("finished", Type::TimestampTz).null())
+                .index(Index::new(
+                    crate::tables::index("job_task", "run_at"),
+                    ["run_at"],
+                )),
+        ),
     ]
 }
 
@@ -342,6 +365,7 @@ pub(crate) fn job_tables() -> Result<Vec<EntityTable>, String> {
     Ok(vec![
         table_of::<schedule::Entity>()?,
         table_of::<run::Entity>()?,
+        table_of::<crate::tasks::task::Entity>()?,
     ])
 }
 
