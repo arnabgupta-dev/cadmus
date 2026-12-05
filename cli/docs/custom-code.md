@@ -225,5 +225,77 @@ async fn forward(id: RequestId) -> ApiResult<String> {
 
 ## In the API documentation
 
-Your own routes are not discovered automatically. Add them to the documentation with
-`DocsConfig::extend` (see [API documentation](api-docs.md)).
+Routes added with `App::api_routes` instead of `App::routes` are documented automatically,
+next to the generated endpoints: the path and query parameters, the body and the answers are
+read from each handler's arguments and return type. Build them with `cadmus::routing`, whose
+`get`, `post`, `put`, `patch` and `delete` take the same handlers as axum's:
+
+```rust
+use axum::extract::{Path, Query, State};
+use axum::Json;
+use cadmus::routing::{ApiRoutes, Created, get, post};
+use cadmus::{AdminError, ApiResult, CurrentUser};
+use schemars::JsonSchema;
+use sea_orm::DatabaseConnection;
+use serde::{Deserialize, Serialize};
+
+/// A post, as the app shows it.
+#[derive(Serialize, JsonSchema)]
+pub struct Summary {
+    id: i32,
+    /// The first 200 characters.
+    excerpt: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct Search {
+    /// Words to look for.
+    q: String,
+    page: Option<u64>,
+}
+
+pub fn routes(db: DatabaseConnection) -> ApiRoutes {
+    ApiRoutes::new()
+        .tag("Posts")
+        .route("/posts/search", get(search_posts))
+        .route("/posts/{id}/summary", get(post_summary).description("Cached for a minute."))
+        .with_state(db)
+}
+
+async fn search_posts(State(db): State<DatabaseConnection>, Query(search): Query<Search>) -> ApiResult<Json<Vec<Summary>>> {
+    // ...
+}
+
+async fn post_summary(user: CurrentUser, State(db): State<DatabaseConnection>, Path(id): Path<i32>) -> ApiResult<Json<Summary>> {
+    // ...
+}
+```
+
+and in `src/main.rs`, `.api_routes(routes::routes(db))`. Add `serde` (with `derive`) and
+`schemars = "1"` to `Cargo.toml`.
+
+- **Types** derive `schemars::JsonSchema` next to `Serialize` or `Deserialize`; their doc
+  comments, and their fields', become descriptions, and `serde`'s attributes (`rename`,
+  `default`, `skip`...) are followed. Each named type is a schema of its own in the
+  document; one with the name of a model's schema stops the app at startup, so rename yours
+  with `#[schemars(rename = "...")]`.
+- **Arguments:** `Path<T>` (a value, a tuple or a struct, matched to the names in the
+  path), `Query<T>` (a struct: one parameter per field, required unless it is an `Option`),
+  `Json<T>`, `Form<T>`, `Multipart`, `String` and `Bytes` say what the request carries.
+  `CurrentUser` makes the route need a login (its `401` is listed), `Option<CurrentUser>`
+  takes one if sent, and without either the route is public. `State`, `Extension`,
+  `HeaderMap` and the other extractors say nothing.
+- **Answers:** `Json<T>` (`200` with `T`), `Created<T>` (`201`), `NoContent` (`204`),
+  `String`, `Html`, `Redirect`, and `Result<T, E>` for both sides; `ApiError` (in
+  `ApiResult`) adds the `4XX` error answer. A handler returning `impl IntoResponse` cannot be
+  read: name the type, or keep that route in `App::routes`.
+- **Names:** the summary comes from the function's name (`post_summary` reads "Post
+  summary"), and so does the `operationId`; `.summary()`, `.description()`, `.tag()` and
+  `.deprecated()` after a method describe it, and `ApiRoutes::tag` lists every route under a
+  heading.
+- An extractor or a response of your own implements `cadmus::routing::ApiInput` or
+  `ApiOutput`; an empty `impl` is enough, and says nothing about it. Its `describe` can add
+  parameters, a body or answers.
+
+Routes added with `App::routes` stay out of the documentation; add them by hand with
+`DocsConfig::extend` (see [API documentation](api-docs.md#your-own-routes)).

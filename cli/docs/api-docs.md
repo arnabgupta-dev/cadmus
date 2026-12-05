@@ -51,7 +51,9 @@ writes the description without starting the server, for client generators such a
 
 ## Your own routes
 
-They are not discovered automatically. Add them to the description:
+Routes added with `App::api_routes` are documented from their handlers' arguments and return
+types; see [In the API documentation](custom-code.md#in-the-api-documentation). Those added
+with `App::routes` are not; add them to the description by hand:
 
 ```rust
 App::from_settings(settings::settings()?)

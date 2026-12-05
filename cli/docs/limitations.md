@@ -53,6 +53,9 @@ Cadmus is at version 0.2. These are the gaps known today.
   PostgreSQL or MySQL for larger exact amounts.
 - Migrations do not handle database enums, or changing a primary key.
 - `migrate` takes no lock: run it once per deployment, not in every copy of the server.
+- `dump` and `load` copy the project's models, not the built-in accounts and groups;
+  binary columns cannot be copied. A model pointing to itself loads in any order, but two
+  models pointing to each other may be refused by a database that checks foreign keys.
 
 ## Jobs
 
@@ -80,8 +83,8 @@ Cadmus is at version 0.2. These are the gaps known today.
 ## Server and documentation
 
 - Admin pages are not compressed (on purpose; see [Deploying](deploying.md#compression)).
-- No metrics yet; add them with your own `tower` layers.
-- Your own routes are not added to the API documentation automatically.
+- Routes added with `App::routes` (rather than `App::api_routes`) are not added to the API
+  documentation automatically.
 - The API documentation viewers load from a CDN rather than being bundled.
 
 Found something else, or need one of these? Open an issue on

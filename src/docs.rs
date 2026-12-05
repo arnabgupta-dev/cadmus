@@ -250,22 +250,24 @@ impl Docs {
         resources: &[Arc<dyn Resource>],
         auth: &crate::auth::AuthConfig,
         parts: ApiParts,
-    ) -> Self {
+        documented: &crate::routing::Documented,
+    ) -> Result<Self, crate::error::AdminError> {
         let title = config
             .title
             .clone()
             .unwrap_or_else(|| format!("{} API", settings.site_title));
         let mut document = document(&config, &title, api_base, resources, auth, parts);
+        crate::routing::add_to(&mut document, documented)?;
         if let Some(edit) = &config.extend {
             edit(&mut document);
         }
         let json = serde_json::to_string_pretty(&document).unwrap_or_default();
-        Self {
+        Ok(Self {
             config,
             title,
             document,
             json,
-        }
+        })
     }
 
     pub(crate) fn document(&self) -> &Value {

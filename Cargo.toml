@@ -48,6 +48,8 @@ smtp = ["dep:lettre"]
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "dep:reqwest", "reqwest/blocking", "dep:rustls", "dep:rustls-platform-verifier"]
 
 [dependencies]
+# JSON Schemas of the types your own documented routes take and answer with (`routing`).
+schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
 # Cleans the HTML of rich-text fields before it is stored.
 ammonia = "4.2.5"
 argon2 = "0.6.0"

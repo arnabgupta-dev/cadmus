@@ -72,6 +72,8 @@ pub struct App {
     migrations: Option<Vec<Migration>>,
     uploads: Option<Uploads>,
     routes: Router,
+    /// What [`App::api_routes`] says of its routes, for the documentation.
+    documented: crate::routing::Documented,
     request_timeout: Option<Duration>,
     header_timeout: Option<Duration>,
     idle_timeout: Option<Duration>,
@@ -151,6 +153,7 @@ impl App {
             migrations: None,
             uploads: None,
             routes: Router::new(),
+            documented: crate::routing::Documented::default(),
             request_timeout: Some(Duration::from_secs(30)),
             header_timeout: Some(crate::settings::HEADER_TIMEOUT_DEFAULT),
             idle_timeout: Some(crate::settings::IDLE_TIMEOUT_DEFAULT),
@@ -1239,6 +1242,31 @@ impl App {
         self
     }
 
+    /// Adds your own routes, documented automatically in the API documentation next to the
+    /// generated endpoints: what each handler takes and answers with is read from its
+    /// arguments and return type. See [`crate::routing`].
+    ///
+    /// ```ignore
+    /// use cadmus::routing::{ApiRoutes, get, post};
+    ///
+    /// app.api_routes(
+    ///     ApiRoutes::new()
+    ///         .tag("Quotes")
+    ///         .route("/quotes", post(create_quote))
+    ///         .route("/quotes/{id}", get(show_quote).delete(cancel_quote)),
+    /// )
+    /// ```
+    ///
+    /// As with [`App::routes`], they are public unless a handler takes
+    /// [`crate::CurrentUser`].
+    #[must_use]
+    pub fn api_routes(mut self, routes: crate::routing::ApiRoutes) -> Self {
+        let (router, documented) = routes.into_parts();
+        self.routes = self.routes.merge(router);
+        self.documented.extend(documented);
+        self
+    }
+
     /// Brings the database up to date: applies the built-in tables' migrations, then the
     /// project's (see [`App::migrations`]). A project without migrations has its tables
     /// created or extended to match the models instead, as with SeaORM's schema sync.
@@ -1703,6 +1731,7 @@ impl App {
             .jobs(self.job_runner())
             .audit(self.audit.is_on().then(|| self.db.clone()))
             .data(self.data_page.then(|| self.db.clone()))
+            .documented(self.documented.clone())
             .cipher(self.cipher.clone())
             .pages_shared(self.pages.clone(), self.dashboard.clone());
         if let Some(base) = &self.admin_base {

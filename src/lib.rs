@@ -70,6 +70,7 @@ mod passwords;
 mod rate_limit;
 mod request_id;
 mod resource;
+pub mod routing;
 mod seaorm;
 mod server;
 mod sessions;
@@ -116,6 +117,8 @@ pub use resource::{
     Field, FieldKind, Filter, FilterOp, Inline, Input, LinkField, ListQuery, Loaded, ModelOptions,
     Page, Reference, Resource, Row, WriteMode,
 };
+/// The `schemars` this crate documents your own routes' types with (see [`routing`]).
+pub use schemars;
 pub use seaorm::{SeaOrmResource, invalid};
 pub use settings::{NavLink, Settings, Theme, UiSettings};
 pub use storage::{Sink, Storage};
@@ -363,6 +366,8 @@ pub struct AdminBuilder {
     uploads: Option<Uploads>,
     accounts: Option<sea_orm::DatabaseConnection>,
     docs: DocsConfig,
+    /// The project's own documented routes, for the documentation.
+    documented: routing::Documented,
     settings: UiSettings,
     auth: Option<(AuthConfig, Arc<dyn UserStore>)>,
     resources: Vec<Arc<dyn Resource>>,
@@ -417,6 +422,12 @@ impl AdminBuilder {
     /// Where the audit log is read from, if it is on, as [`App`] sets it.
     pub(crate) fn audit(mut self, db: Option<sea_orm::DatabaseConnection>) -> Self {
         self.audit = db;
+        self
+    }
+
+    /// The project's own documented routes, as [`App::api_routes`] collects them.
+    pub(crate) fn documented(mut self, documented: routing::Documented) -> Self {
+        self.documented = documented;
         self
     }
 
@@ -622,8 +633,10 @@ impl AdminBuilder {
                     accounts: self.accounts.is_some(),
                     audit: self.audit.is_some(),
                 },
+                &self.documented,
             )
         });
+        let docs = docs.transpose()?;
         let rate_limits = self.rate_limits.unwrap_or_default();
         let docs = docs.map(|docs| {
             if rate_limits.enabled {

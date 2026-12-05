@@ -255,6 +255,9 @@ desktops, has light and dark themes, and shows each account only what it may do.
   `add_action(ModelAction::new(...))` does more: fields to fill in, a confirmation, a button
   on each record's page or above the list, a permission of its own, and a message or a page
   of results (see [The admin site](cli/docs/admin.md#actions-with-a-page-of-their-own)).
+- **Data:** superusers download the records of the models they tick as one file, and load
+  such a file on another site, as the `dump` and `load` commands do (see
+  [Copying records](cli/docs/commands.md#copying-records-between-databases)).
 - **Forms:** buttons appear only for what the account may do, a record it cannot change opens
   read-only, and deleting asks for confirmation. Links to other models are dropdowns, and file
   fields have a file picker with a preview for images.
@@ -569,7 +572,9 @@ address changes. Addresses the site has not verified are never used. Nobody else
 unless `signup` allows it: `Signup::Domains(vec!["acme.com".into()])` or `Signup::Open`
 create an account at the first login, with no permissions of their own, in the
 `signup_groups`: staff when made at the admin's login page, API-only when made through the
-API. Each account's page lists its links, and a superuser can remove one.
+API. Superusers can let in more on the admin's **Sign-up** page: a domain, or one invited
+address, each with groups of its own and a last day. Each account's page lists its links,
+and a superuser can remove one.
 
 - Accounts with two-factor login enter their code after coming back from the other site, and
   `totp_required` applies as for passwords. Inactive accounts cannot log in.
@@ -773,7 +778,10 @@ These only open the documentation; they are not an account. `enabled: false` rem
 documentation entirely.
 
 - `cargo run -- openapi > openapi.json` writes the description without starting the server.
-- Your own routes are not discovered; add them with
+- Your own routes added with `app.api_routes(...)` (from `cadmus::routing`) are documented
+  from their handlers' arguments and return types; see
+  [In the API documentation](cli/docs/custom-code.md#in-the-api-documentation). Add
+  others by hand with
   `app.docs(DocsConfig::new().extend(|doc| { doc["paths"]["/health"] = json!({...}); }))`.
 - `docs.title`, `docs.version` and `docs.description` (Markdown) set the heading.
 - The viewers load from a CDN (jsDelivr, pinned versions), so the two pages need internet
@@ -976,6 +984,10 @@ program).
 | `check` | check the configuration without starting the server |
 | `runjob NAME` | run one of the project's [jobs](#jobs) now |
 | `jobs` | run the project's jobs as they fall due, without serving requests |
+| `inspectdb [TABLE...] [--dry-run]` | write models for tables the database already has into `src/models` |
+| `reencrypt` | encrypt every encrypted field's value again with the first encryption key |
+| `dump [MODEL...] [--output FILE]` | write the records of some models (default: all) as JSON, to copy them to another database |
+| `load FILE [--check]` | write the records of a file made by `dump`, all or nothing (`--check` undoes it at the end) |
 
 And the `cadmus` command:
 
@@ -1102,10 +1114,12 @@ nothing until you implement `UserStore::access`, API keys work only if you imple
   decimals are exact to about 15 digits.
 - **Uploads:** completing a resumable upload copies the pieces once inside the storage
   (no direct-to-S3 multipart yet).
-- **Server:** admin pages are not compressed, on purpose (see [Deploying](#deploying)); no
-  metrics yet; add them with your own `tower` layers.
-- **API documentation:** your own routes are not discovered automatically, and the viewers
-  load from a CDN rather than being bundled.
+- **Server:** admin pages are not compressed, on purpose (see [Deploying](#deploying)).
+- **API documentation:** routes added with `App::routes` (rather than `App::api_routes`)
+  are not documented automatically, and the viewers load from a CDN rather than being
+  bundled.
+- **Copying records:** `dump` and `load` cover the project's models, not the built-in
+  accounts and groups.
 - **Tested against stand-ins only:** S3, Azure and Google Cloud Storage (SeaweedFS, Azurite,
   fake-gcs-server), and Microsoft and Facebook logins. Google, GitHub and Keycloak logins
   were tested against the real services.
