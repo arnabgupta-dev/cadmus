@@ -200,7 +200,8 @@ auth: AuthSettings {
 - Login links work once, within 15 minutes; sign-up links for a day; reset links for an
   hour, until the password changes.
 - Sign-up confirms the address before the account exists, and the password is chosen at the
-  end, so it never travels in a link. Only addresses `signup` allows may register.
+  end, so it never travels in a link. Only addresses `signup` or a
+  [sign-up rule](login-methods.md#sign-up-rules-in-the-admin) allows may register.
 - Change the paths with `AppSettings::links`; each must contain `{token}`.
 - These endpoints are off until `auth.app.url` is set. E-mail is set up as for the admin
   ([E-mail](email.md)).

@@ -596,7 +596,8 @@ async fn databases_from_before_migrations_get_the_built_in_tables_brought_up_to_
             "0001_initial",
             "0002_api_keys",
             "0003_refresh_tokens",
-            "0004_login_started"
+            "0004_login_started",
+            "0005_signup_rules"
         ]
     );
     // Next time there is nothing to do for them.

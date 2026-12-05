@@ -184,6 +184,23 @@ pub(crate) fn auth() -> Vec<Migration> {
             crate::tables::name("auth_refresh_token"),
             Column::new("started", Type::TimestampTz).null(),
         ),
+        // Added in 0.6: who may sign up, edited on the admin's Sign-up page.
+        Migration::new("0005_signup_rules").create_table(
+            Table::new(crate::tables::name("auth_signup_rule"))
+                .column(
+                    Column::new("id", Type::Integer)
+                        .primary_key()
+                        .auto_increment(),
+                )
+                .column(Column::new("kind", Type::String(None)))
+                .column(Column::new("value", Type::String(None)).unique())
+                .column(Column::new("groups", Type::String(None)))
+                .column(Column::new("note", Type::String(None)).null())
+                .column(Column::new("expires", Type::TimestampTz).null())
+                .column(Column::new("created", Type::TimestampTz))
+                .column(Column::new("created_by", Type::String(None)).null())
+                .column(Column::new("used", Type::TimestampTz).null()),
+        ),
     ]
 }
 
@@ -308,6 +325,7 @@ pub(crate) fn auth_tables() -> Result<Vec<EntityTable>, String> {
         table_of::<group_permission::Entity>()?,
         table_of::<api_key::Entity>()?,
         table_of::<refresh_token::Entity>()?,
+        table_of::<crate::signup_rules::signup_rule::Entity>()?,
     ])
 }
 

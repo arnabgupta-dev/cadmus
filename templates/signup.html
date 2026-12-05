@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Sign-up · {{ site.site_title }}{% endblock %}
+{% block crumbs %}<a href="{{ base }}/">Dashboard</a><span class="sep">/</span><span class="here">Sign-up</span>{% endblock %}
+{% block head %}
+<style>
+.signup-groups { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.rule-note { display: block; margin-top: 2px; color: var(--muted); font-size: .9rem; }
+.badge.expired { background: var(--danger-soft); color: var(--danger); }
+td.act form { margin: 0; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Sign-up</h1>
+    <p class="sub">Who may make an account by logging in through another site, with a login link, or from an app: whole domains, or single addresses invited to.</p>
+  </div>
+</div>
+<div class="alert info" role="note"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span>{{ settings_text }}</span></div>
+<div class="panel" style="margin-bottom:16px">
+  {% if rules %}
+  <table class="cards">
+    <thead><tr><th scope="col">Who</th><th scope="col">Groups</th><th scope="col">Until</th><th scope="col">Added</th><th scope="col">Last used</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>
+    {% for r in rules %}
+      <tr>
+        <td data-label="Who"><strong>{% if r.kind == "domain" %}Anyone at {{ r.value }}{% else %}{{ r.value }}{% endif %}</strong>{% if r.note %}<span class="rule-note">{{ r.note }}</span>{% endif %}</td>
+        <td data-label="Groups">{% if r.groups %}{{ r.groups | join(", ") }}{% else %}<span class="muted">None</span>{% endif %}</td>
+        <td data-label="Until">{% if r.expires %}{% if r.expired %}<span class="badge expired">Ended {{ r.expires }}</span>{% else %}{{ r.expires }}{% endif %}{% else %}<span class="muted">No end</span>{% endif %}</td>
+        <td data-label="Added">{{ r.created }}{% if r.created_by %} <span class="muted">by {{ r.created_by }}</span>{% endif %}</td>
+        <td data-label="Last used">{{ r.used or "Never" }}</td>
+        <td class="act"><form method="post" action="{{ base }}/auth/signup/{{ r.id }}/delete" data-busy><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn" type="submit" aria-label="Remove the rule for {{ r.value }}">Remove</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="panel-pad"><p class="muted" style="margin:0">No rules yet.</p></div>
+  {% endif %}
+</div>
+<form class="panel" method="post" action="{{ base }}/auth/signup" data-busy>
+  <input type="hidden" name="_csrf" value="{{ csrf }}">
+  <div class="panel-pad">
+    <h2 class="block-heading" style="margin-top:0">Add a rule</h2>
+    {% if error %}<div class="error" role="alert"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>{{ error }}</span></div>{% endif %}
+    <div class="field">
+      <label for="r-kind" class="required">Who</label>
+      <select id="r-kind" name="kind" required>
+        <option value="domain"{% if form_kind == "domain" %} selected{% endif %}>Anyone with an address at a domain</option>
+        <option value="address"{% if form_kind == "address" %} selected{% endif %}>One address (an invitation)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="r-value" class="required">Domain or address</label>
+      <input id="r-value" name="value" value="{{ form_value }}" placeholder="acme.com or ada@example.com" required>
+      <p class="muted">The address must be verified: by the other site, or by the login link sent to it.</p>
+    </div>
+    {% if all_groups %}
+    <div class="field">
+      <span class="label">Groups for the new account</span>
+      <div class="signup-groups">{% for g in all_groups %}<div class="check-field"><input id="r-g-{{ loop.index }}" name="group" type="checkbox" value="{{ g }}"{% if g in form_groups %} checked{% endif %}><label for="r-g-{{ loop.index }}">{{ g }}</label></div>{% endfor %}</div>
+    </div>
+    {% endif %}
+    <div class="field">
+      <label for="r-expires">Until</label>
+      <input id="r-expires" name="expires" type="date" value="{{ form_expires }}">
+      <p class="muted">The last day it works, in UTC. Leave it empty for no end.</p>
+    </div>
+    <div class="field">
+      <label for="r-note">Note</label>
+      <input id="r-note" name="note" value="{{ form_note }}" placeholder="Why, or for whom">
+    </div>
+  </div>
+  <div class="actions-bar"><button class="btn primary" type="submit">Add rule</button></div>
+</form>
+{% endblock %}

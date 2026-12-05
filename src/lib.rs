@@ -74,6 +74,7 @@ mod seaorm;
 mod server;
 mod sessions;
 pub mod settings;
+mod signup_rules;
 mod storage;
 mod tables;
 #[cfg(feature = "otel")]
@@ -126,7 +127,7 @@ pub use users::{
 };
 
 /// Template names and their built-in sources.
-const TEMPLATES: [(&str, &str); 24] = [
+const TEMPLATES: [(&str, &str); 25] = [
     ("base.html", include_str!("../templates/base.html")),
     ("login.html", include_str!("../templates/login.html")),
     ("index.html", include_str!("../templates/index.html")),
@@ -152,6 +153,7 @@ const TEMPLATES: [(&str, &str); 24] = [
     ("api_keys.html", include_str!("../templates/api_keys.html")),
     ("jobs.html", include_str!("../templates/jobs.html")),
     ("data.html", include_str!("../templates/data.html")),
+    ("signup.html", include_str!("../templates/signup.html")),
     ("job.html", include_str!("../templates/job.html")),
     ("audit.html", include_str!("../templates/audit.html")),
     (
@@ -338,7 +340,9 @@ impl Admin {
             router = router.merge(handlers::pages::router(Arc::clone(&self.state)));
         }
         if self.state.accounts.is_some() {
-            router.merge(accounts::router(Arc::clone(&self.state)))
+            router
+                .merge(accounts::router(Arc::clone(&self.state)))
+                .merge(signup_rules::router(Arc::clone(&self.state)))
         } else {
             router
         }

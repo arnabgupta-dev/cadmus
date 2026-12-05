@@ -236,6 +236,25 @@ Nobody else gets in unless `signup` allows it:
 | `Signup::Domains(vec!["acme.com".into()])` | people with an address at those domains |
 | `Signup::Open` | anyone the provider vouches for |
 
+### Sign-up rules in the admin
+
+Superusers can let more people in without changing the settings, on the admin's **Sign-up**
+page (under *Access*):
+
+- **a domain**, such as `partner.com`: anyone with a verified address there may get an
+  account;
+- **one address**, such as `ada@example.com`: an invitation for that person alone.
+
+Each rule can put the new account in groups of its own, besides the `signup_groups`, and can
+have a last day, after which it lets nobody else in. The page shows who added each rule and
+when someone last signed up through it; removing a rule stops new sign-ups through it, and
+leaves the accounts it made as they are. Rules add to `signup`: with `Signup::Closed` they
+are the only way in, and with `Signup::Open` they only add groups. They apply to every way of
+signing up: another site, a login link, and [registering from an app](app-logins.md).
+Addresses must still be verified, by the other site or by the link sent to them.
+
+The rules are kept in the `auth_signup_rule` table, which `migrate` makes.
+
 New accounts have no permissions of their own and are put in the `signup_groups`, so those
 groups decide what they may do. Accounts made at the admin's login page are staff; accounts
 made through the API are not, and can only use the API (see

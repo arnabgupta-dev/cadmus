@@ -12,6 +12,13 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   `App::dump_data`/`App::load_data`. See
   [Copying records between databases](commands.md#copying-records-between-databases).
   `Resource` has new methods with defaults: `dump`, `load` and `load_links`.
+- **Run `migrate`** before starting 0.6: it adds the `auth_signup_rule` table (migration
+  `auth.0005_signup_rules`). Until it has run, sign-up follows the settings alone.
+- **Sign-up rules in the admin**: superusers let a domain or one invited address sign up on
+  the new **Sign-up** page, with groups and a last day, on top of `auth.signup`. See
+  [Sign-up rules in the admin](login-methods.md#sign-up-rules-in-the-admin).
+- An address whose account is inactive no longer gets a sign-up link when it asks for a
+  login link; it gets no message, as an address without an account that may not sign up.
 
 ## 0.5
 

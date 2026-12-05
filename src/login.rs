@@ -474,6 +474,10 @@ async fn link_request(
         .as_ref()
         .ok_or_else(|| AdminError::Config("login links need the built-in accounts".into()))?;
     let account = users::find_by_email(db, &email).await?;
+    let may_sign_up = account.is_none()
+        && crate::signup_rules::allowed(db, &state.auth.methods, &email)
+            .await?
+            .is_some();
     let claims = match &account {
         Some(account) => Some(LinkClaims {
             sub: Some(account.username.clone()),
@@ -481,7 +485,7 @@ async fn link_request(
             seen: last_login_print(account),
             exp: unix_now() + LINK_SECS,
         }),
-        None if state.auth.methods.signup_allows(&email) => Some(LinkClaims {
+        None if may_sign_up => Some(LinkClaims {
             sub: None,
             email: email.clone(),
             seen: String::new(),
@@ -606,29 +610,30 @@ pub(crate) async fn link_account(
         // Someone allowed to sign up; they proved the address is theirs.
         None => match users::find_by_email(db, claims.email).await? {
             Some(account) => Some(account).filter(|a| a.last_login.is_none()),
-            None if methods.signup_allows(claims.email) => {
-                let made = users::signup(
-                    db,
-                    claims.email,
-                    None,
-                    None,
-                    &methods.signup_groups,
-                    staff,
-                    if staff {
-                        "login link"
-                    } else {
-                        "API login link"
-                    },
-                )
-                .await;
-                match made {
-                    Ok(account) => Some(account),
-                    // Another request with this link made it a moment ago.
-                    Err(error) if users::is_duplicate(&error) => None,
-                    Err(error) => return Err(error),
+            None => match crate::signup_rules::allowed(db, methods, claims.email).await? {
+                None => None,
+                Some(allowed) => {
+                    let made = crate::signup_rules::sign_up(
+                        db,
+                        &allowed,
+                        claims.email,
+                        (None, None),
+                        staff,
+                        if staff {
+                            "login link"
+                        } else {
+                            "API login link"
+                        },
+                    )
+                    .await;
+                    match made {
+                        Ok(account) => Some(account),
+                        // Another request with this link made it a moment ago.
+                        Err(error) if users::is_duplicate(&error) => None,
+                        Err(error) => return Err(error),
+                    }
                 }
-            }
-            None => None,
+            },
         },
     };
     let Some(account) = account else {

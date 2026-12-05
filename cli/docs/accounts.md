@@ -117,7 +117,9 @@ pub enum Relation {
 - **In the admin:** Users → Add. "Send an invitation instead" e-mails a link where the person
   chooses their own password (see [E-mail](email.md)).
 - **By logging in through another site,** when sign-up is allowed (see
-  [Login methods](login-methods.md)).
+  [Login methods](login-methods.md)), by the settings or by a rule on the admin's
+  [Sign-up page](login-methods.md#sign-up-rules-in-the-admin): a domain, or one invited
+  address.
 
 ## Commands
 

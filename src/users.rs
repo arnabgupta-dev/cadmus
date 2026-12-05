@@ -391,6 +391,7 @@ pub(crate) fn register_schema(builder: SchemaBuilder) -> SchemaBuilder {
         .register(recovery_code::Entity)
         .register(api_key::Entity)
         .register(refresh_token::Entity)
+        .register(crate::signup_rules::signup_rule::Entity)
         .register(user::Entity)
         .register(group::Entity)
         .register(membership::Entity)
@@ -1330,23 +1331,24 @@ pub(crate) async fn resolve_identity(
             }
             account
         }
-        None if methods.signup_allows(&email) => {
-            signup(
-                db,
-                &email,
-                found.first_name.clone(),
-                found.last_name.clone(),
-                &methods.signup_groups,
-                staff,
-                &found.provider,
-            )
-            .await?
-        }
-        None => {
-            return Ok(Err(format!(
-                "No account here uses {email}. Ask an administrator to add you."
-            )));
-        }
+        None => match crate::signup_rules::allowed(db, methods, &email).await? {
+            Some(allowed) => {
+                crate::signup_rules::sign_up(
+                    db,
+                    &allowed,
+                    &email,
+                    (found.first_name.clone(), found.last_name.clone()),
+                    staff,
+                    &found.provider,
+                )
+                .await?
+            }
+            None => {
+                return Ok(Err(format!(
+                    "No account here uses {email}. Ask an administrator to add you."
+                )));
+            }
+        },
     };
     identity::ActiveModel {
         user_id: Set(account.id),

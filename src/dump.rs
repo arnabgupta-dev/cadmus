@@ -105,10 +105,7 @@ pub(crate) struct ModelLoaded {
 type ModelRows = (Arc<dyn Resource>, Vec<Row>);
 
 /// The rows of each model in a dump, checked against the app's models.
-fn parse(
-    resources: &[Arc<dyn Resource>],
-    document: &Value,
-) -> Result<Vec<ModelRows>, AdminError> {
+fn parse(resources: &[Arc<dyn Resource>], document: &Value) -> Result<Vec<ModelRows>, AdminError> {
     let bad = |message: String| AdminError::BadInput {
         field: "dump".into(),
         message,

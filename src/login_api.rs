@@ -592,9 +592,12 @@ pub(crate) async fn link_request(
     let db = mail_ready(&state, "login links")?;
     let email = email_address(&body.email)?;
     limited(&state, &email, &parts)?;
-    let account = crate::users::find_by_email(&db, &email)
-        .await?
-        .filter(|account| account.is_active);
+    let existing = crate::users::find_by_email(&db, &email).await?;
+    let may_sign_up = existing.is_none()
+        && crate::signup_rules::allowed(&db, &state.auth.methods, &email)
+            .await?
+            .is_some();
+    let account = existing.filter(|account| account.is_active);
     let claims = match &account {
         Some(account) => Some(LinkClaims {
             sub: Some(account.username.clone()),
@@ -602,7 +605,7 @@ pub(crate) async fn link_request(
             seen: crate::login::last_login_print(account),
             exp: unix_now() + LINK_SECS,
         }),
-        None if state.auth.methods.signup_allows(&email) => Some(LinkClaims {
+        None if may_sign_up => Some(LinkClaims {
             sub: None,
             email: email.clone(),
             seen: String::new(),
@@ -672,7 +675,10 @@ pub(crate) async fn register(
     }
     let db = mail_ready(&state, "sign-ups")?;
     let email = email_address(&body.email)?;
-    if !state.auth.methods.signup_allows(&email) {
+    if crate::signup_rules::allowed(&db, &state.auth.methods, &email)
+        .await?
+        .is_none()
+    {
         return Err(AdminError::custom(
             StatusCode::FORBIDDEN,
             "signup_closed",
@@ -729,19 +735,21 @@ pub(crate) async fn register_verify(
     let password = body.password.unwrap_or_default();
     crate::users::check_password(&password)?;
     // The rules may have changed since the link was sent, and the link works only once.
-    if !state.auth.methods.signup_allows(&claims.email)
-        || crate::users::find_by_email(&db, &claims.email)
-            .await?
-            .is_some()
+    let allowed = crate::signup_rules::allowed(&db, &state.auth.methods, &claims.email).await?;
+    let Some(allowed) = allowed else {
+        return Err(invalid_link().into());
+    };
+    if crate::users::find_by_email(&db, &claims.email)
+        .await?
+        .is_some()
     {
         return Err(invalid_link().into());
     }
-    let account = crate::users::signup(
+    let account = crate::signup_rules::sign_up(
         &db,
+        &allowed,
         &claims.email,
-        None,
-        None,
-        &state.auth.methods.signup_groups,
+        (None, None),
         false,
         "API sign-up",
     )

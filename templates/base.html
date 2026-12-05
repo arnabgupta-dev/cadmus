@@ -331,6 +331,7 @@ dialog[open] { animation: pop .18s var(--ease); }
         <div class="nav-title">Access</div>
         <a href="{{ base }}/auth/users"{% if section == "users" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-users"/></svg><span class="label">Users</span></a>
         <a href="{{ base }}/auth/groups"{% if section == "groups" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span class="label">Groups</span></a>
+        <a href="{{ base }}/auth/signup"{% if section == "signup" %} aria-current="page"{% endif %}><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span class="label">Sign-up</span></a>
       </div>
       {% endif %}
       {% if shows_jobs or shows_audit or shows_data %}
