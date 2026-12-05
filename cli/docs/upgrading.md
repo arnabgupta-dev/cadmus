@@ -5,7 +5,7 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
-## 0.7 (in progress)
+## 0.7
 
 - **`migrate` takes a lock** in the database (a new table, `cadmus_migration_lock`, made by
   the first `migrate`), so copies that run it at the same time take turns.
