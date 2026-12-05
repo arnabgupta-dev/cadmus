@@ -356,7 +356,8 @@ impl RateKey {
 }
 
 /// What happens to requests while the [`RateLimitStore`] fails, as with a shared store whose
-/// server is down. Set with [`crate::App::rate_limit_store_down`].
+/// server is down. Set with [`crate::App::rate_limit_store_down`], and for login attempts
+/// with [`crate::App::login_attempt_store_down`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum StoreDown {

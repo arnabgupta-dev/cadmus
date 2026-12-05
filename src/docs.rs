@@ -331,7 +331,7 @@ pub(crate) fn router(state: Arc<AdminState>) -> Router {
 /// The documentation, if the request may see it. These routes are only mounted when it is
 /// enabled.
 /// The refusal is boxed only because a whole response is large to pass around by value.
-fn open<'a>(state: &'a AdminState, parts: &Parts) -> Result<&'a Docs, Box<Response>> {
+async fn open<'a>(state: &'a AdminState, parts: &Parts) -> Result<&'a Docs, Box<Response>> {
     let docs = state
         .docs
         .as_ref()
@@ -355,7 +355,7 @@ fn open<'a>(state: &'a AdminState, parts: &Parts) -> Result<&'a Docs, Box<Respon
         Some(address) => format!("documentation from {address}"),
         None => "documentation".to_owned(),
     };
-    if let Err(retry_after_secs) = state.limiter.attempt(&key, None) {
+    if let Err(retry_after_secs) = state.limiter.attempt(&key, None).await {
         return Err(Box::new(
             AdminError::RateLimited { retry_after_secs }.into_response(),
         ));
@@ -364,7 +364,7 @@ fn open<'a>(state: &'a AdminState, parts: &Parts) -> Result<&'a Docs, Box<Respon
     let name_ok = constant_time_eq(given.0.as_bytes(), username.as_bytes());
     let password_ok = constant_time_eq(given.1.as_bytes(), password.as_bytes());
     if name_ok & password_ok {
-        state.limiter.succeeded(&key, None);
+        state.limiter.succeeded(&key, None).await;
         Ok(docs)
     } else {
         tracing::warn!("wrong credentials for the API documentation");
@@ -385,14 +385,14 @@ fn basic_credentials(parts: &Parts) -> Option<(String, String)> {
 }
 
 async fn openapi(State(state): State<Arc<AdminState>>, parts: Parts) -> Response {
-    match open(&state, &parts) {
+    match open(&state, &parts).await {
         Ok(docs) => ([(CONTENT_TYPE, "application/json")], docs.json.clone()).into_response(),
         Err(refusal) => *refusal,
     }
 }
 
-fn page(state: &AdminState, parts: &Parts, template: &str) -> Response {
-    let docs = match open(state, parts) {
+async fn page(state: &AdminState, parts: &Parts, template: &str) -> Response {
+    let docs = match open(state, parts).await {
         Ok(docs) => docs,
         Err(refusal) => return *refusal,
     };
@@ -412,11 +412,11 @@ fn page(state: &AdminState, parts: &Parts, template: &str) -> Response {
 }
 
 async fn swagger(State(state): State<Arc<AdminState>>, parts: Parts) -> Response {
-    page(&state, &parts, "docs_swagger.html")
+    page(&state, &parts, "docs_swagger.html").await
 }
 
 async fn redoc(State(state): State<Arc<AdminState>>, parts: Parts) -> Response {
-    page(&state, &parts, "docs_redoc.html")
+    page(&state, &parts, "docs_redoc.html").await
 }
 
 // ---- the document ------------------------------------------------------------------------

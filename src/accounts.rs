@@ -1045,6 +1045,7 @@ async fn two_factor_disable(
     state
         .limiter
         .attempt(&session.username, None)
+        .await
         .map_err(|retry_after_secs| AdminError::RateLimited { retry_after_secs })?;
     let code = form.get("code").unwrap_or_default();
     if !auth::second_factor(&state, &session.username, &secret, code).await? {
@@ -1063,7 +1064,7 @@ async fn two_factor_disable(
         )?;
         return Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response());
     }
-    state.limiter.succeeded(&session.username, None);
+    state.limiter.succeeded(&session.username, None).await;
     users::store_totp(database(&state)?, &session.username, None, None).await?;
     tracing::info!(username = %session.username, "two-factor authentication disabled");
     Ok(Redirect::to(&format!(
@@ -1181,6 +1182,7 @@ async fn two_factor_recovery(
     state
         .limiter
         .attempt(&session.username, None)
+        .await
         .map_err(|retry_after_secs| AdminError::RateLimited { retry_after_secs })?;
     let code = form.get("code").unwrap_or_default();
     let fresh = match auth::totp_step_now(&secret, code) {
@@ -1208,7 +1210,7 @@ async fn two_factor_recovery(
         )?;
         return Ok((StatusCode::UNPROCESSABLE_ENTITY, page).into_response());
     }
-    state.limiter.succeeded(&session.username, None);
+    state.limiter.succeeded(&session.username, None).await;
     let codes = users::new_recovery_codes(db, &session.username).await?;
     tracing::info!(username = %session.username, "new recovery codes made");
     let recovery = Recovery {

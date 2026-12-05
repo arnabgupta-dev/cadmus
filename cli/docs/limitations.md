@@ -15,8 +15,9 @@ Cadmus is young. These are the gaps known today, in the version these pages desc
   button), and its e-mail address cannot be changed through the API.
 - Per-record permissions are ownership only: one owner per row (see
   [Rows owned by accounts](accounts.md#rows-owned-by-accounts)), not sharing rules.
-- Login attempt limits are per server process, not shared between instances. Request rate
-  limits are too, unless you plug in a shared store ([Rate limits](rate-limits.md#several-instances)).
+- Login attempt limits and request rate limits are per server process unless you give them
+  a shared store ([Two-factor](two-factor.md#several-copies-of-the-server),
+  [Rate limits](rate-limits.md#several-instances)).
 - Superusers manage accounts and groups in the admin only; through the API, people manage
   only their own account (`/api/auth/me`).
 - Logging out of the admin ends its token in the server process that handled it only, until

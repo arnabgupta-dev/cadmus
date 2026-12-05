@@ -340,7 +340,7 @@ async fn code_submit(
         );
     };
     let address = state.auth.client_ip(&parts);
-    if let Err(retry_after_secs) = state.limiter.attempt(&pending.sub, address) {
+    if let Err(retry_after_secs) = state.limiter.attempt(&pending.sub, address).await {
         return too_many(&state, Mode::Code, retry_after_secs);
     }
     let Some(user) = state.users.find(&pending.sub).await? else {
@@ -369,7 +369,7 @@ async fn code_submit(
             None,
         );
     }
-    state.limiter.succeeded(&user.username, address);
+    state.limiter.succeeded(&user.username, address).await;
     let session = finish(&state, &user.username).await?;
     let jar = jar
         .remove(Cookie::build((PENDING_COOKIE, "")).path(state.base.clone()))
@@ -466,7 +466,11 @@ async fn link_request(
             None,
         );
     };
-    if let Err(retry_after_secs) = state.limiter.attempt(&email, state.auth.client_ip(&parts)) {
+    if let Err(retry_after_secs) = state
+        .limiter
+        .attempt(&email, state.auth.client_ip(&parts))
+        .await
+    {
         return too_many(&state, Mode::Login, retry_after_secs);
     }
     let db = state
@@ -671,7 +675,11 @@ async fn reset_request(
             None,
         );
     };
-    if let Err(retry_after_secs) = state.limiter.attempt(&email, state.auth.client_ip(&parts)) {
+    if let Err(retry_after_secs) = state
+        .limiter
+        .attempt(&email, state.auth.client_ip(&parts))
+        .await
+    {
         return too_many(&state, Mode::Forgot, retry_after_secs);
     }
     let db = state

@@ -71,6 +71,7 @@ mod jobs_admin;
 mod limit;
 mod login;
 mod login_api;
+mod login_store;
 mod mail;
 pub mod metrics;
 pub mod migrations;
@@ -114,6 +115,7 @@ pub use home::HomeConfig;
 pub use html::clean_html;
 pub use jobs::{Job, JobContext, run as job_run, schedule as job_schedule};
 pub use login_api::{LoginOutcome, Logins, TokenPair};
+pub use login_store::{DatabaseLoginStore, LoginAttemptStore};
 #[cfg(any(
     feature = "acs",
     feature = "ses",
@@ -392,6 +394,8 @@ pub struct AdminBuilder {
     resources: Vec<Arc<dyn Resource>>,
     mailer: Option<Arc<dyn Mailer>>,
     rate_limits: Option<rate_limit::RateLimits>,
+    /// Where login attempts are counted, and what to do while it fails.
+    login_store: Option<(Arc<dyn LoginAttemptStore>, StoreDown)>,
     error_format: Option<error::ErrorFormat>,
     authenticate: Option<auth::AuthenticateFn>,
     jobs: Option<jobs::Jobs>,
@@ -488,6 +492,16 @@ impl AdminBuilder {
     /// The request rate limits, as [`App`] configures them.
     pub(crate) fn rate_limits(mut self, limits: rate_limit::RateLimits) -> Self {
         self.rate_limits = Some(limits);
+        self
+    }
+
+    /// Where login attempts are counted, as [`App`] configures it.
+    pub(crate) fn login_store(
+        mut self,
+        store: Option<Arc<dyn LoginAttemptStore>>,
+        then: StoreDown,
+    ) -> Self {
+        self.login_store = store.map(|store| (store, then));
         self
     }
 
@@ -670,7 +684,15 @@ impl AdminBuilder {
                 base,
                 api_base,
                 settings: self.settings,
-                limiter: limit::LoginLimiter::new(auth.login_max_attempts, auth.login_lockout_secs),
+                limiter: limit::LoginLimiter::new(auth.login_max_attempts, auth.login_lockout_secs)
+                    .with_store(
+                        self.login_store
+                            .as_ref()
+                            .map(|(store, _)| Arc::clone(store)),
+                        self.login_store
+                            .as_ref()
+                            .map_or(StoreDown::Memory, |(_, then)| *then),
+                    ),
                 auth,
                 users,
                 resources: self.resources,

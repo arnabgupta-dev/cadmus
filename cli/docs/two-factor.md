@@ -67,11 +67,10 @@ Change the numbers with `auth.login_max_attempts` (`0` turns the limit off) and
   the CDN's address, and the client's is the entry before. The first of them must be the only
   way in: a client reaching a later one directly can write the entries in front itself.
   Entries with a port (`192.0.2.1:4711`), which some proxies write, are understood.
-- Counts are kept in memory, per running copy of the server: several copies each count
-  separately, and a restart clears them. With 3 copies behind a load balancer, a guesser
-  gets up to 3 times the attempts. If you run several copies, also limit
-  `POST /admin/login` and `POST /api/auth/token` per address at the proxy (nginx
-  `limit_req`, Caddy's `rate_limit`, or your platform's), which all copies share.
+- By default counts are kept in memory, per running copy of the server: several copies each
+  count separately, and a restart clears them. With 3 copies behind a load balancer, a
+  guesser gets up to 3 times the attempts. To make them count together, see
+  [Several copies of the server](#several-copies-of-the-server) below.
 - Someone who knows a username can keep that account locked by guessing. That is the usual
   trade-off of per-account limits; shorten `auth.login_lockout` if it becomes a problem.
 - Checking a password takes about 19 MiB of memory while it runs, so at most as many are
@@ -79,3 +78,24 @@ Change the numbers with `auth.login_max_attempts` (`0` turns the limit off) and
   flood of logins from many addresses therefore slows logins down rather than running the
   server out of memory. A login that has waited 10 seconds without a turn gets
   `503 Service Unavailable` (`busy`).
+
+### Several copies of the server
+
+Give them a shared place to count, and the limit holds across all of them:
+
+```rust
+use cadmus::{DatabaseLoginStore, StoreDown};
+
+let app = App::from_settings(settings::settings()?).await?;
+let shared = DatabaseLoginStore::new(app.db().clone());
+let app = app
+    // Counts in the table `auth_login_attempt` of the app's own database.
+    .login_attempt_store(shared)
+    // While it cannot be reached: count in memory (the default), or refuse logins.
+    .login_attempt_store_down(StoreDown::Memory);
+```
+
+Anything else (Redis, for one) can hold the counts by implementing `LoginAttemptStore`: three
+methods, to count an attempt, forget an account's attempts, and take one back from an
+address. If the store fails, logins are never let through uncounted unless you choose
+`StoreDown::Allow`; with `StoreDown::Refuse`, nobody can log in until it answers again.

@@ -57,10 +57,11 @@ async fn proven(
     ))
 }
 
-fn limited(state: &AdminState, session: &Session) -> Result<(), AdminError> {
+async fn limited(state: &AdminState, session: &Session) -> Result<(), AdminError> {
     state
         .limiter
         .attempt(&session.username, None)
+        .await
         .map_err(|retry_after_secs| AdminError::RateLimited { retry_after_secs })
 }
 
@@ -122,7 +123,7 @@ pub(crate) async fn password(
         return Err(AdminError::NotFound("password logins are turned off".into()).into());
     }
     let (db, account) = own(&state, &session).await?;
-    limited(&state, &session)?;
+    limited(&state, &session).await?;
     if !auth::confirm_password(&state, &account.username, &body.current).await? {
         return Err(AdminError::BadInput {
             field: "current".into(),
@@ -130,7 +131,7 @@ pub(crate) async fn password(
         }
         .into());
     }
-    state.limiter.succeeded(&account.username, None);
+    state.limiter.succeeded(&account.username, None).await;
     users::change_password(&db, &account.username, &body.password).await?;
     tracing::info!(username = %account.username, "password changed by its owner, through the API");
     let user = state
@@ -212,11 +213,11 @@ pub(crate) async fn totp_disable(
     let Some(secret) = account.totp_secret else {
         return Ok(StatusCode::NO_CONTENT);
     };
-    limited(&state, &session)?;
+    limited(&state, &session).await?;
     if !auth::second_factor(&state, &account.username, &secret, body.code.trim()).await? {
         return Err(wrong_code().into());
     }
-    state.limiter.succeeded(&account.username, None);
+    state.limiter.succeeded(&account.username, None).await;
     users::store_totp(&db, &account.username, None, None).await?;
     tracing::info!(username = %account.username, "two-factor login turned off, through the API");
     Ok(StatusCode::NO_CONTENT)
@@ -233,7 +234,7 @@ pub(crate) async fn recovery_codes(
     let Some(secret) = account.totp_secret else {
         return Err(AdminError::Conflict("two-factor login is off".into()).into());
     };
-    limited(&state, &session)?;
+    limited(&state, &session).await?;
     let fresh = match auth::totp_step_now(&secret, body.code.trim()) {
         Some(step) => {
             state
@@ -246,7 +247,7 @@ pub(crate) async fn recovery_codes(
     if !fresh {
         return Err(wrong_code().into());
     }
-    state.limiter.succeeded(&account.username, None);
+    state.limiter.succeeded(&account.username, None).await;
     let codes = users::new_recovery_codes(&db, &account.username).await?;
     Ok(no_store(json!({ "recovery_codes": codes })))
 }

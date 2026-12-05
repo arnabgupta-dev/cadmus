@@ -101,6 +101,8 @@ pub struct App {
     /// `None` writes messages to the log.
     mailer: Option<Arc<dyn crate::mail::Mailer>>,
     rate_limits: RateLimits,
+    login_store: Option<Arc<dyn crate::LoginAttemptStore>>,
+    login_store_down: crate::StoreDown,
     error_format: Option<crate::ErrorFormat>,
     authenticate: Option<crate::auth::AuthenticateFn>,
     /// Management commands of the project: name, description and what they run.
@@ -176,6 +178,8 @@ impl App {
             log_level: None,
             mailer: None,
             rate_limits: RateLimits::default(),
+            login_store: None,
+            login_store_down: crate::StoreDown::Memory,
             error_format: None,
             authenticate: None,
             commands: Vec::new(),
@@ -1073,6 +1077,34 @@ impl App {
         self
     }
 
+    /// Where login attempts are counted (default: this process's memory). With several
+    /// copies of the server, give them a shared store so that the limit of
+    /// `auth.login_max_attempts` holds across all of them: [`DatabaseLoginStore`] uses the
+    /// app's own database, and any store of your own can implement [`LoginAttemptStore`].
+    ///
+    /// [`DatabaseLoginStore`]: crate::DatabaseLoginStore
+    /// [`LoginAttemptStore`]: crate::LoginAttemptStore
+    #[must_use]
+    pub fn login_attempt_store(mut self, store: impl crate::LoginAttemptStore + 'static) -> Self {
+        self.login_store = Some(Arc::new(store));
+        self
+    }
+
+    /// What happens to logins while the [`LoginAttemptStore`] fails: count them in this
+    /// process's memory (the default, [`StoreDown::Memory`]), refuse them
+    /// ([`StoreDown::Refuse`]), or let them through uncounted ([`StoreDown::Allow`], which
+    /// leaves passwords open to guessing for as long as the store is down).
+    ///
+    /// [`LoginAttemptStore`]: crate::LoginAttemptStore
+    /// [`StoreDown::Memory`]: crate::StoreDown::Memory
+    /// [`StoreDown::Refuse`]: crate::StoreDown::Refuse
+    /// [`StoreDown::Allow`]: crate::StoreDown::Allow
+    #[must_use]
+    pub fn login_attempt_store_down(mut self, then: crate::StoreDown) -> Self {
+        self.login_store_down = then;
+        self
+    }
+
     /// Lets pages served from these origins (e.g. `https://app.example.com`) call the app
     /// from a browser; `*` allows every origin. By default no cross-origin access is allowed.
     ///
@@ -1741,6 +1773,7 @@ impl App {
             .docs(docs)
             .auth_shared(self.auth.clone(), Arc::clone(&self.users))
             .rate_limits(self.rate_limits.clone())
+            .login_store(self.login_store.clone(), self.login_store_down)
             .error_format_shared(self.error_format.clone())
             .authenticate_shared(self.authenticate.clone())
             .jobs(self.job_runner())

@@ -10,6 +10,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 - **`migrate` takes a lock** in the database (a new table, `cadmus_migration_lock`, made by
   the first `migrate`), so copies that run it at the same time take turns.
   `App::migration_lock_wait` sets how long one waits (ten minutes by default).
+- **Login attempts can be counted together** by every copy of the server:
+  `App::login_attempt_store(DatabaseLoginStore::new(app.db().clone()))`, or a `LoginAttemptStore`
+  of your own; `App::login_attempt_store_down` chooses what happens while it fails (count
+  in memory by default). A new built-in table, `auth_login_attempt`, is made by `migrate`.
 
 ## 0.6
 

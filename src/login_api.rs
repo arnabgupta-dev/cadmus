@@ -185,7 +185,7 @@ pub(crate) async fn password(
         (None, _) if state.auth.totp_required => return Err(totp_setup_required()),
         (None, _) => {}
     }
-    state.limiter.succeeded(&key, address);
+    state.limiter.succeeded(&key, address).await;
     Ok(LoginOutcome::Tokens(issue(state, &user).await?))
 }
 
@@ -217,6 +217,7 @@ pub(crate) async fn totp(
     state
         .limiter
         .attempt(&pending.sub, address)
+        .await
         .map_err(|retry_after_secs| AdminError::RateLimited { retry_after_secs })?;
     let user = state.users.find(&pending.sub).await?.ok_or_else(expired)?;
     let accepted = match &user.totp_secret {
@@ -228,7 +229,7 @@ pub(crate) async fn totp(
         tracing::warn!(username = %user.username, "wrong authenticator code for an API login");
         return Err(AdminError::Unauthorized.into());
     }
-    state.limiter.succeeded(&user.username, address);
+    state.limiter.succeeded(&user.username, address).await;
     Ok(LoginOutcome::Tokens(issue(&state, &user).await?))
 }
 
@@ -564,10 +565,11 @@ fn email_address(typed: &str) -> Result<String, AdminError> {
     })
 }
 
-fn limited(state: &AdminState, key: &str, parts: &Parts) -> Result<(), AdminError> {
+async fn limited(state: &AdminState, key: &str, parts: &Parts) -> Result<(), AdminError> {
     state
         .limiter
         .attempt(key, state.auth.client_ip(parts))
+        .await
         .map_err(|retry_after_secs| AdminError::RateLimited { retry_after_secs })
 }
 
@@ -591,7 +593,7 @@ pub(crate) async fn link_request(
     }
     let db = mail_ready(&state, "login links")?;
     let email = email_address(&body.email)?;
-    limited(&state, &email, &parts)?;
+    limited(&state, &email, &parts).await?;
     let existing = crate::users::find_by_email(&db, &email).await?;
     let may_sign_up = existing.is_none()
         && crate::signup_rules::allowed(&db, &state.auth.methods, &email)
@@ -686,7 +688,7 @@ pub(crate) async fn register(
         )
         .into());
     }
-    limited(&state, &email, &parts)?;
+    limited(&state, &email, &parts).await?;
     if crate::users::find_by_email(&db, &email).await?.is_some() {
         // Already registered: they should log in or reset their password. Say nothing more.
         tracing::info!(%email, "sign-up asked for an address that has an account");
@@ -771,7 +773,7 @@ pub(crate) async fn password_forgot(
     }
     let db = mail_ready(&state, "password resets")?;
     let email = email_address(&body.email)?;
-    limited(&state, &email, &parts)?;
+    limited(&state, &email, &parts).await?;
     let account = crate::users::find_by_email(&db, &email)
         .await?
         .filter(|account| account.is_active);

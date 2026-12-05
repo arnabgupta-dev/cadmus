@@ -10,7 +10,7 @@ use cadmus::{
 };
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -690,4 +690,97 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs()
+}
+
+#[tokio::test]
+async fn copies_sharing_a_login_store_count_attempts_together() {
+    let db = common::database().await;
+    let copy = || {
+        App::new(db.clone(), auth().login_limit(3, 120))
+            .model::<note::Entity>(ModelOptions::new())
+            .login_attempt_store(cadmus::DatabaseLoginStore::new(db.clone()))
+    };
+    let first = copy();
+    first.migrate().await.unwrap();
+    create_superuser(&db, "root", PASSWORD).await.unwrap();
+    let first = first.router().unwrap();
+    let second = copy().router().unwrap();
+
+    // Two wrong passwords on one copy and one on the other use up the three attempts.
+    for app in [&first, &first, &second] {
+        assert_eq!(
+            token(app, "root", "wrong", None, None).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let reply = token(&second, "root", PASSWORD, None, None).await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!((1..=120).contains(&reply.retry_after.unwrap()));
+    assert_eq!(
+        token(&first, "root", PASSWORD, None, None).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // A login clears the count for every copy.
+    db.execute_unprepared("DELETE FROM auth_login_attempt")
+        .await
+        .unwrap();
+    assert_eq!(token(&first, "root", "wrong", None, None).await.status, 401);
+    assert_eq!(
+        token(&second, "root", PASSWORD, None, None).await.status,
+        200
+    );
+    let left = db
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT COUNT(*) FROM auth_login_attempt WHERE subject = 'account:root'",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<i64>(0)
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+struct Broken;
+
+#[async_trait::async_trait]
+impl cadmus::LoginAttemptStore for Broken {
+    async fn add(&self, _: &str, _: std::time::Duration) -> Result<(u32, u64), cadmus::AdminError> {
+        Err(cadmus::AdminError::Config("down".into()))
+    }
+    async fn forget(&self, _: &str) -> Result<(), cadmus::AdminError> {
+        Err(cadmus::AdminError::Config("down".into()))
+    }
+    async fn take_back(&self, _: &str) -> Result<(), cadmus::AdminError> {
+        Err(cadmus::AdminError::Config("down".into()))
+    }
+}
+
+#[tokio::test]
+async fn while_the_login_store_is_down_attempts_are_counted_here_or_refused() {
+    let db = common::database().await;
+    let build = |then| {
+        App::new(db.clone(), auth().login_limit(2, 120))
+            .model::<note::Entity>(ModelOptions::new())
+            .login_attempt_store(Broken)
+            .login_attempt_store_down(then)
+    };
+    let counting = build(cadmus::StoreDown::Memory);
+    counting.migrate().await.unwrap();
+    create_superuser(&db, "root", PASSWORD).await.unwrap();
+    let counting = counting.router().unwrap();
+    for expected in [401, 401, 429] {
+        assert_eq!(
+            token(&counting, "root", "wrong", None, None).await.status,
+            expected
+        );
+    }
+
+    let refusing = build(cadmus::StoreDown::Refuse).router().unwrap();
+    assert_eq!(
+        token(&refusing, "root", PASSWORD, None, None).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }

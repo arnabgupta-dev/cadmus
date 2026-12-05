@@ -735,6 +735,7 @@ pub(crate) async fn check_password(
     state
         .limiter
         .attempt(&key, address)
+        .await
         .map_err(|retry_after_secs| {
             tracing::warn!(login = %typed, ?address, "login attempts exhausted");
             AdminError::RateLimited { retry_after_secs }
@@ -809,7 +810,7 @@ pub(crate) async fn login(
         None if state.auth.totp_required => return Err(AdminError::Unauthorized),
         None => {}
     }
-    state.limiter.succeeded(&key, address);
+    state.limiter.succeeded(&key, address).await;
     // Only after both factors, so the answer says nothing to someone guessing passwords.
     if !may_use_admin(state, &user.username).await? {
         return Err(AdminError::Forbidden(
@@ -870,6 +871,7 @@ pub(crate) async fn confirm_password(
     state
         .limiter
         .attempt(username, None)
+        .await
         .map_err(|retry_after_secs| AdminError::RateLimited { retry_after_secs })?;
     let Some(user) = state.users.find(username).await? else {
         return Ok(false);
@@ -879,7 +881,7 @@ pub(crate) async fn confirm_password(
         crate::passwords::in_turn(move || crate::passwords::verify(&candidate, &hash).matches())
             .await?;
     if matches {
-        state.limiter.succeeded(username, None);
+        state.limiter.succeeded(username, None).await;
     }
     Ok(matches)
 }

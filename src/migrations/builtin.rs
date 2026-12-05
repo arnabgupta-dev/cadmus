@@ -201,6 +201,13 @@ pub(crate) fn auth() -> Vec<Migration> {
                 .column(Column::new("created_by", Type::String(None)).null())
                 .column(Column::new("used", Type::TimestampTz).null()),
         ),
+        // Added in 0.7: login attempts counted in the database (`DatabaseLoginStore`).
+        Migration::new("0006_login_attempts").create_table(
+            Table::new(crate::tables::name("auth_login_attempt"))
+                .column(Column::new("subject", Type::String(None)).primary_key())
+                .column(Column::new("attempts", Type::Integer))
+                .column(Column::new("window_end", Type::BigInteger)),
+        ),
     ]
 }
 
@@ -326,6 +333,7 @@ pub(crate) fn auth_tables() -> Result<Vec<EntityTable>, String> {
         table_of::<api_key::Entity>()?,
         table_of::<refresh_token::Entity>()?,
         table_of::<crate::signup_rules::signup_rule::Entity>()?,
+        table_of::<crate::login_store::login_attempt::Entity>()?,
     ])
 }
 

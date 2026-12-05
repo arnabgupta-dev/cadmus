@@ -1,13 +1,16 @@
 //! Slows password guessing: a bounded number of login attempts per account and per client
 //! address in a time window.
 //!
-//! The counters live in this process's memory. With several instances behind a load balancer
-//! each one counts on its own, and a restart clears them.
+//! The counters live in this process's memory unless a [`LoginAttemptStore`] is set
+//! ([`crate::App::login_attempt_store`]): then every copy of the server counts together, and
+//! this process's memory is used only while the store cannot be reached.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use crate::login_store::LoginAttemptStore;
 
 /// One address may try this many times as many logins as one account, so that people behind
 /// a shared address are not locked out by each other's typos.
@@ -51,6 +54,8 @@ pub(crate) struct LoginLimiter {
     max_attempts: u32,
     window: Duration,
     windows: Mutex<HashMap<Key, Window>>,
+    shared: Option<Arc<dyn LoginAttemptStore>>,
+    store_down: crate::StoreDown,
 }
 
 impl LoginLimiter {
@@ -59,7 +64,21 @@ impl LoginLimiter {
             max_attempts,
             window: Duration::from_secs(window_secs),
             windows: Mutex::new(HashMap::new()),
+            shared: None,
+            store_down: crate::StoreDown::Memory,
         }
+    }
+
+    /// Counts in `store`, shared by every copy of the server; `store_down` says what to do
+    /// while it fails.
+    pub(crate) fn with_store(
+        mut self,
+        store: Option<Arc<dyn LoginAttemptStore>>,
+        store_down: crate::StoreDown,
+    ) -> Self {
+        self.shared = store;
+        self.store_down = store_down;
+        self
     }
 
     /// Registers a login attempt.
@@ -69,8 +88,58 @@ impl LoginLimiter {
     ///
     /// # Errors
     /// The number of seconds to wait, if the account or the address has used up its attempts.
-    pub(crate) fn attempt(&self, username: &str, address: Option<IpAddr>) -> Result<(), u64> {
+    pub(crate) async fn attempt(&self, username: &str, address: Option<IpAddr>) -> Result<(), u64> {
+        if self.max_attempts == 0 {
+            return Ok(());
+        }
+        if let Some(store) = &self.shared {
+            match self.attempt_shared(store.as_ref(), username, address).await {
+                Ok(decision) => return decision,
+                Err(error) => match self.store_down {
+                    crate::StoreDown::Memory => tracing::warn!(
+                        %error,
+                        "the login attempt store failed; counting in this process until it answers"
+                    ),
+                    crate::StoreDown::Refuse => {
+                        tracing::warn!(%error, "the login attempt store failed; refusing logins");
+                        return Err(30);
+                    }
+                    crate::StoreDown::Allow => {
+                        tracing::warn!(%error, "the login attempt store failed; not counting");
+                        return Ok(());
+                    }
+                },
+            }
+        }
         self.attempt_at(username, address, Instant::now())
+    }
+
+    /// The store's names for the account and the address, with their limits.
+    fn shared_keys(&self, username: &str, address: Option<IpAddr>) -> Vec<(String, u32)> {
+        let mut keys = vec![(format!("account:{username}"), self.max_attempts)];
+        if let Some(address) = address {
+            keys.push((
+                format!("address:{}", counted_as(address)),
+                self.max_attempts.saturating_mul(ADDRESS_FACTOR),
+            ));
+        }
+        keys
+    }
+
+    async fn attempt_shared(
+        &self,
+        store: &dyn LoginAttemptStore,
+        username: &str,
+        address: Option<IpAddr>,
+    ) -> Result<Result<(), u64>, crate::error::AdminError> {
+        let mut wait: Option<u64> = None;
+        for (key, limit) in self.shared_keys(username, address) {
+            let (attempts, left) = store.add(&key, self.window).await?;
+            if attempts > limit {
+                wait = Some(wait.unwrap_or(0).max(left.max(1)));
+            }
+        }
+        Ok(wait.map_or(Ok(()), Err))
     }
 
     fn attempt_at(&self, username: &str, address: Option<IpAddr>, now: Instant) -> Result<(), u64> {
@@ -130,7 +199,23 @@ impl LoginLimiter {
 
     /// Forgets the attempts of an account that has just logged in, and takes this attempt off
     /// its address's count.
-    pub(crate) fn succeeded(&self, username: &str, address: Option<IpAddr>) {
+    pub(crate) async fn succeeded(&self, username: &str, address: Option<IpAddr>) {
+        if let Some(store) = &self.shared {
+            for (n, (key, _)) in self.shared_keys(username, address).into_iter().enumerate() {
+                let done = if n == 0 {
+                    store.forget(&key).await
+                } else {
+                    store.take_back(&key).await
+                };
+                if let Err(error) = done {
+                    tracing::warn!(%error, "the login attempt store failed");
+                }
+            }
+        }
+        self.succeeded_here(username, address);
+    }
+
+    fn succeeded_here(&self, username: &str, address: Option<IpAddr>) {
         let mut windows = self.lock();
         windows.remove(&Key::Account(username.to_owned()));
         if let Some(window) = address.and_then(|a| windows.get_mut(&Key::Address(counted_as(a)))) {
@@ -207,7 +292,7 @@ mod tests {
             limiter.attempt_at("ann", address(1), now).unwrap();
         }
         limiter.attempt_at("ann", address(1), now).unwrap();
-        limiter.succeeded("ann", address(1));
+        limiter.succeeded_here("ann", address(1));
         for _ in 0..3 {
             assert_eq!(limiter.attempt_at("ann", address(1), now), Ok(()));
         }
@@ -302,11 +387,11 @@ mod tests {
         assert_eq!(limiter.attempt_at("fresh", address(8), now), Ok(()));
     }
 
-    #[test]
-    fn zero_attempts_turns_it_off() {
+    #[tokio::test]
+    async fn zero_attempts_turns_it_off() {
         let limiter = LoginLimiter::new(0, 60);
         for _ in 0..1000 {
-            assert_eq!(limiter.attempt("ann", address(1)), Ok(()));
+            assert_eq!(limiter.attempt("ann", address(1)).await, Ok(()));
         }
     }
 }
