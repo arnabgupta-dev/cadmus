@@ -47,7 +47,9 @@ mod auth;
 mod columns;
 mod connections;
 mod cors;
+mod data_admin;
 mod docs;
+mod dump;
 mod encryption;
 mod error;
 mod handlers;
@@ -110,8 +112,8 @@ pub use rate_limit::{
 };
 pub use request_id::RequestId;
 pub use resource::{
-    Field, FieldKind, Filter, FilterOp, Inline, Input, LinkField, ListQuery, ModelOptions, Page,
-    Reference, Resource, Row, WriteMode,
+    Field, FieldKind, Filter, FilterOp, Inline, Input, LinkField, ListQuery, Loaded, ModelOptions,
+    Page, Reference, Resource, Row, WriteMode,
 };
 pub use seaorm::{SeaOrmResource, invalid};
 pub use settings::{NavLink, Settings, Theme, UiSettings};
@@ -124,7 +126,7 @@ pub use users::{
 };
 
 /// Template names and their built-in sources.
-const TEMPLATES: [(&str, &str); 23] = [
+const TEMPLATES: [(&str, &str); 24] = [
     ("base.html", include_str!("../templates/base.html")),
     ("login.html", include_str!("../templates/login.html")),
     ("index.html", include_str!("../templates/index.html")),
@@ -149,6 +151,7 @@ const TEMPLATES: [(&str, &str); 23] = [
     ),
     ("api_keys.html", include_str!("../templates/api_keys.html")),
     ("jobs.html", include_str!("../templates/jobs.html")),
+    ("data.html", include_str!("../templates/data.html")),
     ("job.html", include_str!("../templates/job.html")),
     ("audit.html", include_str!("../templates/audit.html")),
     (
@@ -219,6 +222,8 @@ pub(crate) struct AdminState {
     pub(crate) jobs: Option<jobs::Jobs>,
     /// Where the audit log is read from; `None` when it is off.
     pub(crate) audit: Option<sea_orm::DatabaseConnection>,
+    /// The project's database, when the Data page is on.
+    pub(crate) data: Option<sea_orm::DatabaseConnection>,
     /// The keys of encrypted fields, for [`FieldCipher`] in routes of the app's own.
     pub(crate) cipher: encryption::Shared,
     /// The project's own admin pages.
@@ -326,6 +331,9 @@ impl Admin {
         if self.state.audit.is_some() {
             router = router.merge(audit_admin::router(Arc::clone(&self.state)));
         }
+        if self.state.data.is_some() {
+            router = router.merge(data_admin::router(Arc::clone(&self.state)));
+        }
         if !self.state.pages.is_empty() {
             router = router.merge(handlers::pages::router(Arc::clone(&self.state)));
         }
@@ -360,6 +368,7 @@ pub struct AdminBuilder {
     authenticate: Option<auth::AuthenticateFn>,
     jobs: Option<jobs::Jobs>,
     audit: Option<sea_orm::DatabaseConnection>,
+    data: Option<sea_orm::DatabaseConnection>,
     /// The app's encryption keys, as [`App`] shares them with its models.
     cipher: Option<encryption::Shared>,
     pages: Vec<pages::AdminPage>,
@@ -404,6 +413,12 @@ impl AdminBuilder {
     /// Where the audit log is read from, if it is on, as [`App`] sets it.
     pub(crate) fn audit(mut self, db: Option<sea_orm::DatabaseConnection>) -> Self {
         self.audit = db;
+        self
+    }
+
+    /// The database the Data page loads records into, if it is on, as [`App`] sets it.
+    pub(crate) fn data(mut self, db: Option<sea_orm::DatabaseConnection>) -> Self {
+        self.data = db;
         self
     }
 
@@ -635,6 +650,7 @@ impl AdminBuilder {
                 ended_logins: used::EndedLogins::default(),
                 jobs: self.jobs,
                 audit: self.audit,
+                data: self.data,
                 cipher: self.cipher.unwrap_or_default(),
                 pages: self.pages,
                 dashboard: self.dashboard,

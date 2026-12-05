@@ -176,6 +176,9 @@ pub(crate) fn render(
         // Whether to link to the Jobs page.
         shows_jobs => state.jobs.is_some()
             && session.is_some_and(|s| s.access.is_superuser()),
+        // Whether to link to the Data page.
+        shows_data => state.data.is_some() && !state.resources.is_empty()
+            && session.is_some_and(|s| s.access.is_superuser()),
         // Whether to link to the Audit log page.
         shows_audit => state.audit.is_some()
             && session.is_some_and(|s| s.access.is_superuser()),

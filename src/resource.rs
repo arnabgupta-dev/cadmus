@@ -801,6 +801,108 @@ pub trait Resource: Send + Sync {
     fn links(&self) -> Vec<LinkField> {
         Vec::new()
     }
+
+    /// Every row, for the `dump` command: each column as stored (encrypted values still
+    /// sealed, hidden fields included), and each many-to-many field as a list of ids.
+    ///
+    /// The default reads [`Resource::list`] page by page.
+    async fn dump(&self) -> Result<Vec<Row>, AdminError> {
+        const PER_PAGE: u64 = 500;
+        let mut rows = Vec::new();
+        let mut query = ListQuery::first(PER_PAGE);
+        loop {
+            let page = self.list(&query).await?;
+            let last = (page.rows.len() as u64) < PER_PAGE
+                || rows.len() as u64 + page.rows.len() as u64 >= page.total;
+            rows.extend(page.rows);
+            if last {
+                return Ok(rows);
+            }
+            query.page += 1;
+        }
+    }
+
+    /// Writes rows from [`Resource::dump`], for the `load` command: a row whose primary key
+    /// exists replaces it, the others are added with their keys. Many-to-many fields are left
+    /// for [`Resource::load_links`], once every model's rows are in. Returns how many rows
+    /// were added and how many replaced.
+    ///
+    /// `txn` is the transaction the whole load runs in. The default writes through
+    /// [`Resource::create`] and [`Resource::update`] instead, outside it, so what they check
+    /// and refuse applies.
+    async fn load(
+        &self,
+        txn: &sea_orm::DatabaseTransaction,
+        rows: &[Row],
+    ) -> Result<Loaded, AdminError> {
+        let _ = txn;
+        let links: Vec<String> = self.links().into_iter().map(|l| l.name).collect();
+        let pk = self
+            .fields()
+            .iter()
+            .find(|f| f.primary_key)
+            .map(|f| f.name.clone())
+            .ok_or_else(|| {
+                AdminError::Unsupported(format!("`{}` has no primary key to load by", self.slug()))
+            })?;
+        let mut loaded = Loaded::default();
+        for row in rows {
+            let input: Input = row
+                .iter()
+                .filter(|(name, _)| !links.contains(name))
+                .map(|(name, value)| (name.clone(), crate::dump::text(value)))
+                .collect();
+            let id = crate::dump::text(row.get(&pk).unwrap_or(&serde_json::Value::Null))
+                .unwrap_or_default();
+            if !id.is_empty() && self.get(&id).await?.is_some() {
+                self.update(&id, &input, WriteMode::Replace).await?;
+                loaded.replaced += 1;
+            } else {
+                self.create(&input).await?;
+                loaded.added += 1;
+            }
+        }
+        Ok(loaded)
+    }
+
+    /// Sets the many-to-many fields of rows written by [`Resource::load`].
+    ///
+    /// The default updates each row's links through [`Resource::update`].
+    async fn load_links(
+        &self,
+        txn: &sea_orm::DatabaseTransaction,
+        rows: &[Row],
+    ) -> Result<(), AdminError> {
+        let _ = txn;
+        let links: Vec<String> = self.links().into_iter().map(|l| l.name).collect();
+        let Some(pk) = self.fields().iter().find(|f| f.primary_key) else {
+            return Ok(());
+        };
+        if links.is_empty() {
+            return Ok(());
+        }
+        for row in rows {
+            let input: Input = row
+                .iter()
+                .filter(|(name, _)| links.contains(name))
+                .map(|(name, value)| (name.clone(), Some(value.to_string())))
+                .collect();
+            let id = crate::dump::text(row.get(&pk.name).unwrap_or(&serde_json::Value::Null));
+            if let (Some(id), false) = (id, input.is_empty()) {
+                self.update(&id, &input, WriteMode::Patch).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What [`Resource::load`] wrote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Loaded {
+    /// Rows that were not there before.
+    pub added: u64,
+    /// Rows that replaced one with the same primary key.
+    pub replaced: u64,
 }
 
 /// Turns `created_at` into `Created at`.

@@ -5,6 +5,14 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
+## 0.6 (in progress)
+
+- **Copying records between databases**: the `dump` and `load` commands, the admin's
+  **Data** page for superusers (`App::data_page(false)` turns it off) and
+  `App::dump_data`/`App::load_data`. See
+  [Copying records between databases](commands.md#copying-records-between-databases).
+  `Resource` has new methods with defaults: `dump`, `load` and `load_links`.
+
 ## 0.5
 
 - **Run `migrate`** before starting 0.5: it adds a column to `auth_refresh_token`

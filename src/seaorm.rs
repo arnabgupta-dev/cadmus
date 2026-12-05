@@ -1038,6 +1038,191 @@ where
         Ok(rewritten)
     }
 
+    async fn dump(&self) -> Result<Vec<Row>, AdminError> {
+        let mut select = self.reader();
+        if let Some(pk) = self.pk {
+            select = select.order_by_asc(self.columns[pk]);
+        }
+        let rows = select
+            .into_json()
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .filter_map(|v| match v {
+                serde_json::Value::Object(map) => Some(self.normalise(map)),
+                _ => None,
+            })
+            .collect();
+        self.with_links(rows).await
+    }
+
+    async fn load(
+        &self,
+        txn: &DatabaseTransaction,
+        rows: &[Row],
+    ) -> Result<crate::resource::Loaded, AdminError> {
+        let pk = self.pk_index()?;
+        let pk_name = self.fields[pk].name.clone();
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = crate::dump::text(row.get(&pk_name).unwrap_or(&serde_json::Value::Null))
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| AdminError::BadInput {
+                    field: pk_name.clone(),
+                    message: "a row has no primary key".into(),
+                })?;
+            ids.push(id);
+        }
+        // Which of them are there already, a few hundred at a time.
+        let mut existing = std::collections::HashSet::new();
+        for chunk in ids.chunks(500) {
+            let values: Vec<Value> = chunk
+                .iter()
+                .map(|id| parse_value(&self.types[pk], Some(id)))
+                .collect::<Result<_, _>>()
+                .map_err(|message| AdminError::BadInput {
+                    field: pk_name.clone(),
+                    message,
+                })?;
+            for found in E::find()
+                .select_only()
+                .column(self.columns[pk])
+                .filter(self.columns[pk].is_in(values))
+                .into_json()
+                .all(txn)
+                .await?
+            {
+                if let serde_json::Value::Object(map) = found {
+                    existing.insert(text_of(map.get(&pk_name)));
+                }
+            }
+        }
+        // A column pointing at this same model is set once every row is in, so a row may
+        // come before the one it points to.
+        let later: Vec<usize> = (0..self.fields.len())
+            .filter(|&i| {
+                let field = &self.fields[i];
+                i != pk
+                    && field.nullable
+                    && field
+                        .reference
+                        .as_ref()
+                        .is_some_and(|r| r.model == self.slug)
+            })
+            .collect();
+        let mut loaded = crate::resource::Loaded::default();
+        for (row, id) in rows.iter().zip(&ids) {
+            let mut model = <E::ActiveModel as ActiveModelTrait>::default();
+            for (i, field) in self.fields.iter().enumerate() {
+                let Some(json) = row.get(&field.name) else {
+                    continue;
+                };
+                let json = if later.contains(&i) {
+                    &serde_json::Value::Null
+                } else {
+                    json
+                };
+                let value =
+                    stored_value(&self.types[i], json).map_err(|message| AdminError::BadInput {
+                        field: field.name.clone(),
+                        message: format!("row {id}: {message}"),
+                    })?;
+                set_value::<E>(&mut model, self.columns[i], value, &self.types[i]).map_err(
+                    |e| AdminError::BadInput {
+                        field: field.name.clone(),
+                        message: format!("row {id}: {e}"),
+                    },
+                )?;
+            }
+            // Straight to the table: what is copied is what was stored, so save hooks, the
+            // audit log and the admin's rules are left out.
+            if existing.contains(id) {
+                E::update(model).exec(txn).await.map_err(db_error)?;
+                loaded.replaced += 1;
+            } else {
+                E::insert(model).exec(txn).await.map_err(db_error)?;
+                loaded.added += 1;
+            }
+        }
+        for (row, id) in rows.iter().zip(&ids) {
+            for &i in &later {
+                let json = row.get(&self.fields[i].name);
+                if json.is_none_or(serde_json::Value::is_null) {
+                    continue;
+                }
+                let value =
+                    stored_value(&self.types[i], json.unwrap_or_default()).map_err(|message| {
+                        AdminError::BadInput {
+                            field: self.fields[i].name.clone(),
+                            message: format!("row {id}: {message}"),
+                        }
+                    })?;
+                let (column, key) = self.pk_value(id)?;
+                E::update_many()
+                    .col_expr(self.columns[i], Expr::value(value))
+                    .filter(column.eq(key))
+                    .exec(txn)
+                    .await?;
+            }
+        }
+        // PostgreSQL hands out keys from a sequence that rows added with their own keys do
+        // not move: set it past them, or the next new row would get one of theirs.
+        if self.fields[pk].auto
+            && loaded.added > 0
+            && self.db.get_database_backend() == DbBackend::Postgres
+        {
+            let table = E::default().table_name().replace('"', "\"\"");
+            let column = pk_name.replace('"', "\"\"");
+            let sql = format!(
+                "SELECT setval(pg_get_serial_sequence('\"{t}\"', '{c}'), \
+                 (SELECT COALESCE(MAX(\"{column}\"), 0) + 1 FROM \"{table}\"), false)",
+                t = table.replace('\'', "''"),
+                c = column.replace('\'', "''"),
+            );
+            txn.execute_unprepared(&sql).await?;
+        }
+        Ok(loaded)
+    }
+
+    async fn load_links(&self, txn: &DatabaseTransaction, rows: &[Row]) -> Result<(), AdminError> {
+        if self.options.many_to_many.is_empty() {
+            return Ok(());
+        }
+        let pk = &self.fields[self.pk_index()?].name;
+        for row in rows {
+            let id = text_of(row.get(pk));
+            for many in &self.options.many_to_many {
+                let Some(value) = row.get(&many.name) else {
+                    continue;
+                };
+                let targets: Vec<String> = match value {
+                    serde_json::Value::Array(items) => {
+                        items.iter().filter_map(crate::dump::text).collect()
+                    }
+                    serde_json::Value::Null => Vec::new(),
+                    _ => {
+                        return Err(AdminError::BadInput {
+                            field: many.name.clone(),
+                            message: format!("row {id}: not a list of ids"),
+                        });
+                    }
+                };
+                let missing = many.link.missing(txn, &targets).await?;
+                if !missing.is_empty() {
+                    return Err(AdminError::BadInput {
+                        field: many.name.clone(),
+                        message: format!(
+                            "row {id}: there is no row with the id {}",
+                            missing.join(", ")
+                        ),
+                    });
+                }
+                many.link.replace(txn, &id, &targets).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn delete(&self, id: &str) -> Result<(), AdminError> {
         let (column, value) = self.pk_value(id)?;
         let txn = self.db.begin().await?;
@@ -1275,6 +1460,18 @@ fn iso_datetime(ty: &ColumnType, text: &str) -> Option<String> {
     naive_datetime(text)
         .ok()
         .map(|d| d.format("%Y-%m-%dT%H:%M:%S%.f").to_string())
+}
+
+/// Converts a value from a dump to the SeaORM value for `ty`.
+fn stored_value(ty: &ColumnType, json: &serde_json::Value) -> Result<Value, String> {
+    match (ty, json) {
+        (_, serde_json::Value::Null) => parse_value(ty, None),
+        // A JSON column holds the document itself, which may be a string.
+        (ColumnType::Json | ColumnType::JsonBinary, document) => {
+            parse_value(ty, Some(&document.to_string()))
+        }
+        (_, other) => parse_value(ty, crate::dump::text(other).as_deref()),
+    }
 }
 
 /// Converts form text to the SeaORM value for `ty`; `None` produces a typed NULL.

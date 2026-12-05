@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Data · {{ site.site_title }}{% endblock %}
+{% block crumbs %}<a href="{{ base }}/">Dashboard</a><span class="sep">/</span><span class="here">Data</span>{% endblock %}
+{% block head %}
+<style>
+.data-models { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 16px; margin: 0 0 4px; }
+.data-result { margin: 0; padding-left: 1.2em; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Data</h1>
+    <p class="sub">Copy records to another site, such as from staging to production: download them here, then load the file there.</p>
+  </div>
+</div>
+{% if error %}<div class="error" role="alert"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>{{ error }} Nothing was changed.</span></div>{% endif %}
+{% if result %}
+<div class="alert {% if checked %}info{% else %}warn{% endif %}" role="status"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><div>
+  <strong>{% if checked %}The file loads. Nothing was changed; load it to keep it.{% else %}Loaded.{% endif %}</strong>
+  <ul class="data-result">{% for line in result %}<li>{{ line }}</li>{% endfor %}</ul>
+</div></div>
+{% endif %}
+<form class="panel" method="get" action="{{ base }}/system/data/dump" style="margin-bottom:16px">
+  <div class="panel-pad">
+    <h2 class="block-heading" style="margin-top:0">Download</h2>
+    <p class="muted">Every record of the models ticked, as one JSON file. Encrypted values stay encrypted: they open only on a site with the same encryption key.</p>
+    <div class="data-models">
+      {% for m in data_models %}<div class="check-field"><input id="m-{{ m.slug }}" name="model" type="checkbox" value="{{ m.slug }}" checked><label for="m-{{ m.slug }}">{{ m.label }}</label></div>{% endfor %}
+    </div>
+  </div>
+  <div class="actions-bar"><button class="btn primary" type="submit">Download</button></div>
+</form>
+<form class="panel" method="post" action="{{ base }}/system/data/load" enctype="multipart/form-data" data-busy>
+  <input type="hidden" name="_csrf" value="{{ csrf }}">
+  <div class="panel-pad">
+    <h2 class="block-heading" style="margin-top:0">Load</h2>
+    <p class="muted">A file downloaded here. A record whose id is already here is replaced; the others are added; records the file does not have stay. All of it is loaded, or none if a record is refused. Save hooks do not run, and the audit log does not record it.</p>
+    <div class="field">
+      <label for="data-file" class="required">File</label>
+      <input id="data-file" name="file" type="file" accept="application/json,.json" required>
+    </div>
+  </div>
+  <div class="actions-bar">
+    <button class="btn" type="submit" name="mode" value="check" data-busy-text="Checking…">Check</button>
+    <button class="btn solid-danger" type="submit" name="mode" value="load" data-busy-text="Loading…">Load</button>
+  </div>
+</form>
+{% endblock %}

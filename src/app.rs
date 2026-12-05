@@ -62,6 +62,8 @@ pub struct App {
     users: Arc<dyn UserStore>,
     /// Whether `users` is still the built-in store, which the Users and Groups pages edit.
     builtin_users: bool,
+    /// Whether the admin has its Data page.
+    data_page: bool,
     resources: Vec<Arc<dyn Resource>>,
     schema: Vec<SchemaStep>,
     /// The registered models' tables, for `makemigrations`.
@@ -136,6 +138,7 @@ impl App {
         Self {
             users: Arc::new(DbUserStore::new(db.clone())),
             builtin_users: true,
+            data_page: true,
             db,
             auth,
             settings: UiSettings::default(),
@@ -718,6 +721,15 @@ impl App {
     #[must_use]
     pub fn audit_log(self) -> Self {
         self.audit.turn_on();
+        self
+    }
+
+    /// Whether the admin has its Data page (on by default), where superusers download the
+    /// records of some models as one file and load such a file, as the `dump` and `load`
+    /// commands do. Turn it off where records only ever come from the commands.
+    #[must_use]
+    pub fn data_page(mut self, enabled: bool) -> Self {
+        self.data_page = enabled;
         self
     }
 
@@ -1601,6 +1613,44 @@ impl App {
         }))
     }
 
+    /// The records of these models (all of them if `models` is empty) as a JSON document,
+    /// as the `dump` command writes it: each column as stored, encrypted values still
+    /// sealed. Models come after those their foreign keys point to. The built-in accounts
+    /// and groups are not models here, so they are never in it.
+    ///
+    /// # Errors
+    /// [`AdminError::Config`] for a name that is not a model, and [`AdminError::Db`] if the
+    /// database cannot be read.
+    pub async fn dump_data(&self, models: &[String]) -> Result<serde_json::Value, AdminError> {
+        crate::dump::dump(&self.resources, models).await
+    }
+
+    /// Writes a document made by [`App::dump_data`] (or the `dump` command), as the `load`
+    /// command does: in one transaction, a row whose primary key exists replaces it, the
+    /// others are added with their keys. Returns what was written to each model. With
+    /// `check`, everything is undone at the end.
+    ///
+    /// Rows go straight to the tables: save hooks do not run and the audit log does not
+    /// record them. Encrypted values open only with the key that sealed them, so the
+    /// database loaded into needs that key among its `encryption_keys`.
+    ///
+    /// # Errors
+    /// [`AdminError::BadInput`] if the document is not a dump or a row is refused (the field
+    /// is `model.column`), [`AdminError::Config`] for a model the app does not have.
+    pub async fn load_data(
+        &self,
+        document: &serde_json::Value,
+        check: bool,
+    ) -> Result<Vec<(String, crate::Loaded)>, AdminError> {
+        Ok(
+            crate::dump::load(&self.db, &self.resources, document, check)
+                .await?
+                .into_iter()
+                .map(|m| (m.model, m.loaded))
+                .collect(),
+        )
+    }
+
     /// The OpenAPI description of the REST API as JSON, as served at `openapi.json`. Use it
     /// to generate clients without starting the server.
     ///
@@ -1652,6 +1702,7 @@ impl App {
             .authenticate_shared(self.authenticate.clone())
             .jobs(self.job_runner())
             .audit(self.audit.is_on().then(|| self.db.clone()))
+            .data(self.data_page.then(|| self.db.clone()))
             .cipher(self.cipher.clone())
             .pages_shared(self.pages.clone(), self.dashboard.clone());
         if let Some(base) = &self.admin_base {
@@ -2162,6 +2213,9 @@ impl App {
                 if self.audit.is_on() {
                     add("GET", format!("{admin_base}/system/audit"));
                 }
+                if self.data_page && !self.resources.is_empty() {
+                    add("GET", format!("{admin_base}/system/data"));
+                }
                 if self.docs.is_enabled() {
                     add("GET", format!("{api}/docs"));
                     add("GET", format!("{api}/redoc"));
@@ -2223,6 +2277,50 @@ impl App {
                     total += rewritten;
                 }
                 println!("{total} values encrypted again; every value is now under the first key");
+                Ok(())
+            }
+            Command::Dump { models, output } => {
+                let document = self.dump_data(&models).await?;
+                let mut text = serde_json::to_string_pretty(&document)
+                    .map_err(|e| AdminError::Config(format!("cannot write the dump: {e}")))?;
+                text.push('\n');
+                match output {
+                    Some(path) => {
+                        std::fs::write(&path, text)?;
+                        let rows: usize = document["models"]
+                            .as_array()
+                            .map(|m| {
+                                m.iter()
+                                    .map(|m| m["rows"].as_array().map_or(0, Vec::len))
+                                    .sum()
+                            })
+                            .unwrap_or(0);
+                        println!("wrote {rows} rows to {}", path.display());
+                    }
+                    None => print!("{text}"),
+                }
+                Ok(())
+            }
+            Command::Load { file, check } => {
+                let text = if file.as_os_str() == "-" {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text)?;
+                    text
+                } else {
+                    std::fs::read_to_string(&file)?
+                };
+                let document: serde_json::Value =
+                    serde_json::from_str(&text).map_err(|e| AdminError::BadInput {
+                        field: "dump".into(),
+                        message: format!("not JSON: {e}"),
+                    })?;
+                let report = crate::dump::load(&self.db, &self.resources, &document, check).await?;
+                for line in crate::dump::summary(&report) {
+                    println!("{line}");
+                }
+                if check {
+                    println!("it loads; nothing was kept (--check)");
+                }
                 Ok(())
             }
         }
@@ -2663,6 +2761,24 @@ enum Command {
     /// Encrypt every encrypted field's value again with the first encryption key: after
     /// adding a key, before removing an old one, or after encrypting a column with values.
     Reencrypt,
+    /// Write the records of some models (default: all of them) as JSON, to copy them to
+    /// another database with `load`.
+    Dump {
+        /// Only these models, by URL name.
+        models: Vec<String>,
+        /// Write to this file instead of standard output.
+        #[arg(long, short)]
+        output: Option<std::path::PathBuf>,
+    },
+    /// Write the records of a file made by `dump`: rows whose primary key exists are
+    /// replaced, the others added. All or nothing.
+    Load {
+        /// The file, or `-` for standard input.
+        file: std::path::PathBuf,
+        /// Check that it loads, then undo it: nothing is kept.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 fn read_password(from_stdin: bool) -> Result<String, AdminError> {

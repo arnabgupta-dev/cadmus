@@ -282,6 +282,18 @@ Superusers also get **Users** and **Groups** in the menu, to manage accounts and
 permissions (see [Accounts and permissions](accounts.md)). Every account has its own pages,
 under the buttons by its name: two-factor login, password, and API keys.
 
+## The Data page
+
+Superusers also get **Data** in the menu, under *System*. It copies records from one site to
+another without a terminal: tick the models and **Download** a file, then on the other site
+choose the file and **Check** it (it is loaded and undone, with what it would add and
+replace) or **Load** it. It is the same file and the same rules as the `dump` and `load`
+commands; see [Copying records between databases](commands.md#copying-records-between-databases).
+Files up to 64 MB load here; larger ones load with the command.
+
+Turn the page off with `App::data_page(false)` where records should only come from the
+commands.
+
 ## Changing the look
 
 In the `admin` section of [Settings](settings.md):
