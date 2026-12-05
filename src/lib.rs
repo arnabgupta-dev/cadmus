@@ -83,6 +83,7 @@ mod policy;
 mod rate_limit;
 mod request_id;
 mod resource;
+pub mod retry;
 pub mod routing;
 mod seaorm;
 mod server;
@@ -143,6 +144,7 @@ pub use resource::{
     Field, FieldKind, Filter, FilterOp, Inline, Input, LinkField, ListQuery, Loaded, ModelOptions,
     Page, Reference, Resource, Row, WriteMode,
 };
+pub use retry::{Retry, Verdict};
 /// The `schemars` this crate documents your own routes' types with (see [`routing`]).
 pub use schemars;
 pub use seaorm::{SeaOrmResource, invalid};

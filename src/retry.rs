@@ -1,0 +1,388 @@
+//! Trying again: [`Retry`] runs an operation until it succeeds, waiting longer between
+//! attempts, for calls to other services that fail now and then (a payment provider that
+//! answers `503`, a connection that drops).
+//!
+//! ```ignore
+//! use std::time::Duration;
+//! use cadmus::retry::{Retry, Verdict};
+//!
+//! let retry = Retry::new()
+//!     .attempts(5)
+//!     .wait(Duration::from_millis(200), Duration::from_secs(5))
+//!     .within(Duration::from_secs(20));
+//!
+//! // Every error tried again:
+//! let rates = retry.run(|| fetch_rates(&client)).await?;
+//!
+//! // Or decide per error, honouring the service's Retry-After:
+//! let charge = retry
+//!     .run_if(
+//!         || provider.charge(&order),
+//!         |error: &ProviderError| match error {
+//!             ProviderError::Http { status, retry_after } => {
+//!                 Verdict::http(*status, retry_after.as_deref())
+//!             }
+//!             ProviderError::Timeout => Verdict::Retry,
+//!             ProviderError::Declined => Verdict::Stop,
+//!         },
+//!     )
+//!     .await?;
+//! ```
+
+use std::fmt::Display;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+
+/// What to do after a failed attempt, as the function given to [`Retry::run_if`] decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Try again, after the usual wait.
+    Retry,
+    /// Try again after this long (as a service's `Retry-After` asks), if the time limit
+    /// allows; the wait is kept within [`Retry::wait`]'s longest.
+    RetryAfter(Duration),
+    /// Give up: this error will not go away by trying again.
+    Stop,
+}
+
+impl Verdict {
+    /// The usual answer for an HTTP status and its `Retry-After` header: try again on
+    /// `408`, `425`, `429`, `500`, `502`, `503` and `504` (after `Retry-After`, in seconds or
+    /// as a date, if given), give up on anything else.
+    #[must_use]
+    pub fn http(status: u16, retry_after: Option<&str>) -> Self {
+        match status {
+            408 | 425 | 429 | 500 | 502 | 503 | 504 => {
+                match retry_after.and_then(parse_retry_after) {
+                    Some(wait) => Self::RetryAfter(wait),
+                    None => Self::Retry,
+                }
+            }
+            _ => Self::Stop,
+        }
+    }
+}
+
+/// A `Retry-After` header: seconds, or an HTTP date. `None` for anything else or a date
+/// that has passed.
+#[must_use]
+pub fn parse_retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let when = DateTime::parse_from_rfc2822(value).ok()?;
+    (when.with_timezone(&Utc) - Utc::now()).to_std().ok()
+}
+
+/// A failed attempt, as the function given to [`Retry::on_retry`] sees it.
+#[non_exhaustive]
+pub struct RetryEvent<'a> {
+    /// The attempt that failed: 1 for the first.
+    pub attempt: u32,
+    /// How long until the next.
+    pub wait: Duration,
+    /// What went wrong.
+    pub error: &'a dyn Display,
+}
+
+type OnRetry = Arc<dyn Fn(&RetryEvent<'_>) + Send + Sync>;
+
+/// How to try again; see the [module](self). Cheap to clone, and reusable: build one per
+/// service and use it for every call.
+#[derive(Clone)]
+pub struct Retry {
+    attempts: u32,
+    within: Option<Duration>,
+    first_wait: Duration,
+    max_wait: Duration,
+    factor: u32,
+    jitter: bool,
+    on_retry: Option<OnRetry>,
+}
+
+impl std::fmt::Debug for Retry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Retry")
+            .field("attempts", &self.attempts)
+            .field("within", &self.within)
+            .field("first_wait", &self.first_wait)
+            .field("max_wait", &self.max_wait)
+            .field("factor", &self.factor)
+            .field("jitter", &self.jitter)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Retry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Retry {
+    /// 3 attempts in all, waiting 200 ms before the second and twice as long before each
+    /// next one (at most 10 seconds), each wait shortened at random by up to half, so that
+    /// callers that failed together do not come back together. Failed attempts are logged
+    /// as warnings.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            attempts: 3,
+            within: None,
+            first_wait: Duration::from_millis(200),
+            max_wait: Duration::from_secs(10),
+            factor: 2,
+            jitter: true,
+            on_retry: None,
+        }
+    }
+
+    /// How many attempts in all, the first included (at least 1).
+    #[must_use]
+    pub fn attempts(mut self, attempts: u32) -> Self {
+        self.attempts = attempts.max(1);
+        self
+    }
+
+    /// Gives up once this long has passed since the first attempt started: no attempt starts
+    /// later, and no wait reaches past it. Together with [`Retry::attempts`], whichever
+    /// comes first.
+    #[must_use]
+    pub fn within(mut self, limit: Duration) -> Self {
+        self.within = Some(limit);
+        self
+    }
+
+    /// Waits `first` before the second attempt, twice as long before each next one, never
+    /// more than `max`.
+    #[must_use]
+    pub fn wait(mut self, first: Duration, max: Duration) -> Self {
+        self.first_wait = first;
+        self.max_wait = max.max(first);
+        self.factor = 2;
+        self
+    }
+
+    /// The same wait before every attempt.
+    #[must_use]
+    pub fn fixed(mut self, wait: Duration) -> Self {
+        self.first_wait = wait;
+        self.max_wait = wait;
+        self.factor = 1;
+        self
+    }
+
+    /// Waits exactly as long as [`Retry::wait`] says, without the random part.
+    #[must_use]
+    pub fn no_jitter(mut self) -> Self {
+        self.jitter = false;
+        self
+    }
+
+    /// Runs `hook` after each failed attempt that will be tried again, instead of the
+    /// warning logged by default: to log it your way, or count it.
+    #[must_use]
+    pub fn on_retry(mut self, hook: impl Fn(&RetryEvent<'_>) + Send + Sync + 'static) -> Self {
+        self.on_retry = Some(Arc::new(hook));
+        self
+    }
+
+    /// The wait before attempt `next` (2 or more), before the random part.
+    fn base_wait(&self, next: u32) -> Duration {
+        let steps = next.saturating_sub(2).min(30);
+        let factor = self.factor.saturating_pow(steps);
+        self.first_wait
+            .checked_mul(factor)
+            .unwrap_or(self.max_wait)
+            .min(self.max_wait)
+    }
+
+    fn wait_before(&self, next: u32, asked: Option<Duration>) -> Duration {
+        match asked {
+            Some(asked) => asked.min(self.max_wait),
+            None if self.jitter => self
+                .base_wait(next)
+                .mul_f64(1.0 - rand::random::<f64>() / 2.0),
+            None => self.base_wait(next),
+        }
+    }
+
+    fn report(&self, event: &RetryEvent<'_>) {
+        match &self.on_retry {
+            Some(hook) => hook(event),
+            None => tracing::warn!(
+                attempt = event.attempt,
+                wait_ms = event.wait.as_millis() as u64,
+                error = %event.error,
+                "attempt failed; trying again"
+            ),
+        }
+    }
+
+    /// Runs `operation` until it succeeds, trying again after every error, within the
+    /// attempts and time allowed. Returns the last error if none succeeds.
+    ///
+    /// # Errors
+    /// The last attempt's error.
+    pub async fn run<T, E, F, Fut>(&self, operation: F) -> Result<T, E>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+        E: Display,
+    {
+        self.run_if(operation, |_| Verdict::Retry).await
+    }
+
+    /// Like [`Retry::run`], with `when` deciding after each error whether to try again, and
+    /// when.
+    ///
+    /// # Errors
+    /// The last attempt's error, or the first one `when` says [`Verdict::Stop`] to.
+    pub async fn run_if<T, E, F, Fut, W>(&self, mut operation: F, mut when: W) -> Result<T, E>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+        E: Display,
+        W: FnMut(&E) -> Verdict,
+    {
+        let started = tokio::time::Instant::now();
+        let mut attempt = 1;
+        loop {
+            let error = match operation().await {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            let asked = match when(&error) {
+                Verdict::Stop => return Err(error),
+                Verdict::Retry => None,
+                Verdict::RetryAfter(wait) => Some(wait),
+            };
+            if attempt >= self.attempts {
+                return Err(error);
+            }
+            let wait = self.wait_before(attempt + 1, asked);
+            if let Some(limit) = self.within
+                && started.elapsed() + wait >= limit
+            {
+                return Err(error);
+            }
+            self.report(&RetryEvent {
+                attempt,
+                wait,
+                error: &error,
+            });
+            tokio::time::sleep(wait).await;
+            attempt += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[tokio::test]
+    async fn tries_until_it_works_within_the_attempts() {
+        let tries = AtomicU32::new(0);
+        let retry = Retry::new()
+            .attempts(4)
+            .fixed(Duration::from_millis(1))
+            .no_jitter();
+        let result: Result<u32, String> = retry
+            .run(|| async {
+                let n = tries.fetch_add(1, Ordering::SeqCst) + 1;
+                if n < 3 {
+                    Err(format!("try {n}"))
+                } else {
+                    Ok(n)
+                }
+            })
+            .await;
+        assert_eq!(result, Ok(3));
+
+        tries.store(0, Ordering::SeqCst);
+        let result: Result<u32, String> = retry
+            .run(|| async {
+                let n = tries.fetch_add(1, Ordering::SeqCst) + 1;
+                Err(format!("try {n}"))
+            })
+            .await;
+        assert_eq!(result, Err("try 4".into()));
+    }
+
+    #[tokio::test]
+    async fn stops_when_told_and_honours_the_time_limit() {
+        let tries = AtomicU32::new(0);
+        let result: Result<(), u16> = Retry::new()
+            .attempts(10)
+            .fixed(Duration::from_millis(1))
+            .run_if(
+                || async {
+                    tries.fetch_add(1, Ordering::SeqCst);
+                    Err(404)
+                },
+                |status| Verdict::http(*status, None),
+            )
+            .await;
+        assert_eq!((result, tries.load(Ordering::SeqCst)), (Err(404), 1));
+
+        // Waits of 10, 20, 40 ms...: within 50 ms there is room for three attempts.
+        tries.store(0, Ordering::SeqCst);
+        let result: Result<(), &str> = Retry::new()
+            .attempts(10)
+            .wait(Duration::from_millis(10), Duration::from_secs(60))
+            .no_jitter()
+            .within(Duration::from_millis(50))
+            .run(|| async {
+                tries.fetch_add(1, Ordering::SeqCst);
+                Err("down")
+            })
+            .await;
+        assert_eq!((result, tries.load(Ordering::SeqCst)), (Err("down"), 3));
+    }
+
+    #[test]
+    fn waits_grow_and_are_capped() {
+        let retry = Retry::new()
+            .wait(Duration::from_millis(100), Duration::from_secs(1))
+            .no_jitter();
+        let waits: Vec<u128> = (2..=7)
+            .map(|n| retry.wait_before(n, None).as_millis())
+            .collect();
+        assert_eq!(waits, [100, 200, 400, 800, 1000, 1000]);
+        assert_eq!(
+            retry.wait_before(2, Some(Duration::from_secs(30))),
+            Duration::from_secs(1),
+            "a Retry-After is kept within the longest wait"
+        );
+        let fixed = Retry::new().fixed(Duration::from_millis(50)).no_jitter();
+        assert_eq!(fixed.wait_before(5, None), Duration::from_millis(50));
+        let jittered = Retry::new().wait(Duration::from_secs(8), Duration::from_secs(8));
+        for _ in 0..100 {
+            let wait = jittered.wait_before(2, None);
+            assert!(wait > Duration::from_secs(4) && wait <= Duration::from_secs(8));
+        }
+    }
+
+    #[test]
+    fn http_statuses_and_retry_after() {
+        assert_eq!(Verdict::http(503, None), Verdict::Retry);
+        assert_eq!(
+            Verdict::http(429, Some("7")),
+            Verdict::RetryAfter(Duration::from_secs(7))
+        );
+        assert_eq!(Verdict::http(400, Some("7")), Verdict::Stop);
+        assert_eq!(Verdict::http(404, None), Verdict::Stop);
+        assert_eq!(
+            parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"),
+            None,
+            "past"
+        );
+        assert_eq!(parse_retry_after("soon"), None);
+    }
+}
