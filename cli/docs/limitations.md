@@ -5,7 +5,7 @@ order: 220
 summary: What Cadmus does not do yet, so you know before you build.
 ---
 
-Cadmus is at version 0.2. These are the gaps known today.
+Cadmus is young. These are the gaps known today, in the version these pages describe.
 
 ## Accounts and logins
 

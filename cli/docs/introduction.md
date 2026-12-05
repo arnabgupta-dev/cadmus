@@ -60,7 +60,7 @@ them in the admin or through the API, and neither sees buttons or endpoints it c
 
 ## Status
 
-Cadmus is at version 0.2. Everything described here works and is tested on all three
+Cadmus is young. Everything described here works and is tested on all three
 databases, but details may still change between versions. What is not there yet is listed
 under [Limitations](limitations.md).
 

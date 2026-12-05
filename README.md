@@ -25,7 +25,7 @@ It is built on [axum](https://docs.rs/axum) (the web server) and
 [SeaORM](https://www.sea-ql.org/SeaORM/) (the database layer), and works with SQLite,
 PostgreSQL and MySQL.
 
-**Status:** early (version 0.2). Everything described here works and is tested on all three
+**Status:** young (the latest version is on [crates.io](https://crates.io/crates/cadmus)). Everything described here works and is tested on all three
 databases, but details may still change between versions.
 
 ## Contents
