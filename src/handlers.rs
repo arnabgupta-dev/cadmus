@@ -122,6 +122,7 @@ async fn quill_css() -> Response {
 pub(crate) struct NavModel<'a> {
     slug: &'a str,
     label: &'a str,
+    singular: &'a str,
     can_view: bool,
     can_add: bool,
     can_change: bool,
@@ -134,6 +135,7 @@ impl<'a> NavModel<'a> {
         Self {
             slug,
             label: resource.label(),
+            singular: resource.singular(),
             can_view: session.can(slug, Action::View),
             can_add: session.can(slug, Action::Add),
             can_change: session.can(slug, Action::Change),
@@ -958,6 +960,19 @@ fn link_target<'a>(
 /// first text column, or else the start of the first long text), or `#id` if that is empty
 /// or there is none.
 pub(crate) fn row_label(resource: &dyn Resource, row: &Row) -> String {
+    record_name(resource, row).unwrap_or_else(|| {
+        let id = pk_name(resource).map(|pk| display(row.get(pk)));
+        format!("#{}", id.unwrap_or_default())
+    })
+}
+
+/// A record's name on its own pages: its display field, or `Book #3` if that is empty.
+pub(crate) fn record_title(resource: &dyn Resource, row: &Row, id: &str) -> String {
+    record_name(resource, row).unwrap_or_else(|| format!("{} #{id}", resource.singular()))
+}
+
+/// The display field's text for `row`, shortened to a line, if it has any.
+fn record_name(resource: &dyn Resource, row: &Row) -> Option<String> {
     label_field(resource)
         .map(|f| {
             let text = display(row.get(&f.name));
@@ -974,10 +989,6 @@ pub(crate) fn row_label(resource: &dyn Resource, row: &Row) -> String {
             }
         })
         .filter(|text| !text.trim().is_empty())
-        .unwrap_or_else(|| {
-            let id = pk_name(resource).map(|pk| display(row.get(pk)));
-            format!("#{}", id.unwrap_or_default())
-        })
 }
 
 /// The column [`row_label`] names rows by, if any.
@@ -2034,6 +2045,12 @@ async fn render_form(
             related => Value::from(Serde(related)),
             inlines => Value::from(Serde(inline_tables)),
             id => id,
+            // Its name, and whether that is its own (its display field) or `Book #3`.
+            title => id.map(|id| match row {
+                Some(row) => record_title(resource, row, id),
+                None => format!("{} #{id}", resource.singular()),
+            }),
+            named => row.is_some_and(|row| record_name(resource, row).is_some()),
             error => error,
             can_save,
             can_delete => session.can(resource.slug(), Action::Delete) && !locked,

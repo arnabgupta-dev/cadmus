@@ -79,6 +79,7 @@ pub struct SeaOrmResource<E: EntityTrait> {
     db: DatabaseConnection,
     slug: String,
     label: String,
+    singular: String,
     fields: Vec<Field>,
     /// Parallel to `fields`.
     columns: Vec<E::Column>,
@@ -153,6 +154,7 @@ impl<E: EntityTrait> SeaOrmResource<E> {
         Self {
             db,
             label: humanize(&table),
+            singular: humanize(&table),
             slug: table,
             fields,
             columns,
@@ -250,6 +252,9 @@ impl<E: EntityTrait> SeaOrmResource<E> {
     pub fn options(mut self, options: ModelOptions) -> Self {
         if let Some(label) = &options.label {
             self.label.clone_from(label);
+        }
+        if let Some(singular) = &options.singular {
+            self.singular.clone_from(singular);
         }
         for (column, values) in &options.choices {
             if let Some(field) = self.fields.iter_mut().find(|f| &f.name == column) {
@@ -685,6 +690,10 @@ where
 
     fn label(&self) -> &str {
         &self.label
+    }
+
+    fn singular(&self) -> &str {
+        &self.singular
     }
 
     fn fields(&self) -> &[Field] {

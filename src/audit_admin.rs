@@ -281,9 +281,9 @@ async fn history(
     let (entries, page, pages) = page_of(&state, db, select, query.page).await?;
     let label = row
         .as_ref()
-        .map(|row| crate::handlers::row_label(resource, row))
+        .map(|row| crate::handlers::record_title(resource, row, &id))
         .or_else(|| entries.first().map(|e| e.label.clone()))
-        .unwrap_or_else(|| format!("#{id}"));
+        .unwrap_or_else(|| format!("{} #{id}", resource.singular()));
     render(
         &state,
         "audit.html",

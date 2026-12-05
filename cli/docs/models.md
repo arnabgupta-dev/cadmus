@@ -196,7 +196,8 @@ app.model::<post::Entity>(
 | `hidden_fields([...])` | never shown or accepted, in the admin, the API or its documentation |
 | `write_only_fields([...])` | accepted but never shown or returned, such as another service's API key; see [Secrets](#secrets) |
 | `encrypted_fields([...])` | write-only text fields also stored encrypted; see [Secrets](#secrets) |
-| `display_field("email")` | the field that names a record where other models link to it (default: the first text field) |
+| `display_field("email")` | the field that names a record where other models link to it, and titles its own page (default: the first text field) |
+| `singular("Person")` | what one record is called when its display field is empty (`Person #4`) and in confirmations; defaults to the name made from the table, so `label("Posts")` still titles one record `Post #4` |
 | `per_page(n)` | rows per list page for this model |
 | `file_fields([...])` | integer fields that hold an uploaded file (set by `field:file`) |
 | `rich_text([...])` | text fields that hold formatted text, edited with a rich-text editor (set by `field:html`; see [Rich text](#rich-text)) |

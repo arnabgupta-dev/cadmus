@@ -21,6 +21,11 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   `mailgun`, `postmark`, `resend`), chosen by `mail.url`. A `Mailer` of your own for one of
   them can go. A `mail.url` that is not `smtp://` or `smtps://` now names a service; before,
   it stopped the server.
+- **A record's page is titled with its name**, its display field ("Jane Austen", with `#1`
+  beside it) rather than the model's label and number ("Authors #1"); the breadcrumb, the
+  browser tab and the delete confirmation say it too. A record without a name is called by
+  the name made from the table (`Author #1`), or by `ModelOptions::singular`, which is new.
+  `Resource` implementations of your own get a `singular()` that defaults to `label()`.
 - **`inspectdb` carries check constraints over**, as `.check(name, condition)` on each
   model's registration line.
 - **Run `migrate`** before starting 0.6: it adds the `auth_signup_rule` table (migration

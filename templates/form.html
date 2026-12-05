@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{% if id is none %}Add{% elif not can_save %}View{% else %}Edit{% endif %} · {{ model.label }} · {{ site.site_title }}{% endblock %}
+{% block title %}{% if id is none %}Add{% else %}{{ title }}{% endif %} · {{ model.label }} · {{ site.site_title }}{% endblock %}
 {% block head %}
 {# Before the styles below, which adapt it to the admin's colours. #}
 {% if rich_text %}<link rel="stylesheet" href="{{ base }}/{{ quill }}/quill.snow.css">{% endif %}
@@ -54,12 +54,12 @@ input[type=file] { padding: 8px; min-height: 44px; }
 {% endif %}
 </style>
 {% endblock %}
-{% block crumbs %}<a href="{{ base }}/">Dashboard</a><span class="sep">/</span><a href="{{ base }}/{{ model.slug }}">{{ model.label }}</a><span class="sep">/</span><span class="here">{% if id is none %}New{% else %}#{{ id }}{% endif %}</span>{% endblock %}
+{% block crumbs %}<a href="{{ base }}/">Dashboard</a><span class="sep">/</span><a href="{{ base }}/{{ model.slug }}">{{ model.label }}</a><span class="sep">/</span><span class="here">{% if id is none %}New{% elif named %}{{ title }}{% else %}#{{ id }}{% endif %}</span>{% endblock %}
 {% block content %}
 {% set locked = not can_save %}
 <div class="page-head">
   <div>
-    <h1>{% if id is none %}Add to {{ model.label }}{% else %}{{ model.label }} <span class="num">#{{ id }}</span>{% endif %}</h1>
+    <h1>{% if id is none %}Add to {{ model.label }}{% elif named %}{{ title }} <span class="num">#{{ id }}</span>{% else %}{{ model.singular }} <span class="num">#{{ id }}</span>{% endif %}</h1>
     <p class="sub">{% if id is none %}A new record.{% elif locked %}Read only.{% else %}Edit the fields and save.{% endif %}</p>
   </div>
   {% if (history and id is not none) or record_actions %}<div class="head-actions">
@@ -214,7 +214,7 @@ input[type=file] { padding: 8px; min-height: 44px; }
 <dialog id="confirm-delete" aria-labelledby="confirm-title">
   <div class="dialog-body">
     <h2 id="confirm-title">Delete this record?</h2>
-    <p class="muted">{{ model.label }} #{{ id }} will be removed for everyone. This cannot be undone.</p>
+    <p class="muted">{% if named %}{{ model.singular }} “{{ title }}”{% else %}{{ title }}{% endif %} will be removed for everyone. This cannot be undone.</p>
   </div>
   <div class="dialog-actions">
     <button class="btn ghost" type="button" data-cancel autofocus>Keep it</button>

@@ -466,3 +466,61 @@ fn inlines_are_checked_when_the_app_starts() {
     assert!(refused(Inline::new("book").fields(["missing"])).contains("no column"));
     assert!(app(Inline::new("book").via("author_id")).router().is_ok());
 }
+
+#[tokio::test]
+async fn a_record_page_is_named_after_the_record_not_the_plural_label() {
+    let (router, db, root) = setup(ModelOptions::new().singular("Volume")).await;
+    let ada = root.get(&router, "/admin/author/1").await;
+    assert_eq!(ada.status, StatusCode::OK);
+    assert!(
+        ada.body
+            .contains("<h1>Ada <span class=\"num\">#1</span></h1>"),
+        "{}",
+        ada.body
+    );
+    assert!(ada.body.contains("<title>Ada · Authors ·"));
+    assert!(ada.body.contains("<span class=\"here\">Ada</span>"));
+    assert!(ada.body.contains("Author “Ada” will be removed"));
+    assert!(!ada.body.contains("Authors #1") && !ada.body.contains("Authors <span"));
+
+    // Without a name, one record takes the name made from the table, or `singular`.
+    let mut bob: author::ActiveModel = author::Entity::find_by_id(2)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    bob.name = Set(String::new());
+    bob.update(&db).await.unwrap();
+    let bob = root.get(&router, "/admin/author/2").await;
+    assert!(
+        bob.body
+            .contains("<h1>Author <span class=\"num\">#2</span></h1>"),
+        "{}",
+        bob.body
+    );
+    assert!(bob.body.contains("Author #2 will be removed"));
+    let mut other: book::ActiveModel = book::Entity::find_by_id(3)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    other.title = Set(String::new());
+    other.update(&db).await.unwrap();
+    let other = root.get(&router, "/admin/book/3").await;
+    assert!(
+        other
+            .body
+            .contains("<h1>Volume <span class=\"num\">#3</span></h1>"),
+        "{}",
+        other.body
+    );
+    // The list keeps the plural.
+    assert!(
+        root.get(&router, "/admin/book")
+            .await
+            .body
+            .contains("<h1>Books</h1>")
+    );
+}

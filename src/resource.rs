@@ -147,6 +147,8 @@ pub struct ModelOptions {
     pub(crate) encrypted_fields: Vec<String>,
     pub(crate) per_page: Option<u64>,
     pub(crate) display_field: Option<String>,
+    /// What one record is called, when `label` names them all.
+    pub(crate) singular: Option<String>,
     pub(crate) list_filter: Vec<String>,
     pub(crate) list_columns: Vec<crate::ListColumn>,
     pub(crate) custom_filters: Vec<crate::ListFilter>,
@@ -280,10 +282,21 @@ impl ModelOptions {
         Self::default()
     }
 
-    /// Overrides the name shown in the navigation.
+    /// Overrides the name shown in the navigation and on the list page, such as `Books`.
+    /// One record keeps the name made from the table (`Book`) unless [`singular`](Self::singular)
+    /// changes it.
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// What one record is called, such as `Person` for a table named `people`: the edit page
+    /// of a record whose display field is empty is titled `Person #4`, and its confirmation
+    /// messages use it. Defaults to the name made from the table.
+    #[must_use]
+    pub fn singular(mut self, name: impl Into<String>) -> Self {
+        self.singular = Some(name.into());
         self
     }
 
@@ -754,6 +767,10 @@ pub trait Resource: Send + Sync {
     fn slug(&self) -> &str;
     /// Name shown in the UI.
     fn label(&self) -> &str;
+    /// What one record is called (default: the same as [`label`](Self::label)).
+    fn singular(&self) -> &str {
+        self.label()
+    }
     /// Column metadata, in display order.
     fn fields(&self) -> &[Field];
     /// UI options for this model.
