@@ -16,6 +16,8 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
   documents them from their handlers' arguments and return types. `App::routes` works as
   before. See [In the API documentation](custom-code.md#in-the-api-documentation). Cadmus
   now depends on `schemars` 1, re-exported as `cadmus::schemars`.
+- **`inspectdb` carries check constraints over**, as `.check(name, condition)` on each
+  model's registration line.
 - **Run `migrate`** before starting 0.6: it adds the `auth_signup_rule` table (migration
   `auth.0005_signup_rules`). Until it has run, sign-up follows the settings alone.
 - **Sign-up rules in the admin**: superusers let a domain or one invited address sign up on

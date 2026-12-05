@@ -230,3 +230,53 @@ async fn a_faked_first_migration_takes_over_the_tables_as_they_are() {
         "the data is untouched"
     );
 }
+
+#[tokio::test]
+async fn existing_checks_are_carried_over_to_the_models() {
+    let db = common::database().await;
+    let id = match db.get_database_backend() {
+        sea_orm::DbBackend::Postgres => "id SERIAL PRIMARY KEY",
+        sea_orm::DbBackend::MySql => "id INTEGER PRIMARY KEY AUTO_INCREMENT",
+        _ => "id INTEGER PRIMARY KEY AUTOINCREMENT",
+    };
+    db.execute_unprepared(&format!(
+        "CREATE TABLE seat_plan ({id}, \
+         seats INTEGER NOT NULL CONSTRAINT seats_positive CHECK (seats > 0), \
+         user_id INTEGER, org_id INTEGER, \
+         CONSTRAINT one_owner CHECK ((user_id IS NULL) <> (org_id IS NULL)))"
+    ))
+    .await
+    .unwrap();
+    let app = App::new(db.clone(), AuthConfig::new(SECRET).unwrap());
+    app.migrate().await.unwrap();
+    let dir = models_dir();
+    let written = app
+        .inspect_tables(&dir, &["seat_plan".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(written, ["seat_plan"]);
+    let registry = std::fs::read_to_string(dir.join("mod.rs")).unwrap();
+    assert!(
+        registry.contains(
+            ".model::<seat_plan::Entity>(cadmus::ModelOptions::new().label(\"Seat plan\")\n            .check("
+        ),
+        "{registry}"
+    );
+    // Each database prints the condition its own way (MySQL quotes the names).
+    let line = |name: &str| {
+        registry
+            .lines()
+            .find(|l| l.contains(&format!(".check(\"{name}\", ")))
+            .unwrap_or_else(|| panic!("no check {name} in\n{registry}"))
+            .replace('`', "")
+            .to_lowercase()
+    };
+    assert!(line("seats_positive").contains("seats > 0"), "{registry}");
+    let owner = line("one_owner");
+    assert!(
+        owner.contains("user_id is null")
+            && owner.contains("<>")
+            && owner.contains("org_id is null"),
+        "{registry}"
+    );
+}

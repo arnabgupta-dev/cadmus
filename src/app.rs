@@ -1498,9 +1498,9 @@ impl App {
             *text = text.replacen(
                 MODELS_MARKER,
                 &format!(
-                    ".model::<{}::Entity>(cadmus::ModelOptions::new().label({:?}))\n    {MODELS_MARKER}",
+                    ".model::<{}::Entity>(cadmus::ModelOptions::new(){})\n    {MODELS_MARKER}",
                     table.name,
-                    crate::inspect::label(&table.name)
+                    crate::inspect::options(table)
                 ),
                 1,
             );

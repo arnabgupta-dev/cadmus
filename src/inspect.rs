@@ -32,6 +32,8 @@ pub(crate) struct TableInfo {
     pub(crate) name: String,
     pub(crate) columns: Vec<ColumnInfo>,
     pub(crate) foreign_keys: Vec<ForeignKey>,
+    /// Its check constraints: name and condition (SQL, as the database gives it back).
+    pub(crate) checks: Vec<(String, String)>,
 }
 
 fn text(row: &QueryResult, column: &str) -> Result<String, AdminError> {
@@ -109,10 +111,23 @@ async fn table(db: &DatabaseConnection, name: &str) -> Result<TableInfo, AdminEr
                 target_column: text(&row, "to")?,
             });
         }
+        let sql = rows(
+            db,
+            format!(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = {}",
+                literal(name)
+            ),
+        )
+        .await?
+        .first()
+        .map(|row| text(row, "sql"))
+        .transpose()?
+        .unwrap_or_default();
         return Ok(TableInfo {
             name: name.to_owned(),
             columns,
             foreign_keys,
+            checks: sqlite_checks(name, &sql),
         });
     }
 
@@ -189,11 +204,164 @@ async fn table(db: &DatabaseConnection, name: &str) -> Result<TableInfo, AdminEr
             target_column: text(&row, "to_column")?,
         });
     }
+    let checks_sql = if backend == DatabaseBackend::Postgres {
+        format!(
+            "SELECT c.conname::text AS name, pg_get_constraintdef(c.oid) AS def \
+             FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid \
+             JOIN pg_namespace n ON n.oid = t.relnamespace \
+             WHERE c.contype = 'c' AND n.nspname = current_schema() AND t.relname = {table} \
+             ORDER BY c.conname"
+        )
+    } else {
+        format!(
+            "SELECT CAST(t.constraint_name AS CHAR) AS name, CAST(c.check_clause AS CHAR) AS def \
+             FROM information_schema.table_constraints t \
+             JOIN information_schema.check_constraints c \
+               ON c.constraint_schema = t.constraint_schema \
+              AND c.constraint_name = t.constraint_name \
+             WHERE t.constraint_type = 'CHECK' AND t.table_schema = {schema} \
+               AND t.table_name = {table} ORDER BY t.constraint_name"
+        )
+    };
+    let mut checks = Vec::new();
+    for row in rows(db, checks_sql).await? {
+        let definition = text(&row, "def")?;
+        checks.push((text(&row, "name")?, check_condition(&definition)));
+    }
     Ok(TableInfo {
         name: name.to_owned(),
         columns,
         foreign_keys,
+        checks,
     })
+}
+
+/// The condition of a check as PostgreSQL prints it (`CHECK ((price > 0))`) or MySQL keeps it
+/// (`(price > 0)`), without the keyword and the parentheses around the whole.
+fn check_condition(definition: &str) -> String {
+    let mut text = definition.trim();
+    if text.len() >= 5 && text[..5].eq_ignore_ascii_case("check") {
+        text = text[5..].trim_start();
+    }
+    // PostgreSQL may add `NOT VALID` after a check not yet checked against old rows.
+    if let Some(stripped) = text.strip_suffix("NOT VALID") {
+        text = stripped.trim_end();
+    }
+    while let Some(inner) = outer_parentheses(text) {
+        text = inner.trim();
+    }
+    text.to_owned()
+}
+
+/// What is inside the parentheses around the whole of `text`, if they are around all of it.
+fn outer_parentheses(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix('(')?.strip_suffix(')')?;
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    for c in inner.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '\'' | '"' | '`' => quote = Some(c),
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    // The first `(` closes before the end: `(a) AND (b)`.
+                    if depth < 0 {
+                        return None;
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    (depth == 0).then_some(inner)
+}
+
+/// The checks in a table's `CREATE TABLE` statement, as SQLite keeps it: `CHECK (...)` on a
+/// column or the table, named by `CONSTRAINT name` before it or else `<table>_check_<n>`.
+fn sqlite_checks(table: &str, sql: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut checks = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if matches!(c, '\'' | '"' | '`' | '[') {
+            let close = if c == '[' { ']' } else { c };
+            let start = i + 1;
+            i += 1;
+            while i < chars.len() && chars[i] != close {
+                i += 1;
+            }
+            words.push(chars[start..i.min(chars.len())].iter().collect());
+            i += 1;
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if word.eq_ignore_ascii_case("check") {
+                // The condition: from the next `(` to the one that closes it.
+                let Some(open) = (i..chars.len()).find(|&j| chars[j] == '(') else {
+                    break;
+                };
+                let mut depth = 0;
+                let mut quote: Option<char> = None;
+                let mut end = open;
+                for (j, &ch) in chars.iter().enumerate().skip(open) {
+                    match quote {
+                        Some(q) if ch == q => quote = None,
+                        Some(_) => {}
+                        None => match ch {
+                            '\'' | '"' | '`' => quote = Some(ch),
+                            '(' => depth += 1,
+                            ')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end = j;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        },
+                    }
+                }
+                let condition: String = chars[open + 1..end].iter().collect();
+                let n = words.len();
+                let name = if n >= 2 && words[n - 2].eq_ignore_ascii_case("constraint") {
+                    words[n - 1].clone()
+                } else {
+                    format!("{table}_check_{}", checks.len() + 1)
+                };
+                checks.push((name, check_condition(&condition)));
+                words.clear();
+                i = end + 1;
+                continue;
+            }
+            words.push(word);
+            continue;
+        }
+        if c == ',' {
+            words.clear();
+        }
+        i += 1;
+    }
+    checks
+}
+
+/// What follows `ModelOptions::new()` on the line registering `table`'s model: its label and
+/// its checks.
+pub(crate) fn options(table: &TableInfo) -> String {
+    let mut options = format!(".label({:?})", label(&table.name));
+    for (name, condition) in &table.checks {
+        let _ = write!(options, "\n            .check({name:?}, {condition:?})");
+    }
+    options
 }
 
 /// The Rust type and `#[sea_orm(...)]` attribute for a database type, or `None` for a type
@@ -419,6 +587,7 @@ mod tests {
                 target_table: "customer".into(),
                 target_column: "id".into(),
             }],
+            checks: Vec::new(),
         };
         let (code, notes) = render(&table, &["invoice".into(), "customer".into()]);
         for line in [
@@ -455,9 +624,74 @@ mod tests {
                 target_table: "elsewhere".into(),
                 target_column: "id".into(),
             }],
+            checks: Vec::new(),
         };
         let (code, notes) = render(&table, &["link".into()]);
         assert!(code.contains("pub enum Relation {}"), "{code}");
         assert_eq!(notes.len(), 2, "{notes:?}");
+    }
+
+    #[test]
+    fn check_conditions_lose_the_keyword_and_outer_parentheses() {
+        assert_eq!(check_condition("CHECK ((price > 0))"), "price > 0");
+        assert_eq!(check_condition("(`price` > 0)"), "`price` > 0");
+        assert_eq!(check_condition("CHECK ((a > 0)) NOT VALID"), "a > 0");
+        // Parentheses that are not around the whole stay.
+        assert_eq!(
+            check_condition("(a > 0) AND (b > 0)"),
+            "(a > 0) AND (b > 0)"
+        );
+        assert_eq!(
+            check_condition("CHECK ((name <> ')'::text))"),
+            "name <> ')'::text"
+        );
+    }
+
+    #[test]
+    fn sqlite_checks_are_read_from_the_table_statement() {
+        let sql = "CREATE TABLE \"invoice\" (\n\
+            id INTEGER PRIMARY KEY,\n\
+            total INTEGER NOT NULL CHECK (total >= 0),\n\
+            status VARCHAR(10) DEFAULT 'check' CONSTRAINT status_known CHECK (status IN ('open', 'paid')),\n\
+            note TEXT,\n\
+            CONSTRAINT \"note_or_total\" CHECK ((note IS NOT NULL) OR (total > 0)),\n\
+            CHECK (length(note) < 500)\n\
+        )";
+        assert_eq!(
+            sqlite_checks("invoice", sql),
+            [
+                ("invoice_check_1".to_owned(), "total >= 0".to_owned()),
+                (
+                    "status_known".to_owned(),
+                    "status IN ('open', 'paid')".to_owned()
+                ),
+                (
+                    "note_or_total".to_owned(),
+                    "(note IS NOT NULL) OR (total > 0)".to_owned()
+                ),
+                (
+                    "invoice_check_4".to_owned(),
+                    "length(note) < 500".to_owned()
+                ),
+            ]
+        );
+        assert!(sqlite_checks("t", "CREATE TABLE t (id INTEGER)").is_empty());
+    }
+
+    #[test]
+    fn checks_go_on_the_registration_line() {
+        let table = TableInfo {
+            name: "invoice".into(),
+            columns: Vec::new(),
+            foreign_keys: Vec::new(),
+            checks: vec![(
+                "total_positive".into(),
+                "total > 0 AND note <> \"x\"".into(),
+            )],
+        };
+        assert_eq!(
+            options(&table),
+            ".label(\"Invoice\")\n            .check(\"total_positive\", \"total > 0 AND note <> \\\"x\\\"\")"
+        );
     }
 }
