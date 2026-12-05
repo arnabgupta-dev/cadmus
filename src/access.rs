@@ -163,6 +163,32 @@ impl Access {
         !self.api_only
     }
 
+    /// Text that is the same for the same permissions and changes when any of them changes,
+    /// whatever order they were granted in: part of the route cache's keys.
+    pub(crate) fn fingerprint(&self) -> String {
+        use std::fmt::Write as _;
+        fn sorted(map: &HashMap<String, u8>) -> Vec<(&String, &u8)> {
+            let mut pairs: Vec<(&String, &u8)> = map.iter().filter(|(_, b)| **b != 0).collect();
+            pairs.sort();
+            pairs
+        }
+        let mut text = format!("{}{}", u8::from(self.superuser), u8::from(self.api_only));
+        for (model, bits) in sorted(&self.grants) {
+            let _ = write!(text, "|g{model}:{bits}");
+        }
+        for (model, bits) in sorted(&self.withheld) {
+            let _ = write!(text, "|w{model}:{bits}");
+        }
+        let mut custom: Vec<(&String, &BTreeSet<String>)> = self.custom.iter().collect();
+        custom.sort();
+        for (model, names) in custom {
+            for name in names {
+                let _ = write!(text, "|c{model}:{name}");
+            }
+        }
+        text
+    }
+
     /// Whether `action` on `model` is allowed.
     #[must_use]
     pub fn allows(&self, model: &str, action: Action) -> bool {
@@ -197,5 +223,33 @@ impl Access {
                 .get(model)
                 .is_some_and(|names| names.contains(name)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fingerprint_follows_the_permissions_not_their_order() {
+        let one = Access::none()
+            .grant("post", Action::View)
+            .grant("author", Action::Change)
+            .grant_permission("invoice", "settle");
+        let same = Access::none()
+            .grant_permission("invoice", "settle")
+            .grant("author", Action::Change)
+            .grant("post", Action::View);
+        assert_eq!(one.fingerprint(), same.fingerprint());
+        let more = same.clone().grant("post", Action::Delete);
+        assert_ne!(one.fingerprint(), more.fingerprint());
+        assert_ne!(one.fingerprint(), one.clone().api_only().fingerprint());
+        assert_ne!(
+            Access::none().fingerprint(),
+            Access::superuser().fingerprint()
+        );
+        let mut read_only = one.clone();
+        read_only.withhold_writes("post");
+        assert_ne!(one.fingerprint(), read_only.fingerprint());
     }
 }

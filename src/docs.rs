@@ -32,6 +32,32 @@ pub(crate) const SWAGGER_CSS: &str =
 pub(crate) const REDOC_JS: &str =
     "https://cdn.jsdelivr.net/npm/redoc@2.1.5/bundles/redoc.standalone.js";
 
+/// The digests of the pinned files above: browsers refuse a file the CDN serves if it is
+/// anything else, so a compromised CDN cannot run its own script on the site. Files hosted
+/// elsewhere ([`DocsConfig::assets`]) are loaded without one.
+const INTEGRITY: [(&str, &str); 3] = [
+    (
+        SWAGGER_JS,
+        "sha384-wmyclcVGX/WhUkdkATwhaK1X1JtiNrr2EoYJ+diV3vj4v6OC5yCeSu+yW13SYJep",
+    ),
+    (
+        SWAGGER_CSS,
+        "sha384-wxLW6kwyHktdDGr6Pv1zgm/VGJh99lfUbzSn6HNHBENZlCN7W602k9VkGdxuFvPn",
+    ),
+    (
+        REDOC_JS,
+        "sha384-0GrsyTQc9Oqd8h+b2dbc4XdR2T/DYpy0tLNNstyx+LBMUyiBbcWPbEs9aRmUcaxD",
+    ),
+];
+
+/// The digest of `url`, if it is one of the pinned files.
+fn integrity(url: &str) -> Option<&'static str> {
+    INTEGRITY
+        .iter()
+        .find(|(pinned, _)| *pinned == url)
+        .map(|(_, digest)| *digest)
+}
+
 type Extend = Arc<dyn Fn(&mut Value) + Send + Sync>;
 
 /// Settings for the API documentation. Build in code, or load with [`DocsConfig::from_env`].
@@ -403,6 +429,9 @@ async fn page(state: &AdminState, parts: &Parts, template: &str) -> Response {
             swagger_js => &docs.config.swagger_js,
             swagger_css => &docs.config.swagger_css,
             redoc_js => &docs.config.redoc_js,
+            swagger_js_integrity => integrity(&docs.config.swagger_js),
+            swagger_css_integrity => integrity(&docs.config.swagger_css),
+            redoc_js_integrity => integrity(&docs.config.redoc_js),
         })
     });
     match rendered {

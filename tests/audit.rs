@@ -606,8 +606,9 @@ async fn logins_failures_lockouts_and_logouts_are_recorded() {
         .body(Body::from(json!({ "refresh_token": refresh }).to_string()))
         .unwrap();
     assert_eq!(send(&router, request).await.status, 204);
-    // A name that matches no account, until it runs out of attempts.
-    for expected in [401, 401, 429] {
+    // A name that matches no account, until it runs out of attempts; refused again and
+    // again while the lock lasts, it is recorded once.
+    for expected in [401, 401, 429, 429, 429] {
         assert_eq!(send(&router, login("ghost", "x")).await.status, expected);
     }
 
@@ -644,6 +645,12 @@ async fn logins_failures_lockouts_and_logouts_are_recorded() {
             row("ghost", "locked_out", "api"),
         ]
     );
+    // A name longer than any account's is kept cut.
+    let long = "g".repeat(300);
+    assert_eq!(send(&router, login(&long, "x")).await.status, 401);
+    let last = entries(&db, "auth_login").await.pop().unwrap();
+    assert_eq!(last.object_id.len(), 254);
+
     let failed = &entries(&db, "auth_login").await[2];
     assert_eq!(
         changes(failed),

@@ -2,7 +2,9 @@
 //!
 //! Each login starts a *family*. Using a refresh token spends it and gives the next one in the
 //! family. Presenting a spent token again means it was copied, so the whole family is ended:
-//! whoever holds the current token has to log in again too, and the copy is useless.
+//! whoever holds the current token has to log in again too, and the copy is useless. Only
+//! within a few seconds of its being spent is it taken for a client trying again (see
+//! [`REUSE_GRACE`]).
 
 use sea_orm::sea_query::Expr;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
@@ -114,12 +116,14 @@ pub(crate) async fn start(
     password_print: &str,
     lifetime: Lifetime,
 ) -> Result<Issued, AdminError> {
-    // Tidy up this account's expired tokens while we are here.
+    // Tidy up this account's expired tokens while we are here, and now and then everyone's,
+    // for the logins nobody came back to.
     refresh_token::Entity::delete_many()
         .filter(refresh_token::Column::UserId.eq(user_id))
         .filter(refresh_token::Column::Expires.lt(chrono::Utc::now()))
         .exec(db)
         .await?;
+    sweep(db).await;
     let family: String = rand::random::<[u8; 16]>()
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -152,6 +156,14 @@ pub(crate) async fn find(
     else {
         return Ok(None);
     };
+    if let Some(used) = found.used
+        && chrono::Utc::now() - used < REUSE_GRACE
+        && found.expires > chrono::Utc::now()
+    {
+        // The same token again moments after it was spent: a client trying again after an
+        // answer that never reached it, or two tabs refreshing at once, rather than a thief.
+        return Ok(Some(found));
+    }
     if found.used.is_some() {
         tracing::warn!(
             user_id = found.user_id,
@@ -166,24 +178,39 @@ pub(crate) async fn find(
     Ok(Some(found))
 }
 
-/// Spends `current` and returns the next token of its family, or `None` if it was spent
-/// meanwhile (two refreshes racing with one token): that counts as reuse and ends the family.
-/// `None` too, ending the family, once the login has lasted as long as it may.
+/// Spends `current` and returns the next token of its family; `None`, ending the family,
+/// once the login has lasted as long as it may.
+///
+/// A token spent moments ago ([`REUSE_GRACE`], see [`find`]), or meanwhile by a request
+/// racing this one, is a client trying again: the token it was swapped for is replaced by
+/// the new one, so that the login keeps a single token in use.
 pub(crate) async fn rotate(
     db: &DatabaseConnection,
     current: &refresh_token::Model,
     lifetime: Lifetime,
 ) -> Result<Option<Issued>, AdminError> {
-    let spent = refresh_token::Entity::update_many()
-        .col_expr(refresh_token::Column::Used, Expr::value(chrono::Utc::now()))
-        .filter(refresh_token::Column::Id.eq(current.id))
-        .filter(refresh_token::Column::Used.is_null())
+    let spent = current.used.is_none()
+        && refresh_token::Entity::update_many()
+            .col_expr(refresh_token::Column::Used, Expr::value(chrono::Utc::now()))
+            .filter(refresh_token::Column::Id.eq(current.id))
+            .filter(refresh_token::Column::Used.is_null())
+            .exec(db)
+            .await?
+            .rows_affected
+            == 1;
+    if !spent {
+        refresh_token::Entity::delete_many()
+            .filter(refresh_token::Column::Family.eq(&current.family))
+            .filter(refresh_token::Column::Used.is_null())
+            .exec(db)
+            .await?;
+    }
+    // Spent tokens are kept until they expire, to notice one used again; then they go.
+    refresh_token::Entity::delete_many()
+        .filter(refresh_token::Column::Family.eq(&current.family))
+        .filter(refresh_token::Column::Expires.lt(chrono::Utc::now()))
         .exec(db)
         .await?;
-    if spent.rows_affected != 1 {
-        end_family(db, &current.family).await?;
-        return Ok(None);
-    }
     // Logins from before 0.5 did not record when they started: they count from now.
     let started = current.started.unwrap_or_else(chrono::Utc::now);
     let next = insert(
@@ -199,6 +226,39 @@ pub(crate) async fn rotate(
         end_family(db, &current.family).await?;
     }
     Ok(next)
+}
+
+/// How soon after a refresh token was spent it may be sent again as a retry.
+pub(crate) const REUSE_GRACE: chrono::Duration = chrono::Duration::seconds(15);
+
+/// How often expired refresh tokens of every account are deleted, at most.
+const SWEEP_EVERY_SECS: i64 = 3600;
+
+/// Deletes every account's expired refresh tokens, at most once in [`SWEEP_EVERY_SECS`] in
+/// this process. A failure is logged.
+async fn sweep(db: &DatabaseConnection) {
+    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let now = chrono::Utc::now();
+    let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
+    if now.timestamp() - last < SWEEP_EVERY_SECS
+        || LAST
+            .compare_exchange(
+                last,
+                now.timestamp(),
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_err()
+    {
+        return;
+    }
+    if let Err(error) = refresh_token::Entity::delete_many()
+        .filter(refresh_token::Column::Expires.lt(now))
+        .exec(db)
+        .await
+    {
+        tracing::warn!(%error, "could not delete expired refresh tokens");
+    }
 }
 
 /// Ends every token of a family: a logout, or a login that can no longer continue.

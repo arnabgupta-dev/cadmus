@@ -314,7 +314,7 @@ impl Jobs {
         for job in self.list.iter().filter(|job| !known.contains(&job.name)) {
             let added = schedule::ActiveModel {
                 name: Set(job.name.clone()),
-                next_run: Set(whole_seconds(Utc::now())),
+                next_run: Set(whole_seconds(crate::clock::now())),
                 lease_until: Set(None),
                 lease_owner: Set(None),
                 requested_by: Set(None),
@@ -334,7 +334,7 @@ impl Jobs {
     /// Claims every job that is due, or that someone asked for, and that no server holds.
     async fn claim_due(&self) -> Result<Vec<Claim>, AdminError> {
         self.add_schedules().await?;
-        let now = Utc::now();
+        let now = crate::clock::now();
         let rows = schedule::Entity::find().all(&self.db).await?;
         let mut claims = Vec::new();
         for row in rows {
@@ -410,7 +410,7 @@ impl Jobs {
     /// gives it back.
     async fn execute(&self, claim: Claim, in_flight: Option<&InFlight>) -> Result<(), AdminError> {
         let Claim { job, requested_by } = claim;
-        let started = Utc::now();
+        let started = crate::clock::now();
         let record = run::ActiveModel {
             job: Set(job.name.clone()),
             started: Set(started),
@@ -440,21 +440,21 @@ impl Jobs {
             requested_by,
         };
         // On a task of its own, so that a panic is caught and the time limit can stop it.
-        let mut task = tokio::spawn((job.run)(context));
+        let mut task = Stopping(tokio::spawn((job.run)(context)));
         let error = match tokio::time::timeout(job.timeout, &mut task).await {
             Ok(Ok(Ok(()))) => None,
             Ok(Ok(Err(error))) => Some(error.to_string()),
             Ok(Err(join)) if join.is_panic() => Some(format!("panicked: {}", panic_text(join))),
             Ok(Err(_)) => Some("cancelled".to_owned()),
             Err(_) => {
-                task.abort();
+                task.0.abort();
                 Some(format!(
                     "took longer than its time limit ({}) and was stopped",
                     humantime(job.timeout)
                 ))
             }
         };
-        let finished = Utc::now();
+        let finished = crate::clock::now();
         let millis = (finished - started).num_milliseconds();
         crate::metrics::job_ran(&job.name, error.is_none(), millis as f64 / 1000.0);
         match &error {
@@ -524,6 +524,7 @@ impl Jobs {
     /// Runs the jobs that are due now, each to its end, and returns their names: one look
     /// of the scheduler, for tests and for running jobs from an outside scheduler.
     pub(crate) async fn run_due(&self) -> Result<Vec<String>, AdminError> {
+        crate::clock::sync(&self.db).await;
         let claims = self.claim_due().await?;
         let names = claims.iter().map(|c| c.job.name.clone()).collect();
         let runs = claims.into_iter().map(|claim| self.execute(claim, None));
@@ -541,7 +542,7 @@ impl Jobs {
             .ok_or_else(|| AdminError::NotFound(format!("job `{name}`")))?
             .clone();
         self.add_schedules().await?;
-        if !self.claim(&job, Utc::now(), None).await? {
+        if !self.claim(&job, crate::clock::now(), None).await? {
             return Err(AdminError::Conflict(format!(
                 "job `{name}` is running on another server"
             )));
@@ -606,6 +607,7 @@ impl Jobs {
         let mut jobs_looked: Option<tokio::time::Instant> = None;
         loop {
             looks = looks.wrapping_add(1);
+            crate::clock::sync(&self.db).await;
             let free = self.tasks_at_once.saturating_sub(
                 tasks_in_flight
                     .lock()
@@ -685,6 +687,9 @@ impl Jobs {
             return;
         }
         tasks.abort_all();
+        // Each stops at once, and the work it spawned with it (see `Stopping`), before the
+        // tasks and jobs are handed on.
+        while tasks.join_next().await.is_some() {}
         let cut_tasks: Vec<i64> = tasks_in_flight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -699,15 +704,37 @@ impl Jobs {
         for (id, name) in cut {
             let _ = run::Entity::update_many()
                 .col_expr(run::Column::Status, Expr::value(ABANDONED))
-                .col_expr(run::Column::Finished, Expr::value(Utc::now()))
+                .col_expr(run::Column::Finished, Expr::value(crate::clock::now()))
                 .filter(run::Column::Id.eq(id))
                 .exec(&self.db)
                 .await;
             if let Some(job) = self.find(&name) {
                 // Due at once, for the next server to look.
-                let _ = self.release(job, Some(Utc::now())).await;
+                let _ = self.release(job, Some(crate::clock::now())).await;
             }
         }
+    }
+}
+
+/// A task spawned to run a job or a task, stopped when this handle is dropped: when what
+/// awaits it is itself stopped (at the shutdown deadline), the work stops with it rather than
+/// carrying on unseen while the job or task is handed to another server.
+pub(crate) struct Stopping<T>(pub(crate) tokio::task::JoinHandle<T>);
+
+impl<T> Drop for Stopping<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl<T> std::future::Future for Stopping<T> {
+    type Output = Result<T, tokio::task::JoinError>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        std::pin::Pin::new(&mut self.get_mut().0).poll(cx)
     }
 }
 
@@ -750,6 +777,29 @@ pub(crate) fn humantime(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn work_stops_with_whatever_was_waiting_for_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&finished);
+        let outer = tokio::spawn(async move {
+            let inner = Stopping(tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                done.store(true, Ordering::SeqCst);
+            }));
+            let _ = inner.await;
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // As at the shutdown deadline: what ran the task is stopped.
+        outer.abort();
+        let _ = outer.await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "the work carried on unseen"
+        );
+    }
 
     async fn database() -> DatabaseConnection {
         let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");

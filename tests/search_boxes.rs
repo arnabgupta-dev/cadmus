@@ -455,3 +455,71 @@ async fn list_filters_and_inline_tables_offer_search_boxes_too() {
             .contains("name=\"inline.0.1.author_id\" value=\"\"")
     );
 }
+
+#[tokio::test]
+async fn a_record_cannot_be_pointed_at_one_the_account_may_not_see() {
+    let (router, db, root) = setup().await;
+    let reply = root
+        .post(
+            &router,
+            "/admin/auth/users/new",
+            &format!(
+                "username=sam&password={}&is_active=true&is_staff=true&perm=book:view&perm=book:add\
+                 &perm=book:change&perm=author:view",
+                PASSWORD.replace(' ', "+")
+            ),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let sam = Browser::login(&router, "sam").await;
+
+    // Author 7 is root's, which sam cannot see; author 2 is sam's own.
+    let refused = sam
+        .post(
+            &router,
+            "/admin/book/new",
+            "title=Emma&author_id=7&publisher_id=1",
+        )
+        .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.body
+    );
+    assert_eq!(book::Entity::find().all(&db).await.unwrap().len(), 1);
+    let added = sam
+        .post(
+            &router,
+            "/admin/book/new",
+            "title=Emma&author_id=2&publisher_id=1",
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::SEE_OTHER, "{}", added.body);
+
+    // A book already pointing to root's author keeps doing so when sam edits it, but sam
+    // cannot point it at another of root's.
+    let kept = sam
+        .post(
+            &router,
+            "/admin/book/1",
+            "title=Dune+II&author_id=7&publisher_id=1",
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::SEE_OTHER, "{}", kept.body);
+    let moved = sam
+        .post(
+            &router,
+            "/admin/book/1",
+            "title=Dune+II&author_id=8&publisher_id=1",
+        )
+        .await;
+    assert_eq!(
+        moved.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        moved.body
+    );
+    let book = book::Entity::find_by_id(1).one(&db).await.unwrap().unwrap();
+    assert_eq!((book.title.as_str(), book.author_id), ("Dune II", 7));
+}

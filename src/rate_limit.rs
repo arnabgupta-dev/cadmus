@@ -518,7 +518,13 @@ fn allowance(
         return Some((rate, format!("model:{slug}")));
     }
     if under(path, &state.base) && !under(path, &state.api_base) {
-        return limits.admin.map(|rate| (rate, "admin".to_owned()));
+        return match limits.admin {
+            Some(rate) => Some((rate, "admin".to_owned())),
+            // Staff who logged in are not limited; anyone else, such as someone trying
+            // passwords on the login page, has the allowance of callers not logged in.
+            None if caller.logged_in() => None,
+            None => Some((limits.anonymous, "admin".to_owned())),
+        };
     }
     let rate = match caller {
         Caller::Custom(_, Some(rate)) => *rate,

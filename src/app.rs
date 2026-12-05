@@ -1421,7 +1421,7 @@ impl App {
         // One `migrate` at a time, even when every copy of the server runs it at startup.
         let lock = crate::migrations::lock::MigrationLock::take(&self.db, self.migration_lock_wait)
             .await?;
-        let result = self.migrate_locked(target, fake).await;
+        let result = lock.guard(self.migrate_locked(target, fake)).await;
         lock.release().await;
         result
     }

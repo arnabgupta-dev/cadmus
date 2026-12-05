@@ -105,9 +105,10 @@ impl Policy for Desks {
         let desk = record.get("desk").and_then(|v| v.as_str()).unwrap_or_default();
         let published = record.get("published").and_then(|v| v.as_bool()).unwrap_or(false);
         Ok(match action {
-            Action::Change => desk == desk_of(user.username()),
+            // A new post as it would be saved; a changed one as it is and as it would be.
+            Action::Add | Action::Change => desk == desk_of(user.username()),
             Action::Delete => !published,
-            _ => true,
+            Action::View => true,
         })
     }
 
@@ -120,23 +121,32 @@ impl Policy for Desks {
 let app = models::register(app).policy(Desks);
 ```
 
-All three methods have defaults that keep the usual permissions, so implement only what
-you need:
+Every method has a default that keeps the usual permissions, so implement only what you
+need:
 
 - `allows(user, model, action, allowed)`: whether the account may do `action` to the model
   at all (its list, its Add button, its pages). `allowed` is what its permissions say
   (`true` for superusers); return it unchanged to keep them, or narrow or widen it. It runs
   for every model on each admin page, so it must be quick and cannot reach the database.
-- `allows_record(user, model, action, record)`: per record, for viewing, changing and
-  deleting, in the admin (forms, inline tables, bulk actions and actions of your own, which
-  count as changes) and the REST API. A record that may not be viewed answers "not found".
-  The record's page hides **Save** and **Delete** when they would be refused.
+- `allows_record(user, model, action, record)`: per record, in the admin (forms, inline
+  tables, bulk actions and actions of your own, which count as changes) and the REST API.
+  For viewing and deleting it is asked of the record as it is; for adding, of the new record
+  as it would be saved; for changing, of the record as it is, and then (see below) of the
+  record as it would be saved, so that nobody moves a post to a desk they could not have put
+  it on. A record that may not be viewed answers "not found". The record's page hides
+  **Save** and **Delete** when they would be refused.
+- `allows_change(user, model, before, after)`: whether this change may be made, once
+  `allows_record` let the account change `before`. By default it asks `allows_record` with
+  `Action::Change` of `after`. Override it for rules about the change itself: with "a
+  published post may not be changed" in `allows_record`, publishing a draft would be refused,
+  since the post as saved is published; `allows_change` can allow it by looking at `before`.
 - `scope(user, model)`: conditions added to every list of the model the account sees
   (lists, counts, search boxes, the API), so that lists show only what `allows_record` lets
   it view.
 
 A read-only API key can still only view, whatever the policy says. In routes of your own,
-`CurrentUser::can` asks the policy too, and `CurrentUser::can_record` asks about a record.
+`CurrentUser::can` asks the policy too, `CurrentUser::can_record` asks about a record, and
+`CurrentUser::can_change` about a change.
 
 ### Changes and lock-outs
 

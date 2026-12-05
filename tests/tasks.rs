@@ -185,6 +185,22 @@ async fn failed_attempts_are_retried_and_a_task_that_keeps_failing_is_kept_as_de
     );
     assert!(rows[3].error.as_deref().unwrap().starts_with("panicked"));
     assert!(rows[4].error.as_deref().unwrap().contains("time limit"));
+
+    // Done tasks go after a week, dead ones after 30 days.
+    for (name, days) in [("recovers", 8), ("never", 31), ("refused", 29)] {
+        task::Entity::update_many()
+            .col_expr(
+                task::Column::Finished,
+                sea_orm::sea_query::Expr::value(chrono::Utc::now() - chrono::Duration::days(days)),
+            )
+            .filter(task::Column::Task.eq(name))
+            .exec(&db)
+            .await
+            .unwrap();
+    }
+    app.run_due_tasks().await.unwrap();
+    let left: Vec<String> = all(&db).await.into_iter().map(|r| r.task).collect();
+    assert_eq!(left, ["refused", "panics", "hangs"]);
 }
 
 #[tokio::test]

@@ -8,9 +8,10 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{Request, StatusCode, header};
+use axum::response::IntoResponse;
 use axum::{Json, Router};
 use cadmus::routing::{ApiRoutes, get};
-use cadmus::{AdminError, ApiResult, App, AuthConfig, Cache, CacheStore, MemoryCache};
+use cadmus::{AdminError, ApiResult, App, AuthConfig, Cache, CacheStore, CurrentUser, MemoryCache};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -150,6 +151,166 @@ async fn cached_routes_answer_again_per_login() {
     assert_eq!(counter.count(), 6);
 }
 
+async fn me(user: Option<CurrentUser>, State(counter): State<Counter>) -> Json<Value> {
+    Json(json!({
+        "user": user.as_ref().map(CurrentUser::username),
+        "superuser": user.as_ref().is_some_and(CurrentUser::is_superuser),
+        "made": counter.next(),
+    }))
+}
+
+async fn tenant(
+    headers: axum::http::HeaderMap,
+    State(counter): State<Counter>,
+) -> impl IntoResponse {
+    let tenant = headers
+        .get("x-tenant")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    (
+        [(header::VARY, "X-Tenant")],
+        Json(json!({ "tenant": tenant, "made": counter.next() })),
+    )
+}
+
+async fn send(router: &Router, request: Request<Body>) -> Value {
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn get_with(path: &str, headers: &[(&str, &str)]) -> Request<Body> {
+    let mut request = Request::get(path);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    request.body(Body::empty()).unwrap()
+}
+
+async fn set_account(db: &sea_orm::DatabaseConnection, active: bool, superuser: bool) {
+    use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+    let account = cadmus::user::Entity::find()
+        .filter(cadmus::user::Column::Username.eq("root"))
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut account: cadmus::user::ActiveModel = account.into();
+    account.is_active = Set(active);
+    account.is_superuser = Set(superuser);
+    account.update(db).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_kept_for_one_caller_is_never_given_to_another() {
+    let db = common::database().await;
+    let counter = Counter::default();
+    let routes = ApiRoutes::new().route("/api/me", get(me).cached(Duration::from_secs(60)));
+    let app = App::new(db.clone(), AuthConfig::new(SECRET).unwrap())
+        .api_routes(routes.with_state(counter.clone()));
+    app.migrate().await.unwrap();
+    let app = app.router().unwrap();
+    cadmus::create_superuser(&db, "root", "a long enough password")
+        .await
+        .unwrap();
+    let key = cadmus::new_api_key(&db, "root", "script", None, false)
+        .await
+        .unwrap();
+    let as_root = [("x-api-key", key.as_str())];
+
+    let first = send(&app, get_with("/api/me", &as_root)).await;
+    assert_eq!(
+        first,
+        json!({ "user": "root", "superuser": true, "made": 1 })
+    );
+    assert_eq!(
+        send(&app, get_with("/api/me", &as_root)).await,
+        first,
+        "kept"
+    );
+
+    // Nobody, a made-up key and a made-up token are not shown root's answer.
+    for headers in [
+        vec![],
+        vec![("x-api-key", "cad_madeup")],
+        vec![("authorization", "Bearer not-a-token")],
+    ] {
+        let reply = send(&app, get_with("/api/me", &headers)).await;
+        assert_eq!(reply["user"], Value::Null, "{headers:?}");
+    }
+
+    // Fewer permissions: the kept answer is not given again.
+    set_account(&db, true, false).await;
+    let reply = send(&app, get_with("/api/me", &as_root)).await;
+    assert_eq!(
+        (reply["user"].clone(), reply["superuser"].clone()),
+        (json!("root"), json!(false))
+    );
+
+    // An account that may no longer log in is nobody, even with its key.
+    set_account(&db, false, true).await;
+    let reply = send(&app, get_with("/api/me", &as_root)).await;
+    assert_eq!(reply["user"], Value::Null);
+}
+
+#[tokio::test]
+async fn public_routes_share_one_entry_and_check_no_login() {
+    let db = common::database().await;
+    let counter = Counter::default();
+    let routes = ApiRoutes::new()
+        .route(
+            "/api/prices",
+            get(page).cached_public(Duration::from_secs(60)),
+        )
+        .route(
+            "/api/sneaky",
+            get(me).cached_public(Duration::from_secs(60)),
+        );
+    let app = App::new(db, AuthConfig::new(SECRET).unwrap())
+        .api_routes(routes.with_state(counter.clone()));
+    app.migrate().await.unwrap();
+    let app = app.router().unwrap();
+
+    for headers in [
+        vec![],
+        vec![("authorization", "Bearer whatever")],
+        vec![("cookie", "session=alice; theme=dark")],
+        vec![("x-api-key", "cad_madeup")],
+    ] {
+        let reply = send(&app, get_with("/api/prices", &headers)).await;
+        assert_eq!(reply, json!({ "made": 1 }), "{headers:?}");
+    }
+
+    // A route cached for everyone that reads who asks after all: nothing is kept.
+    let one = send(&app, get_with("/api/sneaky", &[])).await;
+    let two = send(&app, get_with("/api/sneaky", &[])).await;
+    assert_ne!(one["made"], two["made"]);
+}
+
+#[tokio::test]
+async fn answers_differ_by_the_headers_they_name_in_vary() {
+    let db = common::database().await;
+    let counter = Counter::default();
+    // A route of `App::routes`, with the layer added by hand.
+    let routes = Router::new().route(
+        "/api/tenant",
+        axum::routing::get(tenant)
+            .layer(cadmus::cache::CacheLayer::public(Duration::from_secs(60))),
+    );
+    let app =
+        App::new(db, AuthConfig::new(SECRET).unwrap()).routes(routes.with_state(counter.clone()));
+    app.migrate().await.unwrap();
+    let app = app.router().unwrap();
+
+    let a = send(&app, get_with("/api/tenant", &[("x-tenant", "a")])).await;
+    let a_again = send(&app, get_with("/api/tenant", &[("x-tenant", "a")])).await;
+    assert_eq!(a, a_again);
+    let b = send(&app, get_with("/api/tenant", &[("x-tenant", "b")])).await;
+    assert_eq!(b["tenant"], "b", "not tenant a's answer");
+}
+
 #[tokio::test]
 async fn a_store_that_is_down_is_a_miss_not_an_error() {
     let (app, counter, _) = router(Down).await;
@@ -184,6 +345,17 @@ async fn redis_keeps_values_for_every_copy() {
     assert_eq!(two.get::<Value>("shared").await, Some(json!({ "n": 1 })));
     two.delete("shared").await;
     assert_eq!(one.get::<Value>("shared").await, None);
+
+    // Bytes that are not text, as whole answers of routes are kept, read back the same.
+    let store = cadmus::RedisCache::new(&url, Duration::from_secs(2)).unwrap();
+    let bytes = vec![0_u8, 159, 146, 150, 255, b'c', b'd', b'r'];
+    let key = format!("{prefix}bytes");
+    store
+        .set(&key, bytes.clone(), Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(store.get(&key).await.unwrap(), Some(bytes));
+    store.delete(&key).await.unwrap();
 
     one.set("short", &1, Duration::from_millis(200)).await;
     tokio::time::sleep(Duration::from_millis(400)).await;

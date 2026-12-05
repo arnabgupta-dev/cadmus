@@ -51,8 +51,14 @@ const res = await fetch("/api/auth/refresh", {
 ```
 
 Each refresh token works **once**. Presenting a spent one again means it was copied, so the
-whole login ends, for whoever holds the current token too. Two tabs refreshing with the same
-token at the same moment trip this as well: refresh in one place and share the result.
+whole login ends, for whoever holds the current token too. Within 15 seconds of its use it is
+taken for a client trying again instead (an answer lost on the way, two tabs refreshing at
+the same moment): it gets a new token, which replaces the one it was swapped for, so with two
+tabs, the one that refreshed first will have to log in again. Refresh in one place and share
+the result.
+
+Spent and expired tokens are deleted once they expire: those of a login when it refreshes,
+everyone's at most once an hour when someone logs in.
 
 `POST /api/auth/logout` with `{"refresh_token"}` ends the login. A refresh token also stops
 working when the password changes, the account is deactivated or deleted, or it goes

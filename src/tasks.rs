@@ -39,6 +39,8 @@ const LEASE_GRACE: Duration = Duration::from_secs(60);
 const ERROR_CHARS: usize = 4000;
 /// How long finished tasks are kept.
 pub(crate) const KEEP_DONE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long tasks that gave up are kept, to look at and run again from the admin.
+pub(crate) const KEEP_DEAD: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 type TaskFn =
     Arc<dyn Fn(TaskContext) -> BoxFuture<'static, Result<(), AdminError>> + Send + Sync + 'static>;
@@ -278,7 +280,9 @@ where
     C: ConnectionTrait,
     T: Serialize + ?Sized,
 {
-    queue_at(db, name, payload, Utc::now()).await
+    // Not read again here: this may be the caller's transaction, which a failed read
+    // would spoil. Due times follow the last reading, or this server's clock.
+    queue_at(db, name, payload, crate::clock::now()).await
 }
 
 /// Like [`queue`], due at `at` rather than now.
@@ -307,7 +311,7 @@ where
         lease_until: Set(None),
         worker: Set(None),
         error: Set(None),
-        created: Set(Utc::now()),
+        created: Set(crate::clock::now()),
         finished: Set(None),
         ..Default::default()
     }
@@ -361,7 +365,7 @@ impl Tasks {
         if limit == 0 || self.list.is_empty() {
             return Ok(Vec::new());
         }
-        let now = Utc::now();
+        let now = crate::clock::now();
         self.recover(now).await?;
         let due = task::Entity::find()
             .filter(task::Column::Status.eq(QUEUED))
@@ -435,7 +439,7 @@ impl Tasks {
         };
         tracing::info!(task = %task.name, id = row.id, attempt, "task started");
         let started = std::time::Instant::now();
-        let mut running = tokio::spawn((task.run)(context));
+        let mut running = crate::jobs::Stopping(tokio::spawn((task.run)(context)));
         let outcome: Result<(), (String, bool)> =
             match tokio::time::timeout(task.timeout, &mut running).await {
                 Ok(Ok(Ok(()))) => Ok(()),
@@ -445,7 +449,7 @@ impl Tasks {
                 }
                 Ok(Err(_)) => Err(("cancelled".to_owned(), true)),
                 Err(_) => {
-                    running.abort();
+                    running.0.abort();
                     Err((
                         format!(
                             "took longer than its time limit ({}) and was stopped",
@@ -464,7 +468,7 @@ impl Tasks {
                     .col_expr(task::Column::Attempts, Expr::value(attempt as i32))
                     .col_expr(task::Column::LeaseUntil, Expr::value(None::<DateTime<Utc>>))
                     .col_expr(task::Column::Error, Expr::value(None::<String>))
-                    .col_expr(task::Column::Finished, Expr::value(Utc::now()))
+                    .col_expr(task::Column::Finished, Expr::value(crate::clock::now()))
                     .filter(task::Column::Id.eq(row.id))
                     .filter(task::Column::Worker.eq(self.worker.to_string()))
                     .exec(&self.db)
@@ -490,7 +494,7 @@ impl Tasks {
         retry: bool,
         cut_off: bool,
     ) -> Result<(), AdminError> {
-        let now = Utc::now();
+        let now = crate::clock::now();
         let dead = !retry || attempt >= task.attempts;
         let mut update = task::Entity::update_many()
             .col_expr(task::Column::Attempts, Expr::value(attempt as i32))
@@ -535,7 +539,7 @@ impl Tasks {
             .col_expr(task::Column::LeaseUntil, Expr::value(None::<DateTime<Utc>>))
             .col_expr(
                 task::Column::RunAt,
-                Expr::value(Utc::now().trunc_subsecs(0)),
+                Expr::value(crate::clock::now().trunc_subsecs(0)),
             )
             .filter(task::Column::Id.is_in(ids))
             .filter(task::Column::Status.eq(RUNNING))
@@ -547,22 +551,28 @@ impl Tasks {
         }
     }
 
-    /// Deletes tasks that were done more than a week ago.
+    /// Deletes tasks that were done more than a week ago, and those that gave up more than
+    /// 30 days ago.
     pub(crate) async fn prune(&self) -> Result<(), AdminError> {
-        let before = Utc::now()
-            .checked_sub_signed(chrono::Duration::from_std(KEEP_DONE).unwrap_or_default())
-            .unwrap_or_else(Utc::now);
-        task::Entity::delete_many()
-            .filter(task::Column::Status.eq(DONE))
-            .filter(task::Column::Finished.lt(before))
-            .exec(&self.db)
-            .await?;
+        let ago = |kept: Duration| {
+            crate::clock::now()
+                .checked_sub_signed(chrono::Duration::from_std(kept).unwrap_or_default())
+                .unwrap_or_else(Utc::now)
+        };
+        for (status, kept) in [(DONE, KEEP_DONE), (DEAD, KEEP_DEAD)] {
+            task::Entity::delete_many()
+                .filter(task::Column::Status.eq(status))
+                .filter(task::Column::Finished.lt(ago(kept)))
+                .exec(&self.db)
+                .await?;
+        }
         Ok(())
     }
 
     /// Runs the due tasks, each to its end, and returns how many ran: for tests and for an
     /// outside scheduler.
     pub(crate) async fn run_due(&self) -> Result<usize, AdminError> {
+        crate::clock::sync(&self.db).await;
         let mut ran = 0;
         loop {
             let claimed = self.claim(64).await?;
@@ -590,7 +600,7 @@ pub(crate) async fn retry(db: &sea_orm::DatabaseConnection, id: i64) -> Result<(
         .col_expr(task::Column::Attempts, Expr::value(0))
         .col_expr(
             task::Column::RunAt,
-            Expr::value(Utc::now().trunc_subsecs(0)),
+            Expr::value(crate::clock::now().trunc_subsecs(0)),
         )
         .col_expr(task::Column::Finished, Expr::value(None::<DateTime<Utc>>))
         .filter(task::Column::Id.eq(id))

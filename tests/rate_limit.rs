@@ -363,7 +363,7 @@ async fn turned_off_nothing_is_limited() {
 }
 
 #[tokio::test]
-async fn preflights_admin_pages_and_unknown_callers_are_not_counted() {
+async fn preflights_staff_pages_and_unknown_callers_are_not_counted() {
     let app = site(limits(), None).await;
     for _ in 0..10 {
         assert_ne!(
@@ -372,9 +372,6 @@ async fn preflights_admin_pages_and_unknown_callers_are_not_counted() {
                 .status,
             StatusCode::TOO_MANY_REQUESTS
         );
-        let page = call(&app, Method::GET, "/admin/login", "10.0.6.1").await;
-        assert_eq!(page.status, StatusCode::OK);
-        assert!(page.header("ratelimit-limit").is_none());
     }
     // The address is still untouched.
     assert_eq!(
@@ -389,7 +386,34 @@ async fn preflights_admin_pages_and_unknown_callers_are_not_counted() {
         assert_eq!(reply.status, StatusCode::OK);
     }
 
-    // Admin pages count once a limit is set for them.
+    // Staff who logged in use the admin without a limit.
+    let ann = login(&app, "ann", "10.0.6.3").await;
+    for _ in 0..10 {
+        let page = call_as(&app, "/admin/", "10.0.6.3", &ann).await;
+        assert_ne!(page.status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(page.header("ratelimit-limit").is_none());
+    }
+
+    // Anyone else, such as someone trying passwords on the login page, counts as anonymous,
+    // with a counter of its own.
+    for _ in 0..3 {
+        let page = call(&app, Method::GET, "/admin/login", "10.0.6.4").await;
+        assert_eq!(page.status, StatusCode::OK);
+    }
+    assert_eq!(
+        call(&app, Method::POST, "/admin/login", "10.0.6.4")
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        call(&app, Method::GET, "/open", "10.0.6.4")
+            .await
+            .header("ratelimit-remaining"),
+        Some("2")
+    );
+
+    // Admin pages count for everyone once a limit is set for them.
     let app = site(
         RateLimitSettings {
             admin: Some(Rate::per_minute(2)),

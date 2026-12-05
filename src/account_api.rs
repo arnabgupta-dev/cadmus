@@ -367,7 +367,7 @@ pub(crate) async fn api_key_create(
         body.read_only,
     )
     .await?;
-    tracing::info!(username = %account.username, name = body.name.trim(), "API key created, through the API");
+    tracing::info!(username = %account.username, name = %crate::auth::Typed(body.name.trim()), "API key created, through the API");
     if let Some(audit) = &state.audit {
         let details = [
             ("name", serde_json::json!(body.name.trim())),

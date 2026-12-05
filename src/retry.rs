@@ -411,14 +411,38 @@ where
                 return inner.call(request).await;
             }
             let (parts, body) = request.into_parts();
-            let Ok(bytes) = axum::body::to_bytes(body, layer.max_body).await else {
-                return Ok(crate::AdminError::custom(
-                    axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-                    "too_large",
-                    "the request body is larger than it can be",
-                )
-                .into_response());
-            };
+            // Read with a count of its own, to tell a body too large from one cut off on the
+            // way (the client went away).
+            let mut stream = body.into_data_stream();
+            let mut buffer = bytes::BytesMut::new();
+            let mut refusal = None;
+            while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
+                match chunk {
+                    Ok(chunk) if buffer.len() + chunk.len() <= layer.max_body => {
+                        buffer.extend_from_slice(&chunk);
+                    }
+                    Ok(_) => {
+                        refusal = Some((
+                            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                            "too_large",
+                            "the request body is larger than it can be",
+                        ));
+                        break;
+                    }
+                    Err(_) => {
+                        refusal = Some((
+                            axum::http::StatusCode::BAD_REQUEST,
+                            "body_unreadable",
+                            "the request body could not be read",
+                        ));
+                        break;
+                    }
+                }
+            }
+            if let Some((status, code, message)) = refusal {
+                return Ok(crate::AdminError::custom(status, code, message).into_response());
+            }
+            let bytes = buffer.freeze();
             let started = tokio::time::Instant::now();
             let mut attempt = 1;
             loop {
@@ -458,6 +482,49 @@ where
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[tokio::test]
+    async fn a_body_cut_off_is_a_bad_request_and_one_too_large_is_refused() {
+        use tower::{Layer, ServiceExt};
+        let echo = tower::service_fn(|request: Request| async move {
+            let bytes = axum::body::to_bytes(request.into_body(), usize::MAX)
+                .await
+                .unwrap_or_default();
+            Ok::<_, Infallible>(bytes.into_response())
+        });
+        let service = RetryLayer::new(Retry::new())
+            .any_method()
+            .max_body(8)
+            .layer(echo);
+        let post = |length: usize, body: Body| {
+            Request::post("/")
+                .header(axum::http::header::CONTENT_LENGTH, length)
+                .body(body)
+                .unwrap()
+        };
+
+        let whole = service
+            .clone()
+            .oneshot(post(5, Body::from("hello")))
+            .await
+            .unwrap();
+        assert_eq!(whole.status(), axum::http::StatusCode::OK);
+
+        let chunks: Vec<Result<bytes::Bytes, std::io::Error>> = vec![
+            Ok("he".into()),
+            Err(std::io::Error::other("the client went away")),
+        ];
+        let cut = Body::from_stream(futures_util::stream::iter(chunks));
+        let reply = service.clone().oneshot(post(5, cut)).await.unwrap();
+        assert_eq!(reply.status(), axum::http::StatusCode::BAD_REQUEST);
+
+        // Longer than it said it was.
+        let reply = service
+            .oneshot(post(5, Body::from("far too long")))
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+    }
 
     #[tokio::test]
     async fn tries_until_it_works_within_the_attempts() {

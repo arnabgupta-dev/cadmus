@@ -347,15 +347,17 @@ async fn code_submit(
         );
     };
     let address = state.auth.client_ip(&parts);
-    if let Err(retry_after_secs) = state.limiter.attempt(&pending.sub, address).await {
-        crate::login_log::note(
-            &state,
-            crate::login_log::Event::LockedOut,
-            &pending.sub,
-            "admin",
-        )
-        .await;
-        return too_many(&state, Mode::Code, retry_after_secs);
+    if let Err(refused) = state.limiter.attempt_noting(&pending.sub, address).await {
+        if refused.first {
+            crate::login_log::note(
+                &state,
+                crate::login_log::Event::LockedOut,
+                &pending.sub,
+                "admin",
+            )
+            .await;
+        }
+        return too_many(&state, Mode::Code, refused.retry_after);
     }
     let Some(user) = state.users.find(&pending.sub).await? else {
         return login_page_as(
@@ -409,6 +411,9 @@ struct AddressForm {
 /// The address as typed, normalised; `None` if it cannot be one.
 pub(crate) fn address(typed: &str) -> Option<String> {
     let address = typed.trim().to_lowercase();
+    if address.len() > crate::auth::LONGEST_LOGIN_NAME {
+        return None;
+    }
     let (local, domain) = address.split_once('@')?;
     (!local.is_empty() && domain.contains('.') && !address.contains(char::is_whitespace))
         .then_some(address)

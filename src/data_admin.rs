@@ -99,9 +99,7 @@ async fn download(
             message: "tick at least one model".into(),
         });
     }
-    let document = crate::dump::dump(&state.resources, &names).await?;
-    let body = serde_json::to_vec_pretty(&document)
-        .map_err(|e| AdminError::Config(format!("cannot write the dump: {e}")))?;
+    let body = crate::dump::dump_body(&state.resources, &names)?;
     let name = format!("dump-{}.json", chrono::Utc::now().format("%Y-%m-%d-%H%M%S"));
     Ok((
         [
@@ -122,6 +120,8 @@ async fn load(
     session: Session,
     mut form: Multipart,
 ) -> Result<Html<String>, AdminError> {
+    // Before a byte of the upload is read: a file of up to 64 MB is read into memory.
+    session.require_superuser()?;
     let mut csrf = None;
     let mut mode = String::new();
     let mut file = None;
@@ -138,6 +138,8 @@ async fn load(
             Some("_csrf") => csrf = Some(field.text().await.unwrap_or_default()),
             Some("mode") => mode = field.text().await.unwrap_or_default(),
             Some("file") => {
+                // The form sends its token first; without it, the file is not read.
+                session.check_csrf(csrf.as_deref())?;
                 let bytes = field
                     .bytes()
                     .await
@@ -148,7 +150,6 @@ async fn load(
         }
     }
     session.check_csrf(csrf.as_deref())?;
-    session.require_superuser()?;
     let db = database(&state)?;
     let check = mode != "load";
     let refused = |message: String| show(&state, &session, None, check, Some(message));

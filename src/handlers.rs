@@ -323,6 +323,132 @@ pub(crate) async fn check_record(
     )))
 }
 
+/// The record as it would be saved: `before` (nothing, for a new one) with `input` written
+/// over it, each value of the type rows give it, for the policy to judge.
+pub(crate) fn would_be(resource: &dyn Resource, before: Option<&Row>, input: &Input) -> Row {
+    let mut row = before.cloned().unwrap_or_default();
+    for field in resource.fields() {
+        let Some(text) = input.get(&field.name) else {
+            continue;
+        };
+        let value = match text {
+            None => serde_json::Value::Null,
+            Some(text) => {
+                let trimmed = text.trim();
+                let typed = match field.kind {
+                    FieldKind::Integer => trimmed.parse::<i64>().ok().map(serde_json::Value::from),
+                    FieldKind::Float => trimmed
+                        .parse::<f64>()
+                        .ok()
+                        .and_then(serde_json::Number::from_f64)
+                        .map(serde_json::Value::Number),
+                    FieldKind::Boolean => match trimmed.to_ascii_lowercase().as_str() {
+                        "true" | "1" | "on" | "yes" => Some(serde_json::Value::Bool(true)),
+                        "false" | "0" | "off" | "no" => Some(serde_json::Value::Bool(false)),
+                        _ => None,
+                    },
+                    FieldKind::Json => serde_json::from_str(text).ok(),
+                    _ => None,
+                };
+                typed.unwrap_or_else(|| serde_json::Value::String(text.clone()))
+            }
+        };
+        row.insert(field.name.clone(), value);
+    }
+    row
+}
+
+/// Refuses foreign keys set to records this account may not see: another account's, for a
+/// model with `owned_by`, or one the policy hides (or that does not exist). Only values that
+/// change are checked: a record already pointing somewhere keeps pointing there.
+pub(crate) async fn check_references(
+    state: &AdminState,
+    resource: &dyn Resource,
+    session: &Session,
+    input: &Input,
+    current: Option<&Row>,
+) -> Result<(), AdminError> {
+    for field in resource.fields() {
+        let Some(reference) = &field.reference else {
+            continue;
+        };
+        let Some(Some(value)) = input.get(&field.name) else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() || current.is_some_and(|row| display(row.get(&field.name)) == value) {
+            continue;
+        }
+        let Some(target) = state.resources.iter().find(|r| r.slug() == reference.model) else {
+            continue;
+        };
+        let target = target.as_ref();
+        if owner_filter(target, session).is_none() && session.policy.is_none() {
+            continue;
+        }
+        let visible = if pk_name(target) == Some(reference.column.as_str()) {
+            match owned_row(target, session, value).await {
+                Ok(_) => true,
+                Err(AdminError::NotFound(_)) => false,
+                Err(other) => return Err(other),
+            }
+        } else {
+            let mut query = ListQuery::first(1);
+            query.filters = row_filters(target, session).await?;
+            query.filters.push(Filter {
+                field: reference.column.clone(),
+                op: FilterOp::Equal,
+                value: value.to_owned(),
+            });
+            target.list(&query).await?.total > 0
+        };
+        if !visible {
+            return Err(AdminError::BadInput {
+                field: field.name.clone(),
+                message: format!("there is no {} `{value}` you can choose", target.label()),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Refuses with `403` unless the policy lets this account add a record of these values.
+pub(crate) async fn check_new(
+    resource: &dyn Resource,
+    session: &Session,
+    input: &Input,
+) -> Result<(), AdminError> {
+    if session.policy.is_none() {
+        return Ok(());
+    }
+    check_record(
+        resource,
+        session,
+        Action::Add,
+        &would_be(resource, None, input),
+    )
+    .await
+}
+
+/// Refuses with `403` unless the policy lets this account change `before` with `input`.
+pub(crate) async fn check_change(
+    resource: &dyn Resource,
+    session: &Session,
+    before: &Row,
+    input: &Input,
+) -> Result<(), AdminError> {
+    if session.policy.is_none() {
+        return Ok(());
+    }
+    let after = would_be(resource, Some(before), input);
+    if session.can_change(resource.slug(), before, &after).await? {
+        return Ok(());
+    }
+    Err(AdminError::Forbidden(
+        "you may not make this change to this record".into(),
+    ))
+}
+
 /// The row behind `id`, if this account may change or delete it: one it may see (see
 /// [`owned_row`]) that [`ModelOptions::locked_when`] has not locked.
 ///
@@ -355,6 +481,18 @@ async fn may_write(resource: &dyn Resource, session: &Session, id: &str, action:
                     .await
                     .unwrap_or(false)
         }
+        _ => false,
+    }
+}
+
+/// Whether the policy lets this account make the change `input` to the row behind `id`, for
+/// bulk changes. Rows that cannot be read may not.
+async fn may_change(resource: &dyn Resource, session: &Session, id: &str, input: &Input) -> bool {
+    if session.policy.is_none() {
+        return true;
+    }
+    match resource.get(id).await {
+        Ok(Some(row)) => check_change(resource, session, &row, input).await.is_ok(),
         _ => false,
     }
 }
@@ -579,7 +717,7 @@ async fn login_submit(
             Ok((jar.add(cookie), Redirect::to(&format!("{}/", state.base))).into_response())
         }
         Err(AdminError::Unauthorized) => {
-            tracing::warn!(username = %form.username, "admin login failed");
+            tracing::warn!(username = %auth::Typed(&form.username), "admin login failed");
             login_error(
                 &state,
                 StatusCode::UNAUTHORIZED,
@@ -2316,6 +2454,14 @@ async fn create(
     let (form, stored) = read_form(&state, &session, resource, request).await?;
     let mut input = form_input(resource, &form);
     stamp_owner(resource, &session, &mut input, true);
+    let checked = match check_new(resource, &session, &input).await {
+        Ok(()) => check_references(&state, resource, &session, &input, None).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = checked {
+        stored.discard().await;
+        return Err(error);
+    }
     // Before anything is saved: what the rows below may do.
     let plan = match inlines::plan(&state, &session, resource, None, &form).await {
         Ok(plan) => plan,
@@ -2545,6 +2691,14 @@ async fn update(
     let (form, stored) = read_form(&state, &session, resource, request).await?;
     let mut input = form_input(resource, &form);
     stamp_owner(resource, &session, &mut input, false);
+    let checked = match check_change(resource, &session, &current, &input).await {
+        Ok(()) => check_references(&state, resource, &session, &input, Some(&current)).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = checked {
+        stored.discard().await;
+        return Err(error);
+    }
     let plan = match inlines::plan(&state, &session, resource, Some(&id), &form).await {
         Ok(plan) => plan,
         Err(error) => {
@@ -2777,7 +2931,9 @@ async fn bulk(
             crate::resource::ActionKind::Set { field, value } => {
                 let input: Input = HashMap::from([(field.clone(), Some(value.clone()))]);
                 for id in &ids {
-                    if !may_write(resource, &session, id, Action::Change).await {
+                    if !may_write(resource, &session, id, Action::Change).await
+                        || !may_change(resource, &session, id, &input).await
+                    {
                         failed += 1;
                         continue;
                     }

@@ -963,8 +963,9 @@ pub struct RateLimitSettings {
     pub anonymous: Rate,
     /// For each account that is logged in, and each API key (default 600 a minute).
     pub logged_in: Rate,
-    /// For the admin's pages, per caller; `None` leaves them unlimited (default). The REST
-    /// API and your own routes always count.
+    /// For the admin's pages, per caller. `None` (the default) leaves them unlimited for
+    /// staff who logged in, while callers who have not (the login page) count as
+    /// `anonymous`. The REST API and your own routes always count.
     pub admin: Option<Rate>,
     /// Limits for some paths instead of the ones above; the first that matches is used, and
     /// each has its own counter. Models can also have one: [`crate::ModelOptions::rate_limit`].

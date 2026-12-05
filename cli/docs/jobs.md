@@ -149,7 +149,8 @@ saved: no e-mail for a sign-up that was rolled back. `queue_at` takes a time to 
   counting the attempt.
 - An attempt can be cut off and run again, so make tasks safe to run twice (check whether
   the e-mail was already sent, or pass an idempotency key to the service you call).
-- Finished tasks are kept for 7 days, dead ones until someone deletes them.
+- Finished tasks are kept for 7 days, dead ones for 30 days (or until someone deletes
+  them).
 
 `App::run_due_tasks()` runs whatever is due, each to its end, and returns how many ran: use
 it in tests.

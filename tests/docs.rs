@@ -532,6 +532,19 @@ async fn the_pages_load_the_viewers_and_point_them_at_the_document() {
         page.body
     );
     assert!(page.body.contains("swagger-ui.css") && page.body.contains("SwaggerUIBundle({"));
+    // The pinned files are checked against their digests.
+    assert!(
+        page.body.contains(
+            "integrity=\"sha384-wmyclcVGX&#x2f;WhUkdkATwhaK1X1JtiNrr2EoYJ+diV3vj4v6OC5yCeSu+yW13SYJep\" crossorigin=\"anonymous\""
+        ),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        page.body.matches("integrity=").count(),
+        2,
+        "the script and the CSS"
+    );
     assert!(
         page.body
             .contains("data-url=\"&#x2f;api&#x2f;openapi.json\"")
@@ -544,6 +557,9 @@ async fn the_pages_load_the_viewers_and_point_them_at_the_document() {
             .contains("<redoc spec-url=\"&#x2f;api&#x2f;openapi.json\">")
     );
     assert!(page.body.contains("redoc.standalone.js"));
+    assert!(page.body.contains(
+        "integrity=\"sha384-0GrsyTQc9Oqd8h+b2dbc4XdR2T&#x2f;DYpy0tLNNstyx+LBMUyiBbcWPbEs9aRmUcaxD\""
+    ));
 
     // Title, version, introduction, self-hosted viewers and extra paths can all be set.
     let docs = DocsConfig::new()
@@ -574,6 +590,9 @@ async fn the_pages_load_the_viewers_and_point_them_at_the_document() {
     assert!(
         page.body.contains("src=\"&#x2f;static&#x2f;swagger.js\"")
             && !page.body.contains("jsdelivr")
+            && !page.body.contains("integrity="),
+        "files hosted elsewhere have no digest: {}",
+        page.body
     );
     assert!(
         get(&app, "/api/redoc", None)

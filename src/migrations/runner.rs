@@ -227,6 +227,7 @@ pub(crate) async fn forward(
         if done.contains(migration.name()) {
             continue;
         }
+        crate::migrations::lock::still_held()?;
         if fake {
             record(db, app.label, migration.name()).await?;
             events.push(MigrationEvent::Faked {
@@ -262,6 +263,7 @@ pub(crate) async fn backward(
     let backend = db.get_database_backend();
     let label = app.label.to_owned();
     for i in (keep..app.migrations.len()).rev() {
+        crate::migrations::lock::still_held()?;
         let migration = &app.migrations[i];
         if !done.contains(migration.name()) {
             continue;

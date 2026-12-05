@@ -33,8 +33,10 @@ use crate::resource::{Filter, Row};
 ///         let published = row.get("published").and_then(|v| v.as_bool()).unwrap_or(false);
 ///         Ok(match action {
 ///             Action::Delete => !published,
-///             Action::Change => desk == desk_of(user.username()),
-///             _ => true,
+///             // Asked of a new post as it would be saved, and of a changed post both as it
+///             // is and as it would be: nobody moves a post to another desk either.
+///             Action::Add | Action::Change => desk == desk_of(user.username()),
+///             Action::View => true,
 ///         })
 ///     }
 /// }
@@ -55,9 +57,16 @@ pub trait Policy: Send + Sync + 'static {
         allowed
     }
 
-    /// Whether `user` may do `action` (view, change or delete) to this record of `model`,
-    /// asked only when [`Policy::allows`] said yes. A record that may not be viewed is
-    /// answered as not found, so its id is not confirmed. Default: yes.
+    /// Whether `user` may do `action` to this record of `model`, asked only when
+    /// [`Policy::allows`] said yes. A record that may not be viewed is answered as not found,
+    /// so its id is not confirmed. Default: yes.
+    ///
+    /// - [`Action::Add`]: asked of the new record as it would be saved (without the id the
+    ///   database gives it).
+    /// - [`Action::Change`]: asked of the record as it is; the change itself is then asked of
+    ///   [`Policy::allows_change`], which by default asks this again of the record as it
+    ///   would be saved.
+    /// - [`Action::View`] and [`Action::Delete`]: asked of the record as it is.
     ///
     /// # Errors
     /// Any error of yours stops the request with it.
@@ -70,6 +79,29 @@ pub trait Policy: Send + Sync + 'static {
     ) -> Result<bool, AdminError> {
         let _ = (user, model, action, record);
         Ok(true)
+    }
+
+    /// Whether `user` may make this change to a record of `model`: `before` is the record as
+    /// it is, which [`Policy::allows_record`] already let them change, and `after` the record
+    /// as it would be saved. Default: [`Policy::allows_record`] with [`Action::Change`] asked
+    /// of `after`, so that a change cannot take a record where the account could not change
+    /// it (to another desk, to another owner).
+    ///
+    /// Override it for rules about the change itself, such as "a draft may be published, but
+    /// a published post not edited", which would otherwise refuse publishing: look at
+    /// `before` for what may be changed and at `after` for where it may go.
+    ///
+    /// # Errors
+    /// Any error of yours stops the request with it.
+    async fn allows_change(
+        &self,
+        user: &CurrentUser,
+        model: &str,
+        before: &Row,
+        after: &Row,
+    ) -> Result<bool, AdminError> {
+        let _ = before;
+        self.allows_record(user, model, Action::Change, after).await
     }
 
     /// Conditions added to every list of `model` that `user` sees (the admin's list, the REST

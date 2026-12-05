@@ -563,11 +563,39 @@ fn pool(db: &sea_orm::DatabaseConnection) {
     }
 }
 
+/// The method as a label: one of the standard methods, or `other`, so that made-up methods
+/// do not make a series each.
+fn method_label(method: &axum::http::Method) -> &'static str {
+    use axum::http::Method;
+    match *method {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::PATCH => "PATCH",
+        Method::DELETE => "DELETE",
+        Method::OPTIONS => "OPTIONS",
+        Method::CONNECT => "CONNECT",
+        Method::TRACE => "TRACE",
+        _ => "other",
+    }
+}
+
+/// Takes a request off the in-flight count when dropped: also when the client goes away
+/// before the answer, and the request's future with it.
+struct InFlight(Gauge);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.add(-1.0);
+    }
+}
+
 /// Counts each request, by method, route (the route's pattern, such as `/api/note/{id}`,
 /// so ids do not make a series each) and status, and how long it took.
 pub(crate) async fn http(request: Request, next: Next) -> Response {
     let started = Instant::now();
-    let method = request.method().as_str().to_owned();
+    let method = method_label(request.method());
     let route = request
         .extensions()
         .get::<MatchedPath>()
@@ -577,20 +605,21 @@ pub(crate) async fn http(request: Request, next: Next) -> Response {
         "Requests being answered right now",
     );
     in_flight.add(1.0);
+    let guard = InFlight(in_flight);
     let response = next.run(request).await;
-    in_flight.add(-1.0);
+    drop(guard);
     let status = response.status().as_u16().to_string();
     counter(
         "http_requests_total",
         "Requests answered, by method, route and status",
     )
-    .with(&[("method", &method), ("route", &route), ("status", &status)])
+    .with(&[("method", method), ("route", &route), ("status", &status)])
     .inc();
     histogram(
         "http_request_duration_seconds",
         "Time taken to answer requests, by method and route",
     )
-    .with(&[("method", &method), ("route", &route)])
+    .with(&[("method", method), ("route", &route)])
     .observe(started.elapsed().as_secs_f64());
     response
 }

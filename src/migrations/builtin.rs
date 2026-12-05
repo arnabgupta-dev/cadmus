@@ -303,7 +303,18 @@ pub(crate) fn jobs() -> Vec<Migration> {
                     ["run_at"],
                 )),
         ),
+        // Added in 0.7.1: each server looks for due tasks every second, by status and time.
+        Migration::new("0003_task_lookup")
+            .add_index(crate::tables::name("job_task"), task_lookup()),
     ]
+}
+
+/// The index due tasks are found with.
+fn task_lookup() -> Index {
+    Index::new(
+        crate::tables::index("job_task", "status-run_at"),
+        ["status", "run_at"],
+    )
 }
 
 /// The audit log's table, used when the project turns it on.
@@ -365,7 +376,12 @@ pub(crate) fn job_tables() -> Result<Vec<EntityTable>, String> {
     Ok(vec![
         table_of::<schedule::Entity>()?,
         table_of::<run::Entity>()?,
-        table_of::<crate::tasks::task::Entity>()?,
+        {
+            // An index over two columns, which the model cannot declare.
+            let mut tasks = table_of::<crate::tasks::task::Entity>()?;
+            tasks.table.indexes.push(task_lookup());
+            tasks
+        },
     ])
 }
 

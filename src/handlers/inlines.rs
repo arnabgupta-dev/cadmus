@@ -552,6 +552,13 @@ pub(super) async fn plan<'a>(
                 session.require(child.slug(), Action::Add)?;
                 let mut input = values(None);
                 stamp_owner(child, session, &mut input, true);
+                // With the record it belongs to, where it is already saved.
+                let mut judged = input.clone();
+                if let Some(parent_id) = parent_id {
+                    judged.insert(r.fk.to_owned(), Some(parent_id.to_owned()));
+                }
+                crate::handlers::check_new(child, session, &judged).await?;
+                crate::handlers::check_references(state, child, session, &input, None).await?;
                 plan.steps.push(Step {
                     inline: plan.inlines.len(),
                     n,
@@ -593,6 +600,8 @@ pub(super) async fn plan<'a>(
             }
             crate::handlers::check_record(child, session, Action::Change, &row).await?;
             stamp_owner(child, session, &mut input, false);
+            crate::handlers::check_change(child, session, &row, &input).await?;
+            crate::handlers::check_references(state, child, session, &input, Some(&row)).await?;
             plan.steps.push(Step {
                 inline: plan.inlines.len(),
                 n,

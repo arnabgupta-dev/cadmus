@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ title }}</title>
-<link rel="stylesheet" href="{{ swagger_css }}">
+<link rel="stylesheet" href="{{ swagger_css }}"{% if swagger_css_integrity %} integrity="{{ swagger_css_integrity }}" crossorigin="anonymous"{% endif %}>
 <style>body { margin: 0; }</style>
 </head>
 <body>
 <div id="swagger-ui" data-url="{{ openapi_url }}"></div>
-<script src="{{ swagger_js }}"></script>
+<script src="{{ swagger_js }}"{% if swagger_js_integrity %} integrity="{{ swagger_js_integrity }}" crossorigin="anonymous"{% endif %}></script>
 <script>
 window.ui = SwaggerUIBundle({
   url: document.getElementById("swagger-ui").dataset.url,

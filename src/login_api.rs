@@ -234,15 +234,20 @@ pub(crate) async fn totp(
         .open::<Pending>(PENDING_PURPOSE, body.challenge.trim())
         .ok_or_else(expired)?;
     let address = state.auth.client_ip(&parts);
-    if let Err(retry_after_secs) = state.limiter.attempt(&pending.sub, address).await {
-        crate::login_log::note(
-            &state,
-            crate::login_log::Event::LockedOut,
-            &pending.sub,
-            "api",
-        )
-        .await;
-        return Err(AdminError::RateLimited { retry_after_secs }.into());
+    if let Err(refused) = state.limiter.attempt_noting(&pending.sub, address).await {
+        if refused.first {
+            crate::login_log::note(
+                &state,
+                crate::login_log::Event::LockedOut,
+                &pending.sub,
+                "api",
+            )
+            .await;
+        }
+        return Err(AdminError::RateLimited {
+            retry_after_secs: refused.retry_after,
+        }
+        .into());
     }
     let user = state.users.find(&pending.sub).await?.ok_or_else(expired)?;
     let accepted = match &user.totp_secret {

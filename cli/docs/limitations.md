@@ -86,7 +86,8 @@ Cadmus is young. These are the gaps known today, in the version these pages desc
 - Admin pages are not compressed (on purpose; see [Deploying](deploying.md#compression)).
 - Routes added with `App::routes` (rather than `App::api_routes`) are not added to the API
   documentation automatically.
-- The API documentation viewers load from a CDN rather than being bundled.
+- The API documentation viewers load from a CDN rather than being bundled (checked against
+  the digests of their pinned versions), unless you host them yourself.
 - The cache does not forget kept answers when records change: they last until they expire,
   or until your code calls `cache.delete`. When many requests miss the same key at once,
   each works the value out.

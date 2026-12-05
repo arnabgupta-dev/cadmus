@@ -49,20 +49,40 @@ let routes = ApiRoutes::new()
 For routes added with `App::routes`, use the layer:
 `get(prices).layer(cadmus::cache::CacheLayer::new(Duration::from_secs(60)))`.
 
-- Answers are kept per address, query included, and per login: a request with an
-  `Authorization` header or cookies gets entries of its own, so nobody is shown what was
-  worked out for someone else. `Accept` and `Accept-Language` count too.
+- Answers are kept per address (host, path and query) and per caller. Who sent the request
+  is checked before the cache is looked at: each account has entries of its own, which
+  change when its permissions do, and a token that was logged out, a revoked API key or an
+  account that may no longer log in is answered as nobody. Credentials (`Authorization`,
+  `X-API-Key`, cookies) count too, so each login has its own entries. A request without
+  any checks no login and is answered from the entry of everyone without them.
+- `Accept` and `Accept-Language` count, and so do the headers an answer names in `Vary`
+  (`Vary: X-Tenant` keeps the answers for each tenant apart). An answer with `Vary: *` is not
+  kept.
 - Only `200` answers are kept, of at most 1 MiB and of known length, without a
   `Set-Cookie` and not marked `Cache-Control: no-store`. Anything else is answered as usual.
-- A kept answer is not checked against the route's permissions again until it expires;
-  routes whose answer depends on more than the login and the address (a header of your
-  own, the time of day) are better served by `get_or_set` in the handler.
+- Routes whose answer depends on more than the caller, the address and those headers (the
+  time of day, a cookie of your own) are better served by `get_or_set` in the handler.
+
+### Public routes
+
+A route whose answer is the same for everyone, logged in or not, need not check anyone:
+
+```rust
+let routes = ApiRoutes::new()
+    .route("/api/prices", get(prices).cached_public(Duration::from_secs(60)));
+```
+
+(`CacheLayer::public(ttl)` for routes added with `App::routes`.) Credentials are not looked
+at, no login is checked, and everyone is answered from the same entry. Answers marked
+`Cache-Control: private` are not kept. If the handler takes `CurrentUser` after all, its
+answers are not kept either, and a warning says the route should be cached per caller.
 
 ## Where values are kept
 
 By default, in this process's memory: quick, but each copy of the server keeps its own and
-a restart clears them. At most 10,000 values are kept; beyond that, those closest to
-expiring go first.
+a restart clears them. At most 10,000 values are kept, taking at most 64 MiB together;
+beyond that, those closest to expiring go first. To change either:
+`app.cache_store(MemoryCache::new(50_000).max_bytes(256 * 1024 * 1024), "cadmus:")`.
 
 To share them between copies, keep them in Redis (or Valkey). Add the `redis` feature
 (`cadmus add redis`) and set the address:

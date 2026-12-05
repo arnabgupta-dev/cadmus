@@ -46,6 +46,17 @@ enum Key {
 struct Window {
     attempts: u32,
     started: Instant,
+    /// Whether a refusal in this window was reported as the first.
+    refused: bool,
+}
+
+/// An attempt refused for having used up the attempts of an account or an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Refused {
+    /// Seconds to wait.
+    pub(crate) retry_after: u64,
+    /// The first refusal of the window, as far as this server can tell: the one to record.
+    pub(crate) first: bool,
 }
 
 /// Counts login attempts; see the module documentation.
@@ -89,6 +100,21 @@ impl LoginLimiter {
     /// # Errors
     /// The number of seconds to wait, if the account or the address has used up its attempts.
     pub(crate) async fn attempt(&self, username: &str, address: Option<IpAddr>) -> Result<(), u64> {
+        self.attempt_noting(username, address)
+            .await
+            .map_err(|refused| refused.retry_after)
+    }
+
+    /// [`LoginLimiter::attempt`], telling the first refusal of a window from the rest, so that
+    /// a lock-out is recorded once rather than at every attempt made while it lasts.
+    ///
+    /// # Errors
+    /// The refusal, if the account or the address has used up its attempts.
+    pub(crate) async fn attempt_noting(
+        &self,
+        username: &str,
+        address: Option<IpAddr>,
+    ) -> Result<(), Refused> {
         if self.max_attempts == 0 {
             return Ok(());
         }
@@ -102,7 +128,10 @@ impl LoginLimiter {
                     ),
                     crate::StoreDown::Refuse => {
                         tracing::warn!(%error, "the login attempt store failed; refusing logins");
-                        return Err(30);
+                        return Err(Refused {
+                            retry_after: 30,
+                            first: false,
+                        });
                     }
                     crate::StoreDown::Allow => {
                         tracing::warn!(%error, "the login attempt store failed; not counting");
@@ -111,7 +140,7 @@ impl LoginLimiter {
                 },
             }
         }
-        self.attempt_at(username, address, Instant::now())
+        self.attempt_here(username, address, Instant::now())
     }
 
     /// The store's names for the account and the address, with their limits.
@@ -131,18 +160,34 @@ impl LoginLimiter {
         store: &dyn LoginAttemptStore,
         username: &str,
         address: Option<IpAddr>,
-    ) -> Result<Result<(), u64>, crate::error::AdminError> {
-        let mut wait: Option<u64> = None;
+    ) -> Result<Result<(), Refused>, crate::error::AdminError> {
+        let mut refused: Option<Refused> = None;
         for (key, limit) in self.shared_keys(username, address) {
             let (attempts, left) = store.add(&key, self.window).await?;
             if attempts > limit {
-                wait = Some(wait.unwrap_or(0).max(left.max(1)));
+                let wait = refused.map_or(0, |r| r.retry_after).max(left.max(1));
+                refused = Some(Refused {
+                    retry_after: wait,
+                    // Every attempt is counted, refused or not: the first over the limit.
+                    first: refused.is_some_and(|r| r.first) || attempts == limit + 1,
+                });
             }
         }
-        Ok(wait.map_or(Ok(()), Err))
+        Ok(refused.map_or(Ok(()), Err))
     }
 
+    #[cfg(test)]
     fn attempt_at(&self, username: &str, address: Option<IpAddr>, now: Instant) -> Result<(), u64> {
+        self.attempt_here(username, address, now)
+            .map_err(|refused| refused.retry_after)
+    }
+
+    fn attempt_here(
+        &self,
+        username: &str,
+        address: Option<IpAddr>,
+        now: Instant,
+    ) -> Result<(), Refused> {
         if self.max_attempts == 0 {
             return Ok(());
         }
@@ -159,10 +204,16 @@ impl LoginLimiter {
         ];
         // Refuse before counting, so that a locked-out caller does not extend the lock.
         for key in keys.iter().flatten() {
-            if let Some(window) = windows.get(key) {
+            let limit = self.limit(key);
+            if let Some(window) = windows.get_mut(key) {
                 let age = now.duration_since(window.started);
-                if age < self.window && window.attempts >= self.limit(key) {
-                    return Err((self.window - age).as_secs().max(1));
+                if age < self.window && window.attempts >= limit {
+                    let first = !window.refused;
+                    window.refused = true;
+                    return Err(Refused {
+                        retry_after: (self.window - age).as_secs().max(1),
+                        first,
+                    });
                 }
             }
         }
@@ -179,17 +230,22 @@ impl LoginLimiter {
                 .map(|w| self.window.saturating_sub(now.duration_since(w.started)))
                 .min()
                 .unwrap_or_default();
-            return Err(wait.as_secs().max(1));
+            return Err(Refused {
+                retry_after: wait.as_secs().max(1),
+                first: false,
+            });
         }
         for key in keys.into_iter().flatten() {
             let window = windows.entry(key).or_insert(Window {
                 attempts: 0,
                 started: now,
+                refused: false,
             });
             if now.duration_since(window.started) >= self.window {
                 *window = Window {
                     attempts: 0,
                     started: now,
+                    refused: false,
                 };
             }
             window.attempts += 1;
@@ -262,6 +318,25 @@ impl LoginLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_refusal_of_a_window_is_the_first() {
+        let limiter = LoginLimiter::new(2, 60);
+        let start = Instant::now();
+        for _ in 0..2 {
+            limiter.attempt_here("ann", None, start).unwrap();
+        }
+        let refusals: Vec<bool> = (0..3)
+            .map(|_| limiter.attempt_here("ann", None, start).unwrap_err().first)
+            .collect();
+        assert_eq!(refusals, [true, false, false]);
+        // A new window: its first refusal is reported again.
+        let later = start + Duration::from_secs(61);
+        for _ in 0..2 {
+            limiter.attempt_here("ann", None, later).unwrap();
+        }
+        assert!(limiter.attempt_here("ann", None, later).unwrap_err().first);
+    }
 
     fn address(last: u8) -> Option<IpAddr> {
         Some(IpAddr::from([10, 0, 0, last]))

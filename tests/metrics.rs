@@ -155,3 +155,66 @@ async fn scrapers_are_not_rate_limited_and_paths_are_checked() {
         assert!(refused.contains("outside the admin"), "{bad}: {refused}");
     }
 }
+
+#[tokio::test]
+async fn made_up_methods_share_one_series_and_dropped_requests_leave_the_count() {
+    let db = common::database().await;
+    let slow = Router::new().route(
+        "/slow",
+        get(|| async {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            "never"
+        }),
+    );
+    let app = app(&db)
+        .routes(slow)
+        .metrics("/metrics")
+        .metrics_token(TOKEN);
+    app.migrate().await.unwrap();
+    let router = app.router().unwrap();
+    for n in 0..20 {
+        let method = axum::http::Method::from_bytes(format!("MADEUP{n}").as_bytes()).unwrap();
+        let request = Request::builder()
+            .method(method)
+            .uri("/orders/1")
+            .header("X-Forwarded-For", "203.0.113.10")
+            .body(Body::empty())
+            .unwrap();
+        router.clone().oneshot(request).await.unwrap();
+    }
+
+    // A client that goes away before the answer.
+    let gone = tokio::spawn(
+        router
+            .clone()
+            .oneshot(Request::get("/slow").body(Body::empty()).unwrap()),
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    gone.abort();
+    let _ = gone.await;
+
+    let (_, text) = get_path(&router, "/metrics", Some(TOKEN)).await;
+    assert!(!text.contains("MADEUP"), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("http_requests_total{method=\"other\"")),
+        "{text}"
+    );
+    // Once other tests' requests are done, only the scrape itself is being answered: the
+    // request whose client went away is not counted for ever.
+    let mut in_flight = f64::MAX;
+    for _ in 0..100 {
+        let (_, text) = get_path(&router, "/metrics", Some(TOKEN)).await;
+        in_flight = text
+            .lines()
+            .find_map(|l| l.strip_prefix("http_requests_in_flight "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        if in_flight <= 1.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(in_flight <= 1.0, "{in_flight}");
+}

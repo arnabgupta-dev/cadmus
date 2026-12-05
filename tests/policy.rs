@@ -9,7 +9,7 @@ use cadmus::{
     create_superuser,
 };
 use http_body_util::BodyExt;
-use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, QueryOrder};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -37,9 +37,9 @@ mod post {
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
 const PASSWORD: &str = "correct horse battery staple";
 
-/// Editors change only posts of the news desk and never delete a published one; nobody but
-/// superusers sees the vault desk; interns may not add posts whatever they were granted;
-/// readers see posts without being granted anything.
+/// Editors add and change only posts of the news desk and never delete a published one;
+/// nobody but superusers sees the vault desk; interns may not add posts whatever they were
+/// granted; readers see posts without being granted anything.
 struct Desks;
 
 #[async_trait::async_trait]
@@ -72,9 +72,8 @@ impl Policy for Desks {
             .unwrap_or(false);
         Ok(match action {
             Action::View => desk != "vault",
-            Action::Change => desk == "news",
+            Action::Add | Action::Change => desk == "news",
             Action::Delete => desk == "news" && !published,
-            Action::Add => true,
         })
     }
 
@@ -288,4 +287,88 @@ async fn admin_pages_show_only_what_the_policy_allows() {
     );
     let (_, draft) = page(&app, &cookie, "/admin/post/2").await;
     assert!(draft.contains(">Save"), "{draft}");
+}
+
+#[tokio::test]
+async fn records_cannot_be_added_or_moved_where_the_policy_says_no() {
+    let (app, db) = setup().await;
+    let editor = token(&app, "editor").await;
+
+    // Not added on another desk.
+    let sport = Some(json!({ "title": "Transfer", "desk": "sport", "published": false }));
+    let (status, reply) = api(&app, &editor, "POST", "/api/post", sport).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+
+    // A news post is not moved to another desk, by PATCH or PUT; other changes go through.
+    let (status, reply) = api(
+        &app,
+        &editor,
+        "PATCH",
+        "/api/post/2",
+        Some(json!({ "desk": "sport" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+    let whole = json!({ "title": "Draft", "desk": "vault", "published": false });
+    let (status, _) = api(&app, &editor, "PUT", "/api/post/2", Some(whole)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api(
+        &app,
+        &editor,
+        "PATCH",
+        "/api/post/2",
+        Some(json!({ "published": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let desks: Vec<String> = post::Entity::find()
+        .order_by_asc(post::Column::Id)
+        .all(&db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.desk)
+        .collect();
+    assert_eq!(desks, ["news", "news", "sport", "vault"]);
+
+    // Nor through the admin's form.
+    let login = Request::post("/admin/login")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!(
+            "username=editor&password={}",
+            PASSWORD.replace(' ', "+")
+        )))
+        .unwrap();
+    let response = app.clone().oneshot(login).await.unwrap();
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let (_, html) = page(&app, &cookie, "/admin/post/2").await;
+    let marker = "name=\"_csrf\" value=\"";
+    let start = html.find(marker).expect("a CSRF token") + marker.len();
+    let csrf = html[start..].split('"').next().unwrap().to_owned();
+    let post_form = |path: &str, body: String| {
+        Request::post(path)
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let moved = post_form(
+        "/admin/post/2",
+        format!("_csrf={csrf}&title=Draft&desk=sport&published=true"),
+    );
+    let response = app.clone().oneshot(moved).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let added = post_form(
+        "/admin/post/new",
+        format!("_csrf={csrf}&title=Leak&desk=vault&published=false"),
+    );
+    let response = app.clone().oneshot(added).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(post::Entity::find().all(&db).await.unwrap().len(), 4);
 }

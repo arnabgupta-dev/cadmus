@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "cadmus"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "ammonia",
  "argon2",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "cadmus-cli"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "clap",
  "rand 0.10.3",

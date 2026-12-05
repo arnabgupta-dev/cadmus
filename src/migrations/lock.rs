@@ -1,11 +1,19 @@
 //! One `migrate` at a time: a row in `cadmus_migration_lock` says who is migrating and until
 //! when. The holder renews it while it works; a copy that finds it taken waits, and takes it
 //! over only once it has expired (its holder stopped without letting go).
+//!
+//! Times are the database's own clock, so that machines whose clocks disagree still agree on
+//! when a lock expires. A holder that fails to renew its lock in time, or finds it taken
+//! over, stops before its next migration.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sea_orm::sea_query::{Alias, ColumnDef, Expr, ExprTrait, Query, Table as SqlTable};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
+
+use crate::clock::now_sql;
 
 use crate::error::AdminError;
 
@@ -22,14 +30,42 @@ pub(crate) struct MigrationLock {
     db: DatabaseConnection,
     holder: String,
     renewing: tokio::task::JoinHandle<()>,
+    /// Cleared when the lock may have been lost.
+    held: Arc<AtomicBool>,
 }
 
-fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+tokio::task_local! {
+    /// Whether the `migrate` running in this task still holds the lock.
+    static HELD: Arc<AtomicBool>;
 }
 
-fn lease_end() -> i64 {
-    now() + LEASE.as_secs() as i64
+/// Refuses to go on with the next migration if the lock was lost meanwhile. Outside a
+/// `migrate` that holds it (tests running migrations directly), always `Ok`.
+///
+/// # Errors
+/// [`AdminError::Migration`] if the lock was lost.
+pub(crate) fn still_held() -> Result<(), AdminError> {
+    match HELD.try_with(|held| held.load(Ordering::SeqCst)) {
+        Ok(false) => Err(AdminError::Migration(
+            "lost the migration lock (it could not be renewed in time, or another `migrate` \
+             took it over); stopped before the next migration. Run `migrate` again"
+                .into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn now(db: &DatabaseConnection) -> Expr {
+    Expr::cust(now_sql(db.get_database_backend()))
+}
+
+/// The end of a lease taken now.
+fn lease_end(db: &DatabaseConnection) -> Expr {
+    Expr::cust(format!(
+        "({} + {})",
+        now_sql(db.get_database_backend()),
+        LEASE.as_secs()
+    ))
 }
 
 /// Who holds it, for messages: the machine, the process and a random part.
@@ -76,22 +112,21 @@ async fn ensure_table(db: &DatabaseConnection) -> Result<(), AdminError> {
     Ok(())
 }
 
-/// The current holder and since when (seconds), if anyone holds it.
-async fn current(db: &DatabaseConnection) -> Result<Option<(String, i64, i64)>, AdminError> {
+/// The current holder and for how long it has held the lock (seconds), if anyone holds it.
+async fn current(db: &DatabaseConnection) -> Result<Option<(String, i64)>, AdminError> {
     let query = Query::select()
-        .columns([
-            Alias::new("holder"),
-            Alias::new("since"),
-            Alias::new("expires"),
-        ])
+        .column(Alias::new("holder"))
+        .expr_as(
+            Expr::cust(format!("{} - since", now_sql(db.get_database_backend()))),
+            Alias::new("held_for"),
+        )
         .from(Alias::new(LOCK))
         .and_where(Expr::col(Alias::new("id")).eq(1))
         .take();
     Ok(match db.query_one(&query).await? {
         Some(row) => Some((
             row.try_get::<String>("", "holder")?,
-            row.try_get::<i64>("", "since")?,
-            row.try_get::<i64>("", "expires")?,
+            row.try_get::<i64>("", "held_for")?,
         )),
         None => None,
     })
@@ -117,12 +152,7 @@ impl MigrationLock {
                     Alias::new("since"),
                     Alias::new("expires"),
                 ])
-                .values_panic([
-                    1.into(),
-                    holder.clone().into(),
-                    now().into(),
-                    lease_end().into(),
-                ])
+                .values_panic([1.into(), holder.clone().into(), now(db), lease_end(db)])
                 .take();
             let inserted = db.execute(&insert).await;
             if inserted.is_ok() {
@@ -133,11 +163,11 @@ impl MigrationLock {
                 .table(Alias::new(LOCK))
                 .values([
                     (Alias::new("holder"), holder.clone().into()),
-                    (Alias::new("since"), now().into()),
-                    (Alias::new("expires"), lease_end().into()),
+                    (Alias::new("since"), now(db)),
+                    (Alias::new("expires"), lease_end(db)),
                 ])
                 .and_where(Expr::col(Alias::new("id")).eq(1))
-                .and_where(Expr::col(Alias::new("expires")).lt(now()))
+                .and_where(Expr::col(Alias::new("expires")).lt(now(db)))
                 .take();
             if db.execute(&takeover).await?.rows_affected() == 1 {
                 tracing::warn!(
@@ -145,7 +175,7 @@ impl MigrationLock {
                 );
                 return Ok(Self::held(db, holder));
             }
-            let Some((other, since, _)) = current(db).await? else {
+            let Some((other, held_for)) = current(db).await? else {
                 // Nobody holds it, so the insert failed for another reason.
                 return Err(inserted.expect_err("the insert failed").into());
             };
@@ -153,7 +183,7 @@ impl MigrationLock {
                 return Err(AdminError::Migration(format!(
                     "another `migrate` ({other}) has been running for {}s; waited {}s for it. \
                      Run migrations once per deployment, not in every copy of the server",
-                    now() - since,
+                    held_for,
                     wait.as_secs()
                 )));
             }
@@ -166,20 +196,46 @@ impl MigrationLock {
     }
 
     fn held(db: &DatabaseConnection, holder: String) -> Self {
+        let held = Arc::new(AtomicBool::new(true));
         let renewing = {
             let db = db.clone();
             let holder = holder.clone();
+            let held = Arc::clone(&held);
             tokio::spawn(async move {
+                let mut renewed = tokio::time::Instant::now();
                 loop {
                     tokio::time::sleep(RENEW).await;
                     let renew = Query::update()
                         .table(Alias::new(LOCK))
-                        .value(Alias::new("expires"), lease_end())
+                        .value(Alias::new("expires"), lease_end(&db))
                         .and_where(Expr::col(Alias::new("id")).eq(1))
                         .and_where(Expr::col(Alias::new("holder")).eq(holder.as_str()))
                         .take();
-                    if let Err(error) = db.execute(&renew).await {
-                        tracing::warn!(%error, "could not renew the migration lock");
+                    match db.execute(&renew).await {
+                        Ok(done) if done.rows_affected() == 1 => {
+                            renewed = tokio::time::Instant::now();
+                        }
+                        Ok(_) => {
+                            tracing::error!(
+                                "the migration lock was taken over by another `migrate`; \
+                                 stopping before the next migration"
+                            );
+                            held.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not renew the migration lock");
+                            // Another try may still come before the lease ends; if not, it
+                            // may be someone else's by then.
+                            if renewed.elapsed() + RENEW >= LEASE {
+                                tracing::error!(
+                                    "the migration lock could not be renewed in time; stopping \
+                                     before the next migration"
+                                );
+                                held.store(false, Ordering::SeqCst);
+                                return;
+                            }
+                        }
                     }
                 }
             })
@@ -188,7 +244,14 @@ impl MigrationLock {
             db: db.clone(),
             holder,
             renewing,
+            held,
         }
+    }
+
+    /// Runs `work` (the migrations) knowing whether the lock is still held: see
+    /// [`still_held`].
+    pub(crate) async fn guard<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        HELD.scope(Arc::clone(&self.held), work).await
     }
 
     /// Lets go of the lock.
@@ -209,5 +272,32 @@ impl Drop for MigrationLock {
     fn drop(&mut self) {
         // Released or not, stop renewing: an abandoned lock then expires.
         self.renewing.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migrations_stop_once_the_lock_is_lost() {
+        assert!(
+            still_held().is_ok(),
+            "outside a `migrate`, nothing to check"
+        );
+        let held = Arc::new(AtomicBool::new(true));
+        let checks = HELD.scope(Arc::clone(&held), async {
+            let before = still_held().is_ok();
+            held.store(false, Ordering::SeqCst);
+            (before, still_held())
+        });
+        let (before, after) = checks.await;
+        assert!(before);
+        assert!(
+            after
+                .unwrap_err()
+                .to_string()
+                .contains("lost the migration lock")
+        );
     }
 }

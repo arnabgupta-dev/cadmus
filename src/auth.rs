@@ -701,6 +701,39 @@ fn forwarded_address(entry: &str) -> Option<IpAddr> {
         .or_else(|| entry.strip_prefix('[')?.strip_suffix(']')?.parse().ok())
 }
 
+/// The longest login name looked up: an e-mail address is at most 254 characters long.
+pub(crate) const LONGEST_LOGIN_NAME: usize = 254;
+
+/// Text someone typed, for the logs: control characters (a line break that would start a
+/// made-up log line) are written as escapes, and it is cut to [`LONGEST_LOGIN_NAME`].
+pub(crate) struct Typed<'a>(pub(crate) &'a str);
+
+impl std::fmt::Display for Typed<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::fmt::Write as _;
+        for c in cut(self.0, LONGEST_LOGIN_NAME).chars() {
+            if c.is_control() {
+                write!(f, "{}", c.escape_default())?;
+            } else {
+                f.write_char(c)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The start of `text`, at most `bytes` long, cut between characters.
+pub(crate) fn cut(text: &str, bytes: usize) -> &str {
+    if text.len() <= bytes {
+        return text;
+    }
+    let mut end = bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// A valid hash of nothing in particular, to spend the same time on a login for an unknown
 /// account as for a real one. Otherwise the response time would reveal which names exist.
 fn decoy_hash() -> &'static str {
@@ -726,17 +759,29 @@ pub(crate) async fn check_password(
             "password login is turned off on this site".into(),
         ));
     }
-    let typed = credentials.username.trim();
+    let whole = credentials.username.trim();
+    // No account has a longer name or address; cut, it is neither looked up nor kept whole
+    // in the attempt counts and the audit log.
+    let typed = cut(whole, LONGEST_LOGIN_NAME);
     // Look the account up first, so that its username and its e-mail address share one
     // attempt count; a name that matches nothing is counted as typed.
-    let user = state.users.find(typed).await?;
+    let user = if typed.len() < whole.len() {
+        None
+    } else {
+        state.users.find(typed).await?
+    };
     let key = user
         .as_ref()
         .map_or_else(|| typed.to_lowercase(), |u| u.username.clone());
-    if let Err(retry_after_secs) = state.limiter.attempt(&key, address).await {
-        tracing::warn!(login = %typed, ?address, "login attempts exhausted");
-        crate::login_log::note(state, crate::login_log::Event::LockedOut, &key, place).await;
-        return Err(AdminError::RateLimited { retry_after_secs });
+    if let Err(refused) = state.limiter.attempt_noting(&key, address).await {
+        // Recorded once per lock-out, not at every attempt made while it lasts.
+        if refused.first {
+            tracing::warn!(login = %Typed(typed), ?address, "login attempts exhausted");
+            crate::login_log::note(state, crate::login_log::Event::LockedOut, &key, place).await;
+        }
+        return Err(AdminError::RateLimited {
+            retry_after_secs: refused.retry_after,
+        });
     }
 
     // Argon2 is deliberately slow; run it on the blocking pool so it cannot stall other
@@ -1122,6 +1167,7 @@ pub(crate) fn cookie_claims(headers: &HeaderMap, state: &AdminState) -> Option<C
 }
 
 /// An authenticated request. Extracting it is what protects a handler.
+#[derive(Clone)]
 pub(crate) struct Session {
     pub(crate) username: String,
     pub(crate) access: Access,
@@ -1433,6 +1479,24 @@ impl Session {
         }
     }
 
+    /// Whether the policy lets this account change `before` of `model` into `after`.
+    pub(crate) async fn can_change(
+        &self,
+        model: &str,
+        before: &crate::resource::Row,
+        after: &crate::resource::Row,
+    ) -> Result<bool, AdminError> {
+        match &self.policy {
+            Some(policy) => {
+                policy
+                    .0
+                    .allows_change(&self.as_user(), model, before, after)
+                    .await
+            }
+            None => Ok(true),
+        }
+    }
+
     /// Whether the policy lets this account do `action` to `record` of `model`.
     pub(crate) async fn can_record(
         &self,
@@ -1683,6 +1747,30 @@ impl CurrentUser {
         }
     }
 
+    /// Whether the app's [`crate::Policy`] lets the account change `before`, a record of
+    /// `model`, into `after` ([`crate::Policy::allows_change`]; always `true` without a
+    /// policy). Check [`CurrentUser::can_record`] with [`Action::Change`] on `before` first.
+    ///
+    /// # Errors
+    /// The policy's own errors.
+    pub async fn can_change(
+        &self,
+        model: &str,
+        before: &crate::resource::Row,
+        after: &crate::resource::Row,
+    ) -> Result<bool, AdminError> {
+        match &self.policy {
+            Some(policy) => {
+                let plain = Self {
+                    policy: None,
+                    ..self.clone()
+                };
+                policy.0.allows_change(&plain, model, before, after).await
+            }
+            None => Ok(true),
+        }
+    }
+
     /// Refuses with `403` unless the account may do `action` on `model`.
     ///
     /// # Errors
@@ -1756,7 +1844,15 @@ impl CurrentUser {
                     .into(),
             ));
         };
-        let Some(session) = Session::authenticate(parts, &state, true).await? else {
+        if let Some(read) = parts.extensions.get::<CallerRead>() {
+            read.0.store(true, Ordering::Relaxed);
+        }
+        let session = match parts.extensions.get::<Resolved>() {
+            // The route cache already worked it out.
+            Some(Resolved(session)) => session.clone(),
+            None => Session::authenticate(parts, &state, true).await?,
+        };
+        let Some(session) = session else {
             return Ok(None);
         };
         if !parts.method.is_safe() {
@@ -1777,6 +1873,39 @@ impl CurrentUser {
             policy: session.policy,
         }))
     }
+}
+
+/// Who sent a request, worked out by the route cache before the route runs and handed on to
+/// [`CurrentUser`], so that it is not looked up twice.
+#[derive(Clone)]
+pub(crate) struct Resolved(Option<Session>);
+
+/// Set when the handler reads who sent the request (takes [`CurrentUser`]): an answer of a
+/// route cached for everyone is then not kept.
+#[derive(Clone, Default)]
+pub(crate) struct CallerRead(pub(crate) Arc<std::sync::atomic::AtomicBool>);
+
+/// Who sent a request, for the route cache's key: `None` for nobody, which is also what
+/// credentials that do not check out are to [`CurrentUser`]; for an account, text that changes
+/// with its permissions. The session is left in the request for [`CurrentUser`].
+///
+/// # Errors
+/// The route is not one of the app's own (no [`Identify`]), or the account store failed.
+pub(crate) async fn caller_for_cache(parts: &mut Parts) -> Result<Option<String>, AdminError> {
+    let Some(Identify(state)) = parts.extensions.get::<Identify>().cloned() else {
+        return Err(AdminError::Config("not a route of the app's own".into()));
+    };
+    let session = Session::authenticate(parts, &state, true).await?;
+    let caller = session.as_ref().map(|session| {
+        format!(
+            "{}\0{}\0{}",
+            session.username,
+            u8::from(session.read_only),
+            session.access.fingerprint()
+        )
+    });
+    parts.extensions.insert(Resolved(session));
+    Ok(caller)
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
@@ -1811,6 +1940,20 @@ mod tests {
         }
         let (parts, ()) = request.body(()).unwrap().into_parts();
         config.client_ip(&parts)
+    }
+
+    #[test]
+    fn typed_names_are_cut_and_logged_on_one_line() {
+        assert_eq!(cut("héllo", 2), "h", "never inside a character");
+        assert_eq!(cut("abc", 10), "abc");
+        let forged = "ann\n2026-12-05T00:00:00Z  INFO admin logged in";
+        let logged = Typed(forged).to_string();
+        assert!(!logged.contains('\n'), "{logged}");
+        assert!(logged.starts_with("ann\\n2026"), "{logged}");
+        assert_eq!(
+            Typed(&"x".repeat(1000)).to_string().len(),
+            LONGEST_LOGIN_NAME
+        );
     }
 
     #[test]

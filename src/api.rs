@@ -291,6 +291,8 @@ async fn create(
     session.require(&model, Action::Add)?;
     let mut input = json_input(resource, &body, true)?;
     stamp_owner(resource, &session, &mut input, true);
+    crate::handlers::check_new(resource, &session, &input).await?;
+    crate::handlers::check_references(&state, resource, &session, &input, None).await?;
     check_file_ids(&state, resource, &session, &input, None).await?;
     let created = crate::acting::scope(&session, crate::acting::Via::Api, resource.create(&input));
     let Some(row) = created.await? else {
@@ -415,6 +417,8 @@ async fn write(
     {
         stamp_owner(resource, session, &mut input, false);
     }
+    crate::handlers::check_change(resource, session, &current, &input).await?;
+    crate::handlers::check_references(state, resource, session, &input, Some(&current)).await?;
     check_file_ids(state, resource, session, &input, Some(&current)).await?;
     crate::acting::scope(
         session,

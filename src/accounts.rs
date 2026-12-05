@@ -1381,7 +1381,7 @@ async fn api_key_create(
         }
         Err(other) => return Err(other),
     };
-    tracing::info!(username = %session.username, name = entered.name.trim(), "API key created");
+    tracing::info!(username = %session.username, name = %crate::auth::Typed(entered.name.trim()), "API key created");
     if let Some(audit) = &state.audit {
         let details = [
             ("name", serde_json::json!(entered.name.trim())),

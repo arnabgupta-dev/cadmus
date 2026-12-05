@@ -8,6 +8,6 @@
 </head>
 <body>
 <redoc spec-url="{{ openapi_url }}"></redoc>
-<script src="{{ redoc_js }}"></script>
+<script src="{{ redoc_js }}"{% if redoc_js_integrity %} integrity="{{ redoc_js_integrity }}" crossorigin="anonymous"{% endif %}></script>
 </body>
 </html>

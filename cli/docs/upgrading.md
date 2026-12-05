@@ -5,6 +5,60 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
+## 0.7.1
+
+Fixes, several of them for security. Run `migrate`: it adds an index to `job_task`
+(migration `jobs.0003_task_lookup`).
+
+- **Routes kept with `.cached(..)` check who is asking** before answering from the cache.
+  Answers are kept per account (and its permissions) rather than only per credentials, so an
+  API key sent in `X-API-Key`, a logged-out token, a revoked key or an account that may no
+  longer log in is never answered with what was kept for someone else. A request without
+  credentials checks no login and is answered from the entry of everyone without them. The
+  host counts, and so do headers an answer names in `Vary`. Answers kept by 0.7.0 are not
+  read again.
+- **`.cached_public(..)`** (or `CacheLayer::public`) is new, for routes whose answer is the
+  same for everyone: no login is checked and everyone shares one entry. If the handler takes
+  `CurrentUser` after all, its answers are not kept.
+- **The memory cache holds at most 64 MiB** besides at most 10,000 values;
+  `MemoryCache::max_bytes` changes it.
+- **Policies are asked about new records and about changes as saved.** `Policy::allows_record`
+  is now asked with `Action::Add` of a new record as it would be saved, and a change is
+  asked of the new `Policy::allows_change(user, model, before, after)`, which by default asks
+  `allows_record` with `Action::Change` of the record as it would be saved: before, a record
+  could be moved where the account could not have changed it. A policy that refuses
+  changing a record because of a value (such as "published") now refuses setting that value
+  too; implement `allows_change` to allow it. See
+  [Rules of your own](accounts.md#rules-of-your-own-a-policy).
+- **A foreign key cannot be set to a record the account may not see**: another account's,
+  for a model with `owned_by`, or one the policy hides. Such a value is refused like any
+  invalid one (`422`). Values a record already had are kept.
+- **The admin's login page has a request limit by default**: callers who have not logged in
+  count against `rate_limit.anonymous` (120 a minute) on admin pages, unless
+  `rate_limit.admin` is set. Staff who logged in are not limited, as before.
+- **Logins**: names longer than 254 characters are cut before they are looked up, counted or
+  recorded; a lock-out is recorded in the audit log once, not at every attempt while it
+  lasts; names typed are written to the log with line breaks escaped.
+- **Metrics**: requests with a method that is not a standard one are counted under `other`,
+  so made-up methods cannot add series without end; `http_requests_in_flight` no longer
+  counts requests whose client went away.
+- **Tasks and jobs cut off at the shutdown deadline stop**: before, their work went on in
+  the background while they were handed to the next server, and could run twice.
+- **Dead tasks are deleted after 30 days.**
+- **Refresh tokens**: spent and expired ones are deleted (those of a login when it
+  refreshes, everyone's at most once an hour when someone logs in). A refresh token sent
+  again within 15 seconds of its use is taken for a client trying again and gets a new
+  token, rather than ending the login.
+- **`migrate` stops if it loses its lock** (it could not renew it in time, or another
+  `migrate` took it over), before its next migration. The lock's times, and the leases of
+  tasks and jobs, follow the database's clock, so servers whose clocks disagree still agree.
+- **The Data page** sends a download while it reads it, one model at a time, so a large
+  database is neither held in memory whole nor cut off by the request time limit; an upload
+  is read only once its sender is known to be a superuser.
+- **Retried routes**: a request body cut off on the way is answered `400`, not `413`.
+- **Swagger UI and ReDoc** are checked against the digests of their pinned versions when
+  loaded from the CDN.
+
 ## 0.7
 
 - **`migrate` takes a lock** in the database (a new table, `cadmus_migration_lock`, made by

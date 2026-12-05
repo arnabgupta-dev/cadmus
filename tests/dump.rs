@@ -569,6 +569,17 @@ async fn superusers_download_the_models_they_tick() {
     );
     let dump: Value = serde_json::from_str(&file.body).unwrap();
     assert_eq!(order(&dump), ["plan", "price"]);
+    assert!(
+        dump["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| !m["rows"].as_array().unwrap().is_empty()),
+        "{dump}"
+    );
+    // What is downloaded loads back.
+    let checked = root.upload(&app, &file.body, "check", &root.csrf).await;
+    assert!(checked.body.contains("The file loads"), "{}", checked.body);
 
     let none = root.get(&app, "/admin/system/data/dump").await;
     assert_eq!(none.status, StatusCode::UNPROCESSABLE_ENTITY);

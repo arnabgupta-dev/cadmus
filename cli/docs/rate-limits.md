@@ -73,7 +73,7 @@ In `src/settings.rs`:
 rate_limit: RateLimitSettings {
     anonymous: env_or("RATE_LIMIT_ANONYMOUS", Rate::per_minute(120))?,
     logged_in: env_or("RATE_LIMIT_LOGGED_IN", Rate::per_minute(600))?,
-    // Admin pages are not limited unless you set this:
+    // Admin pages are not limited for staff who logged in unless you set this:
     admin: Some(Rate::per_minute(300)),
     rules: vec![
         // Stricter for placing orders, more generous for search.
@@ -120,7 +120,9 @@ limit.
 ## Not counted
 
 - Browsers' cross-origin preflight requests (`OPTIONS`).
-- The admin's pages, unless `admin` is set.
+- The admin's pages for staff who logged in, unless `admin` is set. Callers who have not
+  logged in, on the login page for instance, have the allowance of anyone else (120 a
+  minute by default).
 - Requests whose address is unknown: a router you serve yourself without connection
   information, with no `client_ip_header`.
 

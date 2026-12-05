@@ -43,10 +43,40 @@ pub trait CacheStore: Send + Sync + 'static {
 
 /// Values in this process's memory: the default [`CacheStore`]. Each copy of the server
 /// keeps its own, and a restart clears them. At most `capacity` values are kept (10,000 by
-/// default); beyond that, expired ones are dropped first, then those closest to expiring.
+/// default), taking at most [`MemoryCache::max_bytes`] together (64 MiB by default); beyond
+/// that, expired ones are dropped first, then those closest to expiring. A value larger than
+/// that is not kept.
 pub struct MemoryCache {
     capacity: usize,
-    entries: Mutex<HashMap<String, (Instant, Vec<u8>)>>,
+    max_bytes: usize,
+    entries: Mutex<Entries>,
+}
+
+#[derive(Default)]
+struct Entries {
+    values: HashMap<String, (Instant, Vec<u8>)>,
+    /// The size of the keys and values kept.
+    bytes: usize,
+}
+
+impl Entries {
+    fn remove(&mut self, key: &str) {
+        if let Some((_, value)) = self.values.remove(key) {
+            self.bytes -= key.len() + value.len();
+        }
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&Instant) -> bool) {
+        let mut bytes = self.bytes;
+        self.values.retain(|key, (until, value)| {
+            let kept = keep(until);
+            if !kept {
+                bytes -= key.len() + value.len();
+            }
+            kept
+        });
+        self.bytes = bytes;
+    }
 }
 
 impl Default for MemoryCache {
@@ -59,6 +89,7 @@ impl std::fmt::Debug for MemoryCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MemoryCache")
             .field("capacity", &self.capacity)
+            .field("max_bytes", &self.max_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -69,11 +100,19 @@ impl MemoryCache {
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity: capacity.max(1),
-            entries: Mutex::new(HashMap::new()),
+            max_bytes: 64 * 1024 * 1024,
+            entries: Mutex::new(Entries::default()),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Instant, Vec<u8>)>> {
+    /// The most memory the keys and values may take together (default 64 MiB).
+    #[must_use]
+    pub fn max_bytes(mut self, bytes: usize) -> Self {
+        self.max_bytes = bytes.max(1);
+        self
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Entries> {
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -84,7 +123,7 @@ impl MemoryCache {
 impl CacheStore for MemoryCache {
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, AdminError> {
         let mut entries = self.lock();
-        match entries.get(key) {
+        match entries.values.get(key) {
             Some((until, value)) if *until > Instant::now() => Ok(Some(value.clone())),
             Some(_) => {
                 entries.remove(key);
@@ -96,19 +135,38 @@ impl CacheStore for MemoryCache {
 
     async fn set(&self, key: &str, value: Vec<u8>, ttl: Duration) -> Result<(), AdminError> {
         let now = Instant::now();
+        let size = key.len() + value.len();
         let mut entries = self.lock();
-        if entries.len() >= self.capacity && !entries.contains_key(key) {
-            entries.retain(|_, (until, _)| *until > now);
-            if entries.len() >= self.capacity {
-                // Drop the quarter closest to expiring.
-                let mut ends: Vec<Instant> = entries.values().map(|(until, _)| *until).collect();
-                let cut = (self.capacity / 4).max(1).min(ends.len() - 1);
-                ends.select_nth_unstable(cut);
-                let before = ends[cut];
-                entries.retain(|_, (until, _)| *until > before);
+        entries.remove(key);
+        if size > self.max_bytes {
+            return Ok(());
+        }
+        let full = |entries: &Entries| {
+            entries.values.len() >= self.capacity || entries.bytes + size > self.max_bytes
+        };
+        if full(&entries) {
+            entries.retain(|until| *until > now);
+        }
+        if full(&entries) {
+            // Make room for a while: down to three quarters of the values, or seven eighths
+            // of the memory, dropping those closest to expiring first.
+            let mut ends: Vec<(Instant, String)> = entries
+                .values
+                .iter()
+                .map(|(key, (until, _))| (*until, key.clone()))
+                .collect();
+            ends.sort_unstable();
+            let count = self.capacity - self.capacity / 4;
+            let bytes = (self.max_bytes - self.max_bytes / 8).saturating_sub(size);
+            for (_, key) in ends {
+                if entries.values.len() < count.max(1) && entries.bytes <= bytes {
+                    break;
+                }
+                entries.remove(&key);
             }
         }
-        entries.insert(key.to_owned(), (now + ttl, value));
+        entries.bytes += size;
+        entries.values.insert(key.to_owned(), (now + ttl, value));
         Ok(())
     }
 
@@ -340,35 +398,59 @@ impl Cache {
 /// Keeps a route's answers to `GET` for a while, and answers again from the cache: add it to
 /// a route as any layer, or with [`crate::routing::ApiMethod::cached`].
 ///
-/// - Answers are kept per address (path and query) and per login: a request carrying an
-///   `Authorization` header or cookies has entries of its own, so nobody is shown what was
-///   worked out for someone else. The `Accept` and `Accept-Language` headers count too.
+/// - With [`CacheLayer::new`], answers are kept per address (host, path and query) and per
+///   caller. Who sent the request is checked before the cache is: an account has entries of
+///   its own, which change when its permissions do, and a token that was logged out, a
+///   revoked API key or an account that may no longer log in is answered as nobody. A request
+///   without credentials checks no login at all. Credentials themselves (`Authorization`,
+///   `X-API-Key`, cookies) count too, so each login has its own entries.
+/// - With [`CacheLayer::public`], for answers that are the same for everyone: credentials are
+///   not looked at, no login is checked, and everyone is answered from the same entry. If
+///   the handler reads who sent the request after all (takes [`crate::CurrentUser`]), its
+///   answers are not kept, and a warning says so.
+/// - Either way the `Accept` and `Accept-Language` headers count, and so do the headers an
+///   answer names in `Vary` (`Vary: *` is not kept).
 /// - Only `200` answers are kept, of at most 1 MiB, of known length, without a
-///   `Set-Cookie`, and not marked `Cache-Control: no-store`.
+///   `Set-Cookie`, and not marked `Cache-Control: no-store` (nor `private`, for a public
+///   route).
 /// - When the cache's store fails, the route runs as if there were no cache.
 ///
 /// ```ignore
 /// use std::time::Duration;
 /// use cadmus::cache::CacheLayer;
 ///
-/// let routes = Router::new().route(
-///     "/prices",
-///     get(prices).layer(CacheLayer::new(Duration::from_secs(60))),
-/// );
+/// let routes = Router::new()
+///     .route("/prices", get(prices).layer(CacheLayer::public(Duration::from_secs(60))))
+///     .route("/my/orders", get(orders).layer(CacheLayer::new(Duration::from_secs(10))));
 /// ```
 #[derive(Clone, Debug)]
 pub struct CacheLayer {
     ttl: Duration,
     max_body: usize,
+    public: bool,
+    /// Whether the warning about a public route that reads the caller was given.
+    warned: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CacheLayer {
-    /// Keeps answers for `ttl`.
+    /// Keeps answers for `ttl`, per caller.
     #[must_use]
     pub fn new(ttl: Duration) -> Self {
         Self {
             ttl,
             max_body: 1024 * 1024,
+            public: false,
+            warned: Arc::default(),
+        }
+    }
+
+    /// Keeps answers for `ttl`, the same for everyone: for routes that do not depend on who
+    /// asks. No login is checked before answering from the cache.
+    #[must_use]
+    pub fn public(ttl: Duration) -> Self {
+        Self {
+            public: true,
+            ..Self::new(ttl)
         }
     }
 
@@ -398,38 +480,112 @@ pub struct CacheService<S> {
     layer: CacheLayer,
 }
 
-/// An answer as kept.
+/// What is kept of an answer besides its body.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Stored {
+struct Meta {
     headers: Vec<(String, String)>,
-    body: String,
+    /// The request headers the answer named in `Vary`, with their values then.
+    vary: Vec<(String, String)>,
 }
 
-/// The key of a request's answer: the address, the headers the answer may depend on, and a
-/// digest of its credentials.
-fn route_key(parts: &axum::http::request::Parts) -> String {
+/// The start of a kept answer, before the length of its [`Meta`], the meta and the body.
+const STORED: &[u8; 4] = b"cdr1";
+
+fn encode(meta: &Meta, body: &[u8]) -> Option<Vec<u8>> {
+    let meta = serde_json::to_vec(meta).ok()?;
+    let length = u32::try_from(meta.len()).ok()?;
+    let mut bytes = Vec::with_capacity(8 + meta.len() + body.len());
+    bytes.extend_from_slice(STORED);
+    bytes.extend_from_slice(&length.to_be_bytes());
+    bytes.extend_from_slice(&meta);
+    bytes.extend_from_slice(body);
+    Some(bytes)
+}
+
+fn decode(mut bytes: Vec<u8>) -> Option<(Meta, Vec<u8>)> {
+    let rest = bytes.strip_prefix(STORED)?;
+    let length = usize::try_from(u32::from_be_bytes(rest.get(..4)?.try_into().ok()?)).ok()?;
+    let meta = serde_json::from_slice(rest.get(4..4 + length)?).ok()?;
+    let start = STORED.len() + 4 + length;
+    Some((meta, bytes.split_off(start)))
+}
+
+/// Every value of a header, as one text.
+fn header_text(headers: &axum::http::HeaderMap, name: &str) -> String {
+    headers
+        .get_all(name)
+        .iter()
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The headers an answer names in `Vary`, lower-case; `None` for `Vary: *`.
+fn vary_names(headers: &axum::http::HeaderMap) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for value in headers.get_all(axum::http::header::VARY) {
+        for name in String::from_utf8_lossy(value.as_bytes()).split(',') {
+            let name = name.trim().to_ascii_lowercase();
+            if name == "*" {
+                return None;
+            }
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    Some(names)
+}
+
+/// Who a key is for.
+enum Keyed<'a> {
+    /// Everyone: nothing of the caller counts.
+    Everyone,
+    /// The caller: their credentials, and the account they belong to (`None`: nobody).
+    Caller(Option<&'a str>),
+}
+
+/// The key of a request's answer: a digest of the address as the client sent it (host, path
+/// and query, before any nesting took a prefix off), the headers the answer may depend on,
+/// and who it is for.
+fn route_key(parts: &axum::http::request::Parts, keyed: &Keyed<'_>) -> String {
+    use axum::http::header;
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
-    let headers = &parts.headers;
-    let text = |name: axum::http::HeaderName| {
-        headers
-            .get_all(name)
-            .iter()
-            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
     let mut hash = Sha256::new();
-    for name in [
-        axum::http::header::AUTHORIZATION,
-        axum::http::header::COOKIE,
-        axum::http::header::ACCEPT,
-        axum::http::header::ACCEPT_LANGUAGE,
-    ] {
-        hash.update(text(name).as_bytes());
+    let mut add = |text: &str| {
+        hash.update(text.as_bytes());
         hash.update([0]);
+    };
+    let uri = parts
+        .extensions
+        .get::<axum::extract::OriginalUri>()
+        .map_or(&parts.uri, |original| &original.0);
+    let host = uri
+        .authority()
+        .map(|a| a.as_str().to_owned())
+        .unwrap_or_else(|| header_text(&parts.headers, header::HOST.as_str()));
+    add(&host);
+    add(uri.path_and_query().map_or("/", |p| p.as_str()));
+    for name in [header::ACCEPT, header::ACCEPT_LANGUAGE] {
+        add(&header_text(&parts.headers, name.as_str()));
     }
-    let mut key = format!("route:{}:", parts.uri);
+    match keyed {
+        Keyed::Everyone => add("everyone"),
+        Keyed::Caller(account) => {
+            for name in ["authorization", "x-api-key", "cookie"] {
+                add(&header_text(&parts.headers, name));
+            }
+            match account {
+                Some(account) => {
+                    add("account");
+                    add(account);
+                }
+                None => add("nobody"),
+            }
+        }
+    }
+    let mut key = "route:".to_owned();
     for byte in &hash.finalize()[..16] {
         let _ = write!(key, "{byte:02x}");
     }
@@ -463,7 +619,7 @@ where
     fn call(&mut self, request: axum::extract::Request) -> Self::Future {
         use axum::body::{Body, HttpBody};
         use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
-        use base64::Engine;
+        use std::sync::atomic::Ordering;
 
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
@@ -473,14 +629,32 @@ where
             let (Some(cache), true) = (cache, request.method() == Method::GET) else {
                 return inner.call(request).await;
             };
-            let (parts, body) = request.into_parts();
-            let key = route_key(&parts);
+            let (mut parts, body) = request.into_parts();
+            let read = crate::auth::CallerRead::default();
+            let key = if layer.public {
+                parts.extensions.insert(read.clone());
+                route_key(&parts, &Keyed::Everyone)
+            } else {
+                match crate::auth::caller_for_cache(&mut parts).await {
+                    Ok(account) => route_key(&parts, &Keyed::Caller(account.as_deref())),
+                    // Who sent it cannot be told: the route answers it as if uncached.
+                    Err(error) => {
+                        tracing::debug!(%error, "not answering from the cache");
+                        return inner
+                            .call(axum::extract::Request::from_parts(parts, body))
+                            .await;
+                    }
+                }
+            };
             if let Some(bytes) = cache.get_bytes(&key).await
-                && let Ok(stored) = serde_json::from_slice::<Stored>(&bytes)
-                && let Ok(body) = base64::engine::general_purpose::STANDARD.decode(&stored.body)
+                && let Some((meta, body)) = decode(bytes)
+                && meta
+                    .vary
+                    .iter()
+                    .all(|(name, value)| header_text(&parts.headers, name) == *value)
             {
                 let mut response = axum::response::Response::new(Body::from(body));
-                for (name, value) in stored.headers {
+                for (name, value) in meta.headers {
                     if let (Ok(name), Ok(value)) =
                         (HeaderName::try_from(name), HeaderValue::try_from(value))
                     {
@@ -489,16 +663,17 @@ where
                 }
                 return Ok(response);
             }
+            let request_headers = parts.headers.clone();
             let response = inner
                 .call(axum::extract::Request::from_parts(parts, body))
                 .await?;
+            let control = header_text(response.headers(), header::CACHE_CONTROL.as_str());
+            let vary = vary_names(response.headers());
             let keep = response.status() == StatusCode::OK
                 && !response.headers().contains_key(header::SET_COOKIE)
-                && !response
-                    .headers()
-                    .get_all(header::CACHE_CONTROL)
-                    .iter()
-                    .any(|v| v.to_str().is_ok_and(|v| v.contains("no-store")))
+                && !control.contains("no-store")
+                && !(layer.public && control.contains("private"))
+                && vary.is_some()
                 && response
                     .body()
                     .size_hint()
@@ -507,26 +682,39 @@ where
             if !keep {
                 return Ok(response);
             }
-            let (parts, body) = response.into_parts();
+            if read.0.load(Ordering::Relaxed) {
+                if !layer.warned.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        "a route cached for everyone reads who sent the request (it takes \
+                         CurrentUser); its answers are not kept. Cache it per caller instead"
+                    );
+                }
+                return Ok(response);
+            }
+            let (response_parts, body) = response.into_parts();
             let Ok(bytes) = axum::body::to_bytes(body, layer.max_body).await else {
                 return Ok(StatusCode::INTERNAL_SERVER_ERROR.into_response());
             };
-            let headers: Option<Vec<(String, String)>> = parts
+            let headers: Option<Vec<(String, String)>> = response_parts
                 .headers
                 .iter()
                 .map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
                 .collect();
             if let Some(headers) = headers {
-                let stored = Stored {
-                    headers,
-                    body: base64::engine::general_purpose::STANDARD.encode(&bytes),
-                };
-                if let Ok(json) = serde_json::to_vec(&stored) {
-                    cache.set_bytes(&key, json, layer.ttl).await;
+                let vary = vary
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|name| {
+                        let value = header_text(&request_headers, &name);
+                        (name, value)
+                    })
+                    .collect();
+                if let Some(stored) = encode(&Meta { headers, vary }, &bytes) {
+                    cache.set_bytes(&key, stored, layer.ttl).await;
                 }
             }
             Ok(axum::response::Response::from_parts(
-                parts,
+                response_parts,
                 Body::from(bytes),
             ))
         })
@@ -597,7 +785,7 @@ mod tests {
         cache.set("a", b"2".to_vec(), Duration::ZERO).await.unwrap();
         assert_eq!(cache.get("a").await.unwrap(), None);
         assert!(
-            cache.lock().is_empty(),
+            cache.lock().values.is_empty(),
             "an expired value is dropped when read"
         );
 
@@ -615,7 +803,65 @@ mod tests {
             "closest to expiring went"
         );
         assert!(cache.get("f").await.unwrap().is_some());
-        assert!(cache.lock().len() <= 4);
+        assert!(cache.lock().values.len() <= 4);
+    }
+
+    #[tokio::test]
+    async fn memory_is_bounded_by_size_too() {
+        let cache = MemoryCache::new(1_000).max_bytes(1_000);
+        let hour = Duration::from_secs(3600);
+        for n in 0..10_u64 {
+            let ttl = hour + Duration::from_secs(n);
+            cache
+                .set(&format!("k{n}"), vec![0; 199], ttl)
+                .await
+                .unwrap();
+        }
+        {
+            let entries = cache.lock();
+            assert!(entries.bytes <= 1_000, "{}", entries.bytes);
+            let kept: usize = entries
+                .values
+                .iter()
+                .map(|(k, (_, v))| k.len() + v.len())
+                .sum();
+            assert_eq!(kept, entries.bytes, "the count of bytes stays right");
+            assert!(entries.values.contains_key("k9"), "the latest is kept");
+            assert!(
+                !entries.values.contains_key("k0"),
+                "closest to expiring went"
+            );
+        }
+
+        // Too large to keep at all; and replacing a value counts its size once.
+        cache.set("big", vec![0; 2_000], hour).await.unwrap();
+        assert_eq!(cache.get("big").await.unwrap(), None);
+        cache.set("k9", vec![1; 10], hour).await.unwrap();
+        let entries = cache.lock();
+        let kept: usize = entries
+            .values
+            .iter()
+            .map(|(k, (_, v))| k.len() + v.len())
+            .sum();
+        assert_eq!(kept, entries.bytes);
+    }
+
+    #[test]
+    fn kept_answers_read_back() {
+        let meta = Meta {
+            headers: vec![("content-type".into(), "application/json".into())],
+            vary: vec![("x-tenant".into(), "a".into())],
+        };
+        let body = vec![0_u8, 159, 146, 150, 255];
+        let (read, again) = decode(encode(&meta, &body).unwrap()).unwrap();
+        assert_eq!(again, body);
+        assert_eq!(read.headers, meta.headers);
+        assert_eq!(read.vary, meta.vary);
+        assert!(
+            decode(b"{\"headers\":[]}".to_vec()).is_none(),
+            "0.7.0's format is a miss"
+        );
+        assert!(decode(b"cdr1\0\0\0\xff{}".to_vec()).is_none());
     }
 
     #[test]

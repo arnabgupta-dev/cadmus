@@ -657,11 +657,21 @@ where
         self
     }
 
-    /// Keeps the answers of the `GET` added so far for `ttl`, per address and per login, as
-    /// [`crate::cache::CacheLayer`] does.
+    /// Keeps the answers of the `GET` added so far for `ttl`, per address and per caller, as
+    /// [`crate::cache::CacheLayer::new`] does: who sent each request is checked before the
+    /// cache is.
     #[must_use]
     pub fn cached(mut self, ttl: std::time::Duration) -> Self {
         self.router = self.router.layer(crate::cache::CacheLayer::new(ttl));
+        self
+    }
+
+    /// Keeps the answers of the `GET` added so far for `ttl`, the same for everyone, as
+    /// [`crate::cache::CacheLayer::public`] does: for a route that does not depend on who
+    /// asks, no login is checked before answering from the cache.
+    #[must_use]
+    pub fn cached_public(mut self, ttl: std::time::Duration) -> Self {
+        self.router = self.router.layer(crate::cache::CacheLayer::public(ttl));
         self
     }
 

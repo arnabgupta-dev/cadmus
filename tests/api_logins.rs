@@ -283,11 +283,41 @@ async fn refresh_tokens_rotate_and_a_reused_one_ends_the_login() {
     let access = second.json()["access_token"].as_str().unwrap().to_owned();
     assert_eq!(bearer(&app, &access, "/api/note").await, StatusCode::OK);
 
-    // r1 was spent: using it again means it was copied, so the whole login ends, r2 too.
+    // Sent again at once, r1 is a client trying again after an answer it never got: it gets
+    // a new token, which replaces r2, and the login goes on.
+    let retried = post_json(&app, "/api/auth/refresh", json!({ "refresh_token": r1 })).await;
+    assert_eq!(retried.status, StatusCode::OK, "{}", retried.text);
+    let r2b = retried.json()["refresh_token"].as_str().unwrap().to_owned();
+    assert_ne!(r2b, r2);
+    let replaced = post_json(&app, "/api/auth/refresh", json!({ "refresh_token": r2 })).await;
+    assert_eq!(replaced.status, StatusCode::UNAUTHORIZED);
+    let next = post_json(&app, "/api/auth/refresh", json!({ "refresh_token": r2b })).await;
+    assert_eq!(next.status, StatusCode::OK, "{}", next.text);
+    let current = next.json()["refresh_token"].as_str().unwrap().to_owned();
+
+    // Later, a spent token used again means it was copied: the whole login ends.
+    let minute_ago = sea_orm::sea_query::Query::update()
+        .table(sea_orm::sea_query::Alias::new("auth_refresh_token"))
+        .value(
+            sea_orm::sea_query::Alias::new("used"),
+            chrono::Utc::now() - chrono::Duration::minutes(1),
+        )
+        .and_where(sea_orm::sea_query::ExprTrait::is_not_null(Expr::col(
+            sea_orm::sea_query::Alias::new("used"),
+        )))
+        .to_owned();
+    sea_orm::ConnectionTrait::execute(&db, &minute_ago)
+        .await
+        .unwrap();
     let replay = post_json(&app, "/api/auth/refresh", json!({ "refresh_token": r1 })).await;
     assert_eq!(replay.status, StatusCode::UNAUTHORIZED);
     assert_eq!(replay.json()["error"]["code"], "invalid_refresh_token");
-    let after = post_json(&app, "/api/auth/refresh", json!({ "refresh_token": r2 })).await;
+    let after = post_json(
+        &app,
+        "/api/auth/refresh",
+        json!({ "refresh_token": current }),
+    )
+    .await;
     assert_eq!(after.status, StatusCode::UNAUTHORIZED);
 
     // Logging out ends a login.

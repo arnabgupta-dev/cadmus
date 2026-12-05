@@ -94,6 +94,62 @@ pub(crate) async fn dump(
     Ok(json!({ "cadmus_dump": FORMAT, "models": models }))
 }
 
+/// The dump of these models as a body sent while it is read, one model at a time: only the
+/// rows of one model are in memory at once, and the request's time limit, which covers only
+/// the handler, does not cut a large dump short. A model that cannot be read ends the body
+/// early, so the file is incomplete JSON rather than a dump with a model missing.
+///
+/// # Errors
+/// [`AdminError::Config`] for a name that is not a model, before anything is sent.
+pub(crate) fn dump_body(
+    resources: &[Arc<dyn Resource>],
+    names: &[String],
+) -> Result<axum::body::Body, AdminError> {
+    let resources = ordered(resources, names)?;
+    let (send, receive) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(4);
+    tokio::spawn(async move {
+        let mut chunk = format!("{{\"cadmus_dump\": {FORMAT}, \"models\": [");
+        for (n, resource) in resources.iter().enumerate() {
+            let rows = match resource.dump().await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::error!(model = resource.slug(), %error, "could not dump a model");
+                    let _ = send
+                        .send(Err(std::io::Error::other(error.to_string())))
+                        .await;
+                    return;
+                }
+            };
+            if n > 0 {
+                chunk.push(',');
+            }
+            chunk.push_str(&format!(
+                "\n  {{\"model\": {}, \"rows\": [",
+                Value::from(resource.slug())
+            ));
+            for (i, row) in rows.iter().enumerate() {
+                chunk.push_str(if i > 0 { ",\n    " } else { "\n    " });
+                chunk.push_str(&serde_json::to_string(row).unwrap_or_else(|_| "null".into()));
+                if chunk.len() >= 64 * 1024
+                    && send
+                        .send(Ok(std::mem::take(&mut chunk).into_bytes()))
+                        .await
+                        .is_err()
+                {
+                    return;
+                }
+            }
+            chunk.push_str("\n  ]}");
+        }
+        chunk.push_str("\n]}\n");
+        let _ = send.send(Ok(chunk.into_bytes())).await;
+    });
+    let stream = futures_util::stream::unfold(receive, |mut receive| async move {
+        receive.recv().await.map(|item| (item, receive))
+    });
+    Ok(axum::body::Body::from_stream(stream))
+}
+
 /// What a load wrote to one model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelLoaded {
