@@ -44,7 +44,7 @@ pub(crate) fn router(state: Arc<AdminState>) -> Router {
     let b = state.base.clone();
     let methods = &state.auth.methods;
     let mut router = Router::new();
-    if !methods.providers.is_empty() || methods.magic_link {
+    if methods.providers.iter().any(|p| p.browser_login()) || methods.magic_link {
         router = router.route(&format!("{b}/login/code"), get(code_page).post(code_submit));
     }
     #[cfg(feature = "magic-link")]
@@ -887,7 +887,12 @@ pub(crate) fn invite(
         ("Log in here to get started:", "Log in")
     };
     let mut after = String::from("The link works for 7 days, once.");
-    let others: Vec<&str> = methods.providers.iter().map(|p| p.label.as_str()).collect();
+    let others: Vec<&str> = methods
+        .providers
+        .iter()
+        .filter(|p| p.browser_login())
+        .map(|p| p.label.as_str())
+        .collect();
     if !others.is_empty() {
         after.push_str(&format!(
             " You can also log in with {} using this address.",

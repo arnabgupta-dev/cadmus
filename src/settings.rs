@@ -638,7 +638,10 @@ impl AuthMethod {
 pub struct OAuthClient {
     /// The app's public identifier.
     pub client_id: String,
-    /// The app's secret; keep it in the environment.
+    /// The app's secret; keep it in the environment. It may be empty for an OpenID Connect
+    /// provider (Google, Microsoft, `oidc`) that apps log in with by sending its ID tokens to
+    /// `POST /api/auth/<name>`, as with a single-tenant directory or Firebase: see
+    /// [`OAuthClient::without_secret`].
     pub client_secret: String,
     /// Other client IDs of yours whose ID tokens are accepted at `POST /api/auth/<name>`,
     /// such as the iOS and Android apps' own IDs at Google. `client_id` always is.
@@ -654,6 +657,15 @@ impl OAuthClient {
             client_secret: client_secret.into(),
             audiences: Vec::new(),
         }
+    }
+
+    /// An app registered without a secret, for an OpenID Connect provider that apps log in
+    /// with by sending its ID tokens (or a code they got with PKCE) to
+    /// `POST /api/auth/<name>`. The provider's sign-in button and redirects on the admin's
+    /// login page are off, as they need a secret.
+    #[must_use]
+    pub fn without_secret(client_id: impl Into<String>) -> Self {
+        Self::new(client_id, String::new())
     }
 
     /// Also accepts ID tokens issued to these client IDs (see [`OAuthClient::audiences`]).

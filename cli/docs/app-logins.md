@@ -135,6 +135,27 @@ Google's button only loads on a page whose address is listed under **Authorized 
 origins** in the OAuth client, such as `https://app.example.com`, and `http://localhost:5173`
 (wherever your app runs) while you develop.
 
+**Without a client secret.** A provider your apps only log in with through ID tokens needs
+no secret: register it with `OAuthClient::without_secret(client_id)`. That suits a
+single-tenant Microsoft Entra directory whose app registration has none, or Firebase
+Authentication, whose ID tokens are checked through its OpenID Connect issuer with your
+Firebase project's ID as the client ID:
+
+```rust
+AuthMethod::Oidc(OidcProvider::new(
+    "firebase",
+    "Firebase",
+    format!("https://securetoken.google.com/{}", env("FIREBASE_PROJECT_ID")?),
+    OAuthClient::without_secret(env("FIREBASE_PROJECT_ID")?),
+)),
+```
+
+The app sends what the Firebase SDK gives it, `await user.getIdToken()`, as `id_token` to
+`POST /api/auth/firebase`. Without a secret, the provider has no button on the admin's login
+page (signing in in the browser needs one), and `server.public_url` is not needed for it. A
+code from an app is still traded when the provider has a token endpoint, as a public client
+whose PKCE `code_verifier` stands in for the secret.
+
 **Or the code** the provider sent back to the app, which the server trades using the client
 secret. This works with every provider, and is the only way for GitHub and Facebook, which
 issue no ID tokens:

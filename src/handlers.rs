@@ -646,6 +646,7 @@ pub(crate) fn login_page_as(
     let buttons: Vec<LoginButton<'_>> = methods
         .providers
         .iter()
+        .filter(|p| p.browser_login())
         .map(|p| LoginButton {
             name: &p.name,
             label: &p.label,

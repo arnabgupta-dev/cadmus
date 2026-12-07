@@ -584,3 +584,122 @@ async fn the_api_documentation_lists_the_providers() {
         json!(["acme"])
     );
 }
+
+/// Firebase as it really is: its discovery document names only the issuer and the keys (no
+/// sign-in page, no token endpoint), tokens are issued to the project's ID, and the app was
+/// registered without a client secret.
+#[tokio::test]
+async fn firebase_id_tokens_log_in_without_a_client_secret() {
+    const PROJECT: &str = "demo-project";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let issuer = format!("{base}/{PROJECT}");
+    let document = json!({
+        "issuer": issuer,
+        "jwks_uri": format!("{base}/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"),
+        "response_types_supported": ["id_token"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": ["RS256"],
+    });
+    let routes = Router::new()
+        .route(
+            &format!("/{PROJECT}/.well-known/openid-configuration"),
+            get(move || async move { Json(document) }),
+        )
+        .route(
+            "/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com",
+            get(|| async {
+                Json(json!({"keys": [
+                    {"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "fb1", "n": KEY_N.trim(), "e": "AQAB"}
+                ]}))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+
+    let settings = Settings {
+        secret_key: SECRET.into(),
+        auth: AuthSettings {
+            methods: vec![
+                AuthMethod::Password,
+                AuthMethod::Oidc(OidcProvider::new(
+                    "firebase",
+                    "Firebase",
+                    issuer.clone(),
+                    OAuthClient::without_secret(PROJECT),
+                )),
+            ],
+            cookie_secure: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let db = common::database().await;
+    let app = App::with_settings(db.clone(), settings).unwrap();
+    app.migrate().await.unwrap();
+    common::create_staff(&db, "ada", "correct horse battery").await;
+    set_email(&db, "ada", "ada@acme.com").await.unwrap();
+    let app = app.router().unwrap();
+    let send = |request: Request<Body>| {
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+    };
+    let post = |body: Value| {
+        Request::post("/api/auth/firebase")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    // A token as the Firebase SDK hands it to the app: no nonce, `firebase` details.
+    let claims = json!({
+        "iss": issuer,
+        "aud": PROJECT,
+        "auth_time": now(),
+        "user_id": "uid-ada",
+        "sub": "uid-ada",
+        "iat": now(),
+        "exp": now() + 3600,
+        "email": "ada@acme.com",
+        "email_verified": true,
+        "firebase": {"identities": {"email": ["ada@acme.com"]}, "sign_in_provider": "password"},
+    });
+    let (status, body) = send(post(json!({"id_token": sign(&claims, KEY, Some("fb1"))}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply: Value = serde_json::from_str(&body).unwrap();
+    assert!(reply["access_token"].is_string(), "{body}");
+
+    // Another project's token, or one signed with a key Firebase never published.
+    let mut other = claims.clone();
+    other["aud"] = json!("someone-elses-project");
+    let (status, _) = send(post(json!({"id_token": sign(&other, KEY, Some("fb1"))}))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = send(post(
+        json!({"id_token": sign(&claims, OTHER_KEY, Some("fb1"))}),
+    ))
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // No code to trade: Firebase has no token endpoint.
+    let (status, body) = send(post(json!({
+        "code": "abc", "redirect_uri": "https://app.example.com/cb"
+    })))
+    .await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+
+    // Without a secret there is no browser sign-in: no button, no redirect.
+    let (status, page) = send(Request::get("/admin/login").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!page.contains("/auth/firebase/start"), "{page}");
+    let (status, _) = send(
+        Request::get("/admin/auth/firebase/start")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

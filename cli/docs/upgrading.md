@@ -27,9 +27,16 @@ index to `job_task` (migration `jobs.0003_task_lookup`).
   [More than one limit](rate-limits.md#more-than-one-limit).
 - **A request body limit per path**: `App::path_body_limit(prefix, Some(bytes))`, like
   `path_timeout`. See [Limits per path](deploying.md#limits-per-path).
+- **Providers without a client secret**: `OAuthClient::without_secret(client_id)` for an
+  OpenID Connect provider that apps log in with by sending its ID tokens, such as a
+  single-tenant Microsoft directory or Firebase. Such a provider has no button on the admin's
+  login page. See [Without a client secret](app-logins.md#google-microsoft-github-facebook-and-openid-connect).
 
 ### Fixes
 
+- **Providers whose discovery document has no sign-in page or token endpoint**, such as
+  Firebase, which only issues ID tokens, could not be used at all: reading the document
+  failed. Their ID tokens are now accepted at `POST /api/auth/<name>`.
 - **Routes kept with `.cached(..)` check who is asking** before answering from the cache.
   Answers are kept per account (and its permissions) rather than only per credentials, so an
   API key sent in `X-API-Key`, a logged-out token, a revoked key or an account that may no

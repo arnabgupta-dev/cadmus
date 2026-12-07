@@ -234,13 +234,15 @@ impl Methods {
                 _ => unreachable!("refused above without a provider feature"),
             }
         }
+        // Providers that take only ID tokens from apps never send anyone back here.
+        let redirecting = providers.iter().find(|provider| provider.browser_login());
         let public_url = match public_url.map(str::trim).filter(|url| !url.is_empty()) {
             Some(url) => Some(check_public_url(url)?),
-            None if !providers.is_empty() => {
+            None if redirecting.is_some() => {
                 return Err(AdminError::Config(format!(
                     "server.public_url is not set, but `{}` sends people to another site and \
                      needs to know where to send them back, e.g. `http://localhost:3000`",
-                    providers[0].name
+                    redirecting.map_or("", |provider| provider.name.as_str())
                 )));
             }
             None if magic_link => {
@@ -390,8 +392,12 @@ struct Oidc {
 #[derive(Debug, Deserialize)]
 struct Discovery {
     issuer: String,
-    authorization_endpoint: String,
-    token_endpoint: String,
+    /// Absent from providers that only issue ID tokens to apps, such as Firebase: they
+    /// have no browser sign-in to send people to and no code to trade.
+    #[serde(default)]
+    authorization_endpoint: Option<String>,
+    #[serde(default)]
+    token_endpoint: Option<String>,
     #[serde(default)]
     userinfo_endpoint: Option<String>,
     #[serde(default)]
@@ -512,7 +518,11 @@ impl Provider {
                 )
             }
         };
-        if client.client_id.trim().is_empty() || client.client_secret.trim().is_empty() {
+        if client.client_id.trim().is_empty() {
+            return Err(format!("{name}: client_id must be set"));
+        }
+        // Only OpenID Connect providers can work without one: through ID tokens from apps.
+        if client.client_secret.trim().is_empty() && !matches!(kind, Kind::Oidc(_)) {
             return Err(format!(
                 "{name}: client_id and client_secret must both be set"
             ));
@@ -524,6 +534,12 @@ impl Provider {
             kind,
             base,
         })
+    }
+
+    /// Whether people can log in through it in the browser, on the admin's login page: not
+    /// without a client secret, which the provider needs to hand the code over.
+    pub(crate) fn browser_login(&self) -> bool {
+        !self.client.client_secret.trim().is_empty()
     }
 
     /// `url` on the real site, or the same path on the stand-in that replaces it.
@@ -580,7 +596,13 @@ impl Provider {
                 self.discovery(oidc, http)
                     .await?
                     .authorization_endpoint
-                    .clone(),
+                    .clone()
+                    .ok_or_else(|| {
+                        format!(
+                            "{} has no sign-in page (authorization_endpoint)",
+                            self.label
+                        )
+                    })?,
                 "openid email profile",
             ),
             Kind::GitHub => (self.endpoint(GITHUB_AUTHORIZE), "read:user user:email"),
@@ -699,8 +721,17 @@ impl Provider {
         let methods = &discovery.token_endpoint_auth_methods_supported;
         // HTTP Basic is the standard's default; some providers only take the form fields.
         let basic = methods.is_empty() || methods.iter().any(|m| m == "client_secret_basic");
-        let mut request = http.post(&discovery.token_endpoint);
-        if basic {
+        let endpoint = discovery.token_endpoint.as_deref().ok_or_else(|| {
+            Failure::Broken(format!(
+                "{} trades no codes (token_endpoint); send its ID token instead",
+                self.label
+            ))
+        })?;
+        let mut request = http.post(endpoint);
+        if !self.browser_login() {
+            // A public client: the PKCE verifier stands in for the secret (RFC 7636).
+            form.push(("client_id", self.client.client_id.as_str()));
+        } else if basic {
             // RFC 6749 §2.3.1: both parts are form-encoded before Basic encoding.
             request = request.basic_auth(
                 form_encode(&self.client.client_id),
@@ -1135,6 +1166,7 @@ async fn start(
     let methods = &state.auth.methods;
     let provider = methods
         .provider(&name)
+        .filter(|provider| provider.browser_login())
         .ok_or_else(|| AdminError::NotFound(format!("login method `{name}`")))?;
     let flow = Flow {
         provider: name,
@@ -1189,6 +1221,7 @@ async fn callback(
     let methods = &state.auth.methods;
     let provider = methods
         .provider(&name)
+        .filter(|provider| provider.browser_login())
         .ok_or_else(|| AdminError::NotFound(format!("login method `{name}`")))?;
     let flow = jar
         .get(FLOW_COOKIE)
@@ -1296,8 +1329,8 @@ mod tests {
     fn discovery(issuer: &str) -> Discovery {
         Discovery {
             issuer: issuer.into(),
-            authorization_endpoint: String::new(),
-            token_endpoint: String::new(),
+            authorization_endpoint: None,
+            token_endpoint: None,
             userinfo_endpoint: None,
             token_endpoint_auth_methods_supported: Vec::new(),
             jwks_uri: None,
@@ -1461,6 +1494,22 @@ mod tests {
                 Some("http://localhost")
             )
             .contains("client_id")
+        );
+        // Only OpenID Connect providers can do without a secret, taking ID tokens from apps,
+        // and then they need no public address.
+        assert!(
+            check(
+                vec![AuthMethod::GitHub(OAuthClient::without_secret("id"))],
+                Some("http://localhost")
+            )
+            .contains("client_secret")
+        );
+        assert_eq!(
+            check(
+                vec![AuthMethod::Google(OAuthClient::without_secret("id"))],
+                None
+            ),
+            ""
         );
         let custom = |name: &str, issuer: &str| {
             AuthMethod::Oidc(crate::settings::OidcProvider::new(
