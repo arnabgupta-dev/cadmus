@@ -97,6 +97,7 @@ pub struct App {
     path_body_limits: Vec<(String, Option<usize>)>,
     docs: DocsConfig,
     more_docs: Vec<(String, DocsConfig)>,
+    impersonation: Option<crate::Impersonation>,
     home: HomeConfig,
     /// `None` reads `LOG_LEVEL` when the server starts.
     log_level: Option<tracing::Level>,
@@ -185,6 +186,7 @@ impl App {
             path_body_limits: Vec::new(),
             docs: DocsConfig::new(),
             more_docs: Vec::new(),
+            impersonation: None,
             home: HomeConfig::new(),
             log_level: None,
             mailer: None,
@@ -601,6 +603,27 @@ impl App {
     #[must_use]
     pub fn docs(mut self, docs: DocsConfig) -> Self {
         self.docs = docs;
+        self
+    }
+
+    /// Lets staff sign in as other accounts, to see and do what they would, for support.
+    /// Off by default; it needs the built-in accounts.
+    ///
+    /// Staff need the permission `impersonate_user` on accounts (under Accounts in the
+    /// permission forms); superusers have it. Nobody can sign in as a superuser, and only
+    /// superusers as other staff. Each sign-in is a grant whose id the token carries, checked
+    /// on every request: ending it, or taking the permission away, stops it at once. It
+    /// lasts an hour at most ([`Impersonation::lasts`]) and is never refreshed. Requests
+    /// made under it have the account's permissions, cannot change its password, two-factor
+    /// login or keys, and are recorded in the audit log with the member of staff
+    /// ([`crate::Actor::impersonator`], [`crate::CurrentUser::impersonator`]).
+    ///
+    /// ```ignore
+    /// app.impersonation(Impersonation::new().handoff_url("https://console.example.com/impersonate"))
+    /// ```
+    #[must_use]
+    pub fn impersonation(mut self, impersonation: crate::Impersonation) -> Self {
+        self.impersonation = Some(impersonation);
         self
     }
 
@@ -1994,6 +2017,9 @@ impl App {
             .pages_shared(self.pages.clone(), self.dashboard.clone());
         for (mount, more) in &self.more_docs {
             builder = builder.docs_at(mount.clone(), more.clone());
+        }
+        if let Some(impersonation) = &self.impersonation {
+            builder = builder.impersonation(impersonation.clone());
         }
         if let Some(base) = &self.admin_base {
             builder = builder.base_path(base.clone());

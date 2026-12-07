@@ -69,6 +69,7 @@ mod html;
     feature = "resend"
 ))]
 mod https;
+mod impersonation;
 mod inspect;
 mod jobs;
 mod jobs_admin;
@@ -128,6 +129,7 @@ pub use encryption::FieldCipher;
 pub use error::{AdminError, ApiError, ApiResult, ErrorFormat, ErrorReply};
 pub use home::HomeConfig;
 pub use html::clean_html;
+pub use impersonation::Impersonation;
 pub use jobs::{Job, JobContext, run as job_run, schedule as job_schedule};
 pub use login_api::{LoginOutcome, Logins, TokenPair};
 pub use login_store::{DatabaseLoginStore, LoginAttemptStore};
@@ -259,6 +261,8 @@ pub(crate) struct AdminState {
     pub(crate) docs: Option<docs::Docs>,
     /// More documents, each of part of the API, with pages of their own (`App::docs_at`).
     pub(crate) more_docs: Vec<docs::Docs>,
+    /// Whether staff may sign in as other accounts, and how (`App::impersonation`).
+    pub(crate) impersonation: Option<impersonation::Impersonation>,
     pub(crate) templates: minijinja::Environment<'static>,
     /// Sends login links and password resets.
     pub(crate) mailer: Arc<dyn mail::Mailer>,
@@ -412,6 +416,9 @@ impl Admin {
             router = router.merge(handlers::pages::router(Arc::clone(&self.state)));
         }
         if self.state.accounts.is_some() {
+            if self.state.impersonation.is_some() {
+                router = router.merge(impersonation::router(Arc::clone(&self.state)));
+            }
             router
                 .merge(accounts::router(Arc::clone(&self.state)))
                 .merge(signup_rules::router(Arc::clone(&self.state)))
@@ -436,6 +443,7 @@ pub struct AdminBuilder {
     accounts: Option<sea_orm::DatabaseConnection>,
     docs: DocsConfig,
     more_docs: Vec<(String, DocsConfig)>,
+    impersonation: Option<impersonation::Impersonation>,
     /// The project's own documented routes, for the documentation.
     documented: routing::Documented,
     settings: UiSettings,
@@ -458,6 +466,13 @@ pub struct AdminBuilder {
 }
 
 impl AdminBuilder {
+    /// Lets staff sign in as other accounts; see [`crate::App::impersonation`].
+    #[must_use]
+    pub fn impersonation(mut self, impersonation: Impersonation) -> Self {
+        self.impersonation = Some(impersonation);
+        self
+    }
+
     /// Adds a page of the project's own; see [`crate::App::admin_page`].
     #[must_use]
     pub fn page(mut self, page: AdminPage) -> Self {
@@ -801,6 +816,7 @@ impl AdminBuilder {
                 accounts: self.accounts,
                 docs,
                 more_docs,
+                impersonation: self.impersonation,
                 templates,
                 mailer: self.mailer.unwrap_or_else(|| Arc::new(mail::LogMailer)),
                 rate_limits,

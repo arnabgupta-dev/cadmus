@@ -72,6 +72,7 @@ fn request(
             username: session.username.clone(),
             access: session.access.clone(),
             via: Via::Admin,
+            impersonator: session.impersonator().map(str::to_owned),
         },
         url,
         base: state.base.clone(),

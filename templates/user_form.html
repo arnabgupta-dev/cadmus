@@ -110,6 +110,29 @@ var e = document.querySelector("[data-focus]"); if (e) e.focus();
   {% if not identities %}<style>.linked { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; } .linked li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); }</style>{% endif %}
   {% endif %}
 
+  {% if impersonation and (impersonation.can_start or impersonation.why_not or impersonation.standing) %}
+  <section class="panel panel-pad" aria-labelledby="h-impersonate">
+    <h2 id="h-impersonate">Sign in as this account</h2>
+    {% if impersonation.can_start %}
+    <p class="muted" style="margin:4px 0 12px">See and do what this account would, with its permissions{% if not account_staff %}, in the app{% endif %}, for an hour at most. It is recorded in the audit log under your name.</p>
+    <div class="field">
+      <label for="f-reason">Reason</label>
+      <input id="f-reason" name="reason" form="impersonate-form" maxlength="500" autocomplete="off" placeholder="Such as a support ticket">
+    </div>
+    <button class="btn" type="submit" form="impersonate-form">Sign in as {{ username }}</button>
+    {% elif impersonation.why_not %}<p class="muted">{{ impersonation.why_not }}</p>{% endif %}
+    {% if impersonation.standing %}
+    <ul class="linked">
+      {% for g in impersonation.standing %}
+      <li><span><strong>{{ g.staff }}</strong> is signed in as this account<br><span class="muted">since {{ g.started }}, until {{ g.expires }}{% if g.reason %} · {{ g.reason }}{% endif %}</span></span>
+        <button class="btn ghost" type="submit" form="end-{{ g.id }}">End</button></li>
+      {% endfor %}
+    </ul>
+    {% if not identities and not api_keys %}<style>.linked { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; } .linked li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); }</style>{% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
+
   <section class="panel panel-pad" aria-labelledby="h-status">
     <h2 id="h-status">Status</h2>
     <label class="option"><input type="checkbox" name="is_active" value="true"{% if account_active %} checked{% endif %}><span><strong>Active</strong><span>Can log in. Untick to lock the account out without deleting it.</span></span></label>
@@ -147,6 +170,8 @@ var e = document.querySelector("[data-focus]"); if (e) e.focus();
 <form id="delete-form" method="post" action="{{ base }}/auth/users/{{ id }}/delete"><input type="hidden" name="_csrf" value="{{ csrf }}"></form>
 <form id="invite-form" method="post" action="{{ base }}/auth/users/{{ id }}/invite"><input type="hidden" name="_csrf" value="{{ csrf }}"></form>
 {% for k in api_keys %}<form id="revoke-{{ k.id }}" method="post" action="{{ base }}/auth/users/{{ id }}/api-keys/{{ k.id }}/delete"><input type="hidden" name="_csrf" value="{{ csrf }}"></form>{% endfor %}
+{% if impersonation %}<form id="impersonate-form" method="post" action="{{ base }}/auth/users/{{ id }}/impersonate"><input type="hidden" name="_csrf" value="{{ csrf }}"></form>
+{% for g in impersonation.standing %}<form id="end-{{ g.id }}" method="post" action="{{ base }}/auth/impersonations/{{ g.id }}/end"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ id }}"></form>{% endfor %}{% endif %}
 {% for i in identities %}<form id="unlink-{{ i.id }}" method="post" action="{{ base }}/auth/users/{{ id }}/identities/{{ i.id }}/delete"><input type="hidden" name="_csrf" value="{{ csrf }}"></form>{% endfor %}
 <dialog id="confirm-delete" aria-labelledby="confirm-title">
   <div class="dialog-body"><h2 id="confirm-title">Delete {{ username }}?</h2><p class="muted">The account can no longer log in, and its tokens stop working at once. This cannot be undone; to lock it out for now, untick Active instead.</p></div>

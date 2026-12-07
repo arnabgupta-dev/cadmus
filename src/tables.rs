@@ -9,7 +9,7 @@ use crate::error::AdminError;
 static PREFIX: OnceLock<String> = OnceLock::new();
 
 /// The built-in tables, without the prefix.
-pub(crate) const BUILT_IN: [&str; 17] = [
+pub(crate) const BUILT_IN: [&str; 18] = [
     "auth_user",
     "auth_group",
     "auth_user_group",
@@ -21,6 +21,7 @@ pub(crate) const BUILT_IN: [&str; 17] = [
     "auth_refresh_token",
     "auth_signup_rule",
     "auth_login_attempt",
+    "auth_impersonation",
     "storage_file",
     "storage_upload",
     "job_schedule",

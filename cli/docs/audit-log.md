@@ -29,6 +29,10 @@ Then run `cargo run -- migrate`: it adds the table the log needs, `audit_entry`.
   (`locked_out`) and logout (`logout`), from the admin (`admin`) or an app (`api`), with the
   client's address. A name that matches no account is recorded as typed. An entry that
   cannot be written is logged as a warning and never stops a login.
+- **Staff signed in as other accounts** ([impersonation](impersonation.md)): each start and
+  end on the account's logins (`impersonation_started`, `impersonation_ended`), and every
+  change made meanwhile names the member of staff with the account (**sam, signed in as
+  ann**; `impersonator` in the history endpoint).
 - Other changes to an account's powers and keys, on the account's History page: API keys
   made and revoked (`api_key_created`, `api_key_revoked`), and the commands
   `createsuperuser`, `promote`, `changepassword` and `totp` (shown as made by the app,

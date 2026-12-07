@@ -359,6 +359,9 @@ pub(crate) async fn me(
         "staff": session.access.is_staff(),
         "superuser": session.access.is_superuser(),
     });
+    if let Some(staff) = session.impersonator() {
+        me["impersonated_by"] = json!(staff);
+    }
     if let Some(db) = &state.accounts
         && let Some(account) = crate::users::find_account(db, &session.username).await?
     {

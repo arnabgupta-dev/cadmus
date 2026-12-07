@@ -238,6 +238,7 @@ pub(crate) async fn run(
             username: session.username.clone(),
             access: session.access.clone(),
             via: crate::acting::Via::Admin,
+            impersonator: session.impersonator().map(str::to_owned),
         },
     };
     let outcome = crate::acting::scope(session, crate::acting::Via::Admin, (action.run)(ctx)).await;

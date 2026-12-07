@@ -237,7 +237,7 @@ auth: AuthSettings {
 
 | Request | What it does |
 |---|---|
-| `GET /api/auth/me` | who is logged in: username, `staff`, `superuser`, name, `two_factor` |
+| `GET /api/auth/me` | who is logged in: username, `staff`, `superuser`, name, `two_factor`, and `impersonated_by` for a member of staff [signed in as the account](impersonation.md) |
 | `PATCH /api/auth/me` | change `first_name`, `last_name`, `phone` |
 | `POST /api/auth/me/password` `{"current", "password"}` | new password; answers with new tokens (older logins end) |
 | `POST /api/auth/me/totp` | a new authenticator key: `secret` and an `otpauth://` `uri` for a QR code |

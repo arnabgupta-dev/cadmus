@@ -345,6 +345,7 @@ impl AuthConfig {
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect(),
+            imp: None,
         };
         jsonwebtoken::encode(
             &Header::new(Algorithm::HS256),
@@ -353,6 +354,31 @@ impl AuthConfig {
                 .map_err(|e| AdminError::Config(format!("could not create signing key: {e}")))?,
         )
         .map_err(|e| AdminError::Config(format!("could not sign token: {e}")))
+    }
+
+    /// Signs a login token for `username` that a member of staff uses while signed in as
+    /// it, under the impersonation `grant`, until `exp`. It is signed with a key of its own,
+    /// so that a server that knows nothing of impersonation refuses it rather than taking it
+    /// for an ordinary login.
+    pub(crate) fn issue_impersonation(
+        &self,
+        username: &str,
+        password_hash: &str,
+        grant: &str,
+        exp: u64,
+    ) -> Result<String, AdminError> {
+        let claims = Claims {
+            pw: fingerprint(password_hash),
+            sub: username.to_owned(),
+            iat: unix_now(),
+            exp,
+            csrf: rand::random::<[u8; 16]>()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+            imp: Some(grant.to_owned()),
+        };
+        self.seal(IMPERSONATION_PURPOSE, &claims)
     }
 
     /// Sets the login methods (see [`crate::settings::AuthSettings::methods`]).
@@ -397,8 +423,18 @@ impl AuthConfig {
             .find_map(|secret| decode(&Self::purpose_key(secret, purpose), token))
     }
 
+    /// The claims of a login token: an ordinary one, or one of a member of staff signed in
+    /// as another account, which carries its grant. The grant is not checked here.
     pub(crate) fn verify(&self, token: &str) -> Option<Claims> {
-        self.secrets().find_map(|secret| decode(secret, token))
+        if let Some(claims) = self
+            .secrets()
+            .find_map(|secret| decode::<Claims>(secret, token))
+        {
+            // Only a token signed for impersonation may name a grant.
+            return claims.imp.is_none().then_some(claims);
+        }
+        self.open::<Claims>(IMPERSONATION_PURPOSE, token)
+            .filter(|claims| claims.imp.is_some())
     }
 }
 
@@ -428,6 +464,9 @@ pub(crate) struct Credentials {
     pub(crate) totp: Option<String>,
 }
 
+/// What tokens of staff signed in as another account are signed for.
+const IMPERSONATION_PURPOSE: &str = "impersonation";
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Claims {
     pub(crate) sub: String,
@@ -440,6 +479,10 @@ pub(crate) struct Claims {
     /// are then refused.
     #[serde(default)]
     pw: String,
+    /// The impersonation grant this token was issued under, for a member of staff signed in
+    /// as the account; checked on every request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) imp: Option<String>,
 }
 
 /// An account allowed into the admin.
@@ -1183,6 +1226,8 @@ pub(crate) struct Session {
     data: Option<Arc<dyn std::any::Any + Send + Sync>>,
     /// The app's permission policy, if it has one.
     pub(crate) policy: Option<crate::policy::Shared>,
+    /// For a member of staff signed in as this account: the grant, and their username.
+    impersonation: Option<(String, String)>,
 }
 
 /// A request as the function given to [`crate::App::authenticate_with`] sees it.
@@ -1276,6 +1321,16 @@ impl Session {
         self.api_key
     }
 
+    /// The member of staff signed in as this account, if one is.
+    pub(crate) fn impersonator(&self) -> Option<&str> {
+        self.impersonation.as_ref().map(|(_, staff)| staff.as_str())
+    }
+
+    /// The impersonation grant this request was made under, if any.
+    pub(crate) fn grant(&self) -> Option<&str> {
+        self.impersonation.as_ref().map(|(grant, _)| grant.as_str())
+    }
+
     /// Refuses cookie sessions: the JSON API has no CSRF token, so it only accepts credentials
     /// a browser cannot attach on its own.
     pub(crate) fn require_bearer(&self) -> Result<(), AdminError> {
@@ -1342,7 +1397,21 @@ impl Session {
         {
             return Ok(None);
         }
-        Ok(access.map(|access| Self {
+        let Some(access) = access else {
+            return Ok(None);
+        };
+        // A member of staff signed in as the account: the grant must still stand, and they
+        // must still be allowed to.
+        let impersonation = match claims.imp {
+            Some(grant) => {
+                match crate::impersonation::check(state, &grant, &user.username, &access).await? {
+                    Some(staff) => Some((grant, staff)),
+                    None => return Ok(None),
+                }
+            }
+            None => None,
+        };
+        Ok(Some(Self {
             username: claims.sub,
             access: state.restrict(access),
             csrf: claims.csrf,
@@ -1352,6 +1421,7 @@ impl Session {
             api_key: false,
             data: None,
             policy: state.policy.clone(),
+            impersonation,
         }))
     }
 
@@ -1374,6 +1444,7 @@ impl Session {
             api_key: true,
             data: found.data,
             policy: state.policy.clone(),
+            impersonation: None,
         }))
     }
 
@@ -1413,6 +1484,7 @@ impl Session {
             api_key: true,
             data: None,
             policy: state.policy.clone(),
+            impersonation: None,
         }))
     }
 
@@ -1435,12 +1507,18 @@ impl Session {
                 "an API key cannot change its account; log in instead".into(),
             ));
         }
+        if self.impersonation.is_some() {
+            return Err(AdminError::Forbidden(
+                "not while signed in as another account".into(),
+            ));
+        }
         Ok(())
     }
 
     /// Whether the login is recent enough to stand in for typing the password again.
     pub(crate) fn is_fresh(&self) -> bool {
-        unix_now().saturating_sub(self.issued_at) <= FRESH_LOGIN_SECS
+        self.impersonation.is_none()
+            && unix_now().saturating_sub(self.issued_at) <= FRESH_LOGIN_SECS
     }
 
     /// Whether this account has the permission `name` on `model` (see
@@ -1476,6 +1554,7 @@ impl Session {
             csrf: None,
             data: self.data.clone(),
             policy: None,
+            impersonator: self.impersonator().map(str::to_owned),
         }
     }
 
@@ -1661,6 +1740,8 @@ pub struct CurrentUser {
     data: Option<Arc<dyn std::any::Any + Send + Sync>>,
     /// The app's permission policy; `None` in the account a policy is handed.
     policy: Option<crate::policy::Shared>,
+    /// The member of staff signed in as this account, if one is.
+    impersonator: Option<String>,
 }
 
 impl CurrentUser {
@@ -1677,6 +1758,13 @@ impl CurrentUser {
     #[must_use]
     pub fn username(&self) -> &str {
         &self.username
+    }
+
+    /// The member of staff signed in as this account, if the request comes from one (see
+    /// [`crate::App::impersonation`]). The request has the account's permissions, not theirs.
+    #[must_use]
+    pub fn impersonator(&self) -> Option<&str> {
+        self.impersonator.as_deref()
     }
 
     /// Everything the account may do.
@@ -1865,6 +1953,7 @@ impl CurrentUser {
             session.check_csrf(submitted)?;
         }
         Ok(Some(Self {
+            impersonator: session.impersonator().map(str::to_owned),
             csrf: session.via_cookie.then_some(session.csrf),
             username: session.username,
             access: session.access,
@@ -1898,10 +1987,11 @@ pub(crate) async fn caller_for_cache(parts: &mut Parts) -> Result<Option<String>
     let session = Session::authenticate(parts, &state, true).await?;
     let caller = session.as_ref().map(|session| {
         format!(
-            "{}\0{}\0{}",
+            "{}\0{}\0{}\0{}",
             session.username,
             u8::from(session.read_only),
-            session.access.fingerprint()
+            session.access.fingerprint(),
+            session.impersonator().unwrap_or_default()
         )
     });
     parts.extensions.insert(Resolved(session));
@@ -1953,6 +2043,38 @@ mod tests {
         assert_eq!(
             Typed(&"x".repeat(1000)).to_string().len(),
             LONGEST_LOGIN_NAME
+        );
+    }
+
+    #[test]
+    fn only_tokens_signed_for_impersonation_carry_a_grant() {
+        let config = AuthConfig::new("0123456789abcdef0123456789abcdef").unwrap();
+        let exp = unix_now() + 60;
+        let signed = config
+            .issue_impersonation("ann", "hash", "grant-1", exp)
+            .unwrap();
+        assert_eq!(
+            config.verify(&signed).unwrap().imp.as_deref(),
+            Some("grant-1")
+        );
+        // The same claims under the ordinary key: refused, so a grant cannot be skipped
+        // by signing it as a plain login, nor one forged into a plain login.
+        let mut claims = config.verify(&signed).unwrap();
+        claims.imp = Some("grant-2".into());
+        let forged = jsonwebtoken::encode(
+            &Header::new(Algorithm::HS256),
+            &claims,
+            &EncodingKey::from_secret(&config.jwt_secret).unwrap(),
+        )
+        .unwrap();
+        assert!(config.verify(&forged).is_none());
+        // And a plain login token is no impersonation token.
+        let plain = config.issue("ann", "hash").unwrap();
+        assert!(config.verify(&plain).unwrap().imp.is_none());
+        assert!(
+            config
+                .open::<Claims>(IMPERSONATION_PURPOSE, &plain)
+                .is_none()
         );
     }
 

@@ -169,6 +169,8 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 .error { color: var(--danger); background: var(--danger-soft); border-color: color-mix(in oklab, var(--danger) 35%, transparent); }
 .alert.info { color: var(--ink-2); background: var(--surface-2); border-color: var(--line); }
 .alert.warn { color: var(--warn); background: var(--warn-soft); border-color: color-mix(in oklab, var(--warn) 35%, transparent); }
+.alert.impersonating { align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.alert.impersonating form { margin: 0; }
 .toast { position: fixed; z-index: 60; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 999px; background: var(--ink); color: var(--bg); box-shadow: var(--shadow-lift); font-weight: 500; animation: toast-in .25s var(--ease); max-width: calc(100vw - 32px); }
 .toast .i { color: var(--ok); }
 .toast.leaving { opacity: 0; transform: translate(-50%, 8px); transition: opacity .18s, transform .18s; }
@@ -383,6 +385,7 @@ dialog[open] { animation: pop .18s var(--ease); }
       <nav class="crumbs" aria-label="Breadcrumb">{% block crumbs %}<span class="here">{{ site.site_title }}</span>{% endblock %}</nav>
     </header>
     <main id="main" class="main" tabindex="-1">
+      {% if impersonator %}<div class="alert warn impersonating" role="status"><span>You are signed in as <strong>{{ user }}</strong>, by {{ impersonator }}. What you do here is recorded under both names.</span><form method="post" action="{{ base }}/auth/impersonation/end"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn" type="submit">Back to my account</button></form></div>{% endif %}
       {% if notice %}<div class="toast" role="status" aria-live="polite" data-toast><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>{{ notice }}</div>{% endif %}
       {% block content %}{% endblock %}
     </main>

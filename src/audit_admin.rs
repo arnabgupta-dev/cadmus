@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::AdminState;
 use crate::access::Action;
-use crate::audit::entry;
+use crate::audit::stored as entry;
 use crate::auth::Session;
 use crate::error::AdminError;
 use crate::handlers::{owned_row, render};
@@ -54,6 +54,8 @@ struct ChangeView {
 pub(crate) struct EntryView {
     at: String,
     username: Option<String>,
+    /// The member of staff signed in as `username` who made it, if one did.
+    impersonator: Option<String>,
     via: String,
     action: String,
     model: String,
@@ -126,6 +128,7 @@ pub(crate) fn entry_view(state: &AdminState, entry: entry::Model) -> EntryView {
     EntryView {
         at: entry.at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
         username: entry.username,
+        impersonator: entry.impersonator,
         via: entry.via,
         link: if entry.action == "delete" {
             None
@@ -206,7 +209,12 @@ async fn audit_log(
         select = select.filter(entry::Column::Model.eq(model.as_str()));
     }
     if let Some(user) = &user {
-        select = select.filter(entry::Column::Username.eq(user.trim()));
+        // What a member of staff did while signed in as others is theirs too.
+        select = select.filter(
+            sea_orm::Condition::any()
+                .add(entry::Column::Username.eq(user.trim()))
+                .add(entry::Column::Impersonator.eq(user.trim())),
+        );
     }
     let (entries, page, pages) = page_of(&state, db, select, query.page).await?;
     let models: Vec<(String, String)> = state

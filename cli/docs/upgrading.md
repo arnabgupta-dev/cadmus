@@ -9,7 +9,10 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 
 New features, and fixes, several of them for security. Nothing that worked in 0.7.0 needs
 changing for the new features: each is off until you turn it on. Run `migrate`: it adds an
-index to `job_task` (migration `jobs.0003_task_lookup`).
+index to `job_task` (migration `jobs.0003_task_lookup`), the table `auth_impersonation`
+(`auth.0007_impersonation`) and, with the audit log on, a column to `audit_entry`
+(`audit.0002_impersonator`). Until it has, the audit log's pages and history endpoint fail;
+changes are still recorded.
 
 ### New
 
@@ -37,6 +40,12 @@ index to `job_task` (migration `jobs.0003_task_lookup`).
 - **E-mails from templates**: `App::email_templates(EmailTemplates::from_dir(..)?)`, and
   `Mail`, taken by handlers (or `App::mail()`), to send them through the app's mailer. See
   [Messages of your own](email.md#messages-of-your-own).
+- **Signing in as another account** (impersonation), for support staff: with
+  `App::impersonation`, staff with the permission `impersonate_user` on accounts sign in as
+  an account, in the admin or through `POST /api/auth/impersonate`. Each sign-in is a grant
+  the token carries, checked on every request and ended at once from the admin or the API;
+  the audit log names the member of staff with each change. See
+  [Signing in as another account](impersonation.md).
 - **API documentation**: Scalar as the viewer at `docs` (`DocsConfig::viewer`); more than one
   document, each of the paths it names and with pages and a password of its own
   (`App::docs_at`, `DocsConfig::paths`); and a document rebuilt from data on request and kept

@@ -92,6 +92,32 @@ pub(crate) async fn note(state: &AdminState, event: Event, username: &str, place
     }
 }
 
+/// Writes an entry for a member of staff, `staff`, signing in as the account `username`, or
+/// for the end of it (`action`), on the account's logins.
+pub(crate) async fn impersonation(
+    state: &AdminState,
+    action: &str,
+    staff: &str,
+    username: &str,
+    details: &[(&str, serde_json::Value)],
+    place: Place,
+) {
+    let Some(db) = &state.audit else {
+        return;
+    };
+    let address = CLIENT.try_with(|address| *address).ok().flatten();
+    let mut entry = AuditEntry::new(MODEL, username, action).label(username);
+    if let Some(address) = address {
+        entry = entry.change("address", serde_json::Value::Null, address.to_string());
+    }
+    for (field, value) in details {
+        entry = entry.change(*field, serde_json::Value::Null, value.clone());
+    }
+    if let Err(error) = crate::audit::record_as(db, entry, Some(staff), place).await {
+        tracing::warn!(%error, %username, action, "could not write a sign-in as another account to the audit log");
+    }
+}
+
 /// Writes an entry for a change to the credentials or powers of account `username` (an API
 /// key made or revoked, made a superuser from the command line, ...), on the account's own
 /// record so that its History page shows it. `by` made the change, through `via`.

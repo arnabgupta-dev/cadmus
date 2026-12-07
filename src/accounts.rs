@@ -126,7 +126,7 @@ impl Submitted {
             .filter(|(model, name)| {
                 subjects.iter().any(|subject| {
                     subject.slug == *model
-                        && (Action::parse(name).is_some()
+                        && ((subject.actions && Action::parse(name).is_some())
                             || subject.own.iter().any(|(own, _)| own == name))
                 })
             })
@@ -141,6 +141,8 @@ struct Subject<'a> {
     label: &'a str,
     /// The model's own permissions: name and label.
     own: &'a [(String, String)],
+    /// Whether the four actions apply: not to accounts, which only superusers manage.
+    actions: bool,
 }
 
 /// Everything a permission can be about: each model, and file uploads if they are enabled.
@@ -152,6 +154,7 @@ fn subjects(state: &AdminState) -> Vec<Subject<'_>> {
             slug: r.slug(),
             label: r.label(),
             own: &r.options().permissions,
+            actions: true,
         })
         .collect();
     if state.uploads.is_some() {
@@ -159,10 +162,27 @@ fn subjects(state: &AdminState) -> Vec<Subject<'_>> {
             slug: FILES,
             label: "Files",
             own: &[],
+            actions: true,
+        });
+    }
+    if state.impersonation.is_some() {
+        all.push(Subject {
+            slug: crate::impersonation::MODEL,
+            label: "Accounts",
+            own: IMPERSONATE.as_slice(),
+            actions: false,
         });
     }
     all
 }
+
+/// The permission of accounts, for staff who may sign in as others.
+static IMPERSONATE: std::sync::LazyLock<[(String, String); 1]> = std::sync::LazyLock::new(|| {
+    [(
+        crate::impersonation::PERMISSION.to_owned(),
+        "Sign in as other accounts".to_owned(),
+    )]
+});
 
 #[derive(Serialize)]
 struct PermissionCell {
@@ -190,6 +210,7 @@ fn permission_grid<'a>(state: &'a AdminState, granted: &Access) -> Vec<Permissio
             label: subject.label,
             cells: Action::ALL
                 .into_iter()
+                .filter(|_| subject.actions)
                 .map(|action| PermissionCell {
                     value: format!("{}:{}", subject.slug, action.as_str()),
                     checked: granted.granted(subject.slug, action.as_str()),
@@ -422,6 +443,13 @@ async fn render_user(
         Some(id) if state.auth.api_keys => key_views(database(state)?, id).await?,
         _ => Vec::new(),
     };
+    let impersonation = match id {
+        Some(id) => match user::Entity::find_by_id(id).one(database(state)?).await? {
+            Some(account) => crate::impersonation::account_view(state, session, &account).await?,
+            None => None,
+        },
+        None => None,
+    };
     render(
         state,
         "user_form.html",
@@ -446,6 +474,7 @@ async fn render_user(
             permissions => Value::from(Serde(permission_grid(state, &view.grants))),
             identities => Value::from(Serde(&identities)),
             api_keys => Value::from(Serde(&api_keys)),
+            impersonation => Value::from(Serde(&impersonation)),
             can_invite => crate::login::can_invite(state),
             invite => view.invite,
             password_login => state.auth.methods.password,

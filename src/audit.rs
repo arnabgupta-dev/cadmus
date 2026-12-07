@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, ConnectionTrait, Set};
+use sea_orm::{ConnectionTrait, EntityTrait, Set};
 use serde_json::Value;
 
 use crate::acting::{Via, acting_user};
@@ -42,7 +42,9 @@ pub mod entry {
         pub at: DateTimeUtc,
         /// The account that made it; `None` for changes made by the app itself.
         pub username: Option<String>,
-        /// Where it came from: `admin`, `api`, `api_key`, `app` or `system`.
+        /// Where it came from: `admin`, `api`, `api_key`, `app` or `system`. When a member
+        /// of staff made it while signed in as the account, the audit log's pages and the
+        /// history endpoint also name them.
         pub via: String,
         /// The model's slug, as in the admin's addresses (`post`), or `auth_user` and
         /// `auth_group` for accounts and groups.
@@ -57,6 +59,45 @@ pub mod entry {
         /// The changed fields, as a JSON object of `[before, after]` pairs.
         #[sea_orm(column_type = "Text")]
         pub changes: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// The `audit_entry` table as it is stored, with the column [`entry::Model`] leaves out:
+/// who was signed in as the account (added in 0.7.1).
+pub(crate) mod stored {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("audit_entry")
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(indexed)]
+        pub at: DateTimeUtc,
+        pub username: Option<String>,
+        pub via: String,
+        pub model: String,
+        #[sea_orm(indexed)]
+        pub object_id: String,
+        pub action: String,
+        pub label: String,
+        #[sea_orm(column_type = "Text")]
+        pub changes: String,
+        /// The member of staff signed in as `username` who made the change, if one did.
+        pub impersonator: Option<String>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -170,7 +211,8 @@ fn via_name(via: Option<Via>) -> &'static str {
 }
 
 /// Writes `entry` to the audit log on `db`, which can be a transaction of yours, so the entry
-/// is kept only if your change is. The account is the [`crate::acting_user`], if any.
+/// is kept only if your change is. The account is the [`crate::acting_user`], if any, with
+/// the member of staff signed in as it, if one is.
 ///
 /// # Errors
 /// [`AdminError::Db`] if the entry cannot be written, as when `migrate` has not yet added the
@@ -179,7 +221,8 @@ pub async fn record<C: ConnectionTrait>(db: &C, entry: AuditEntry) -> Result<(),
     let actor = acting_user();
     let username = actor.as_ref().map(|a| a.username.clone());
     let via = via_name(actor.as_ref().map(|a| a.via));
-    write(db, entry, username, via).await
+    let impersonator = actor.and_then(|a| a.impersonator);
+    write(db, entry, username, via, impersonator).await
 }
 
 /// Like [`record`], for an entry made outside any account's request (a login): the account
@@ -190,7 +233,7 @@ pub(crate) async fn record_as<C: ConnectionTrait>(
     username: Option<&str>,
     via: &str,
 ) -> Result<(), AdminError> {
-    write(db, entry, username.map(str::to_owned), via).await
+    write(db, entry, username.map(str::to_owned), via, None).await
 }
 
 async fn write<C: ConnectionTrait>(
@@ -198,13 +241,14 @@ async fn write<C: ConnectionTrait>(
     entry: AuditEntry,
     username: Option<String>,
     via: &str,
+    impersonator: Option<String>,
 ) -> Result<(), AdminError> {
     let changes: serde_json::Map<String, Value> = entry
         .changes
         .into_iter()
         .map(|(field, (before, after))| (field, Value::Array(vec![before, after])))
         .collect();
-    entry::ActiveModel {
+    let row = stored::ActiveModel {
         at: Set(Utc::now()),
         username: Set(username),
         via: Set(via.to_owned()),
@@ -213,10 +257,13 @@ async fn write<C: ConnectionTrait>(
         action: Set(entry.action),
         label: Set(entry.label),
         changes: Set(Value::Object(changes).to_string()),
+        // Named only when there is one, so that entries are still written to a table that
+        // `migrate` has yet to give the column.
+        impersonator: impersonator.map_or(sea_orm::ActiveValue::NotSet, |who| Set(Some(who))),
         ..Default::default()
-    }
-    .insert(db)
-    .await?;
+    };
+    // Not `insert`, which would read the whole row back, column included.
+    stored::Entity::insert(row).exec(db).await?;
     Ok(())
 }
 

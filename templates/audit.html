@@ -56,7 +56,7 @@
     {% for e in entries %}
       <tr>
         <td data-label="When"><span class="num">{{ e.at }}</span></td>
-        <td data-label="Who">{{ e.username or "The app" }}<br><span class="via">{% if e.via == "admin" %}Admin{% elif e.via == "api" %}API{% elif e.via == "api_key" %}API key{% elif e.via == "app" %}App code{% else %}System{% endif %}</span></td>
+        <td data-label="Who">{% if e.impersonator %}{{ e.impersonator }}, signed in as {{ e.username }}{% else %}{{ e.username or "The app" }}{% endif %}<br><span class="via">{% if e.via == "admin" %}Admin{% elif e.via == "api" %}API{% elif e.via == "api_key" %}API key{% elif e.via == "app" %}App code{% else %}System{% endif %}</span></td>
         <td data-label="What"><span class="badge {{ e.action }}">{% if e.action == "create" %}Added{% elif e.action == "update" %}Changed{% elif e.action == "delete" %}Deleted{% else %}{{ e.action }}{% endif %}</span>{% if whole_log %}<br>{{ e.model_label }} {% if e.link %}<a href="{{ e.link }}">{{ e.label or "#" ~ e.object_id }}</a>{% else %}{{ e.label or "#" ~ e.object_id }}{% endif %}{% endif %}</td>
         <td data-label="Changes">{% if e.changes %}<dl class="changes">{% for c in e.changes %}<dt>{{ c.field }}</dt><dd>{% if e.action == "create" %}{% if c.after %}<ins>{{ c.after }}</ins>{% else %}<span class="none">empty</span>{% endif %}{% elif e.action == "delete" %}{% if c.before %}<del>{{ c.before }}</del>{% else %}<span class="none">empty</span>{% endif %}{% else %}{% if c.before %}<del>{{ c.before }}</del>{% else %}<span class="none">empty</span>{% endif %} → {% if c.after %}<ins>{{ c.after }}</ins>{% else %}<span class="none">empty</span>{% endif %}{% endif %}</dd>{% endfor %}</dl>{% else %}<span class="muted">—</span>{% endif %}</td>
       </tr>

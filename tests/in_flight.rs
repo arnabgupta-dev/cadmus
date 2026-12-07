@@ -3,7 +3,6 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -245,6 +244,7 @@ async fn a_store_that_cannot_count_them_is_treated_as_down() {
 mod redis {
     use super::*;
     use cadmus::{LoginAttemptStore, RedisLoginStore, RedisRateLimitStore};
+    use std::time::Duration;
 
     fn url() -> Option<String> {
         let url = std::env::var("TEST_REDIS_URL").ok();

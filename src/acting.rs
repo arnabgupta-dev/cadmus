@@ -23,6 +23,9 @@ pub struct Actor {
     pub access: Access,
     /// Where the change came from.
     pub via: Via,
+    /// The member of staff signed in as this account who made the change, if one did (see
+    /// [`crate::App::impersonation`]). The audit log records them with it.
+    pub impersonator: Option<String>,
 }
 
 /// Where a change came from.
@@ -100,6 +103,7 @@ pub async fn act_as<F: Future>(user: &CurrentUser, work: F) -> F::Output {
         username: user.username().to_owned(),
         access: user.access().clone(),
         via: Via::App,
+        impersonator: user.impersonator().map(str::to_owned),
     };
     ACTING.scope(actor, work).await
 }
@@ -115,6 +119,7 @@ pub(crate) async fn scope<F: Future>(session: &Session, via: Via, work: F) -> F:
         username: session.username.clone(),
         access: session.access.clone(),
         via,
+        impersonator: session.impersonator().map(str::to_owned),
     };
     ACTING.scope(actor, work).await
 }

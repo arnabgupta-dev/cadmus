@@ -166,6 +166,8 @@ pub(crate) fn render(
         base => &state.base,
         models => Value::from(Serde(&models)),
         user => session.map(|s| s.username.as_str()),
+        // The member of staff signed in as this account, for the banner.
+        impersonator => session.and_then(Session::impersonator),
         csrf => session.map(Session::csrf),
         is_superuser => session.is_some_and(|s| s.access.is_superuser()),
         // Whether accounts are the built-in ones, which have a page for the user's own settings.
@@ -767,6 +769,7 @@ async fn logout(
         "admin",
     )
     .await;
+    let jar = crate::impersonation::on_logout(&state, &session, jar).await;
     let removal = Cookie::build((COOKIE, "")).path(state.base.clone()).build();
     Ok((
         jar.remove(removal),
@@ -897,6 +900,7 @@ pub(crate) fn notice_text(code: Option<&str>) -> Option<&'static str> {
         "job_requested" => "The job runs as soon as a server that runs jobs looks, within seconds.",
         "task_retried" => "The task is queued again, with its attempts counted afresh.",
         "task_deleted" => "Task deleted.",
+        "impersonation_ended" => "The sign-in as another account has ended.",
         _ => return None,
     })
 }

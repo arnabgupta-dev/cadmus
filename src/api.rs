@@ -96,6 +96,27 @@ pub(crate) fn router(state: Arc<AdminState>) -> Router {
             &format!("{b}/auth/password/reset"),
             post(crate::login_api::password_reset),
         );
+    let router = if state.impersonation.is_some() && state.accounts.is_some() {
+        router
+            .route(
+                &format!("{b}/auth/impersonate"),
+                post(crate::impersonation::api_start),
+            )
+            .route(
+                &format!("{b}/auth/impersonate/end"),
+                post(crate::impersonation::api_end),
+            )
+            .route(
+                &format!("{b}/auth/impersonate/code"),
+                post(crate::impersonation::api_code),
+            )
+            .route(
+                &format!("{b}/auth/impersonations"),
+                get(crate::impersonation::api_list),
+            )
+    } else {
+        router
+    };
     #[cfg(feature = "magic-link")]
     let router = router
         .route(
@@ -357,7 +378,7 @@ async fn history(
         Err(AdminError::NotFound(_)) if session.access.is_superuser() => {}
         Err(error) => return Err(error.into()),
     }
-    use crate::audit::entry;
+    use crate::audit::stored as entry;
     let paginator = entry::Entity::find()
         .filter(entry::Column::Model.eq(model.as_str()))
         .filter(entry::Column::ObjectId.eq(id.as_str()))
@@ -379,6 +400,7 @@ async fn history(
                 "id": e.id,
                 "at": e.at.to_rfc3339(),
                 "username": e.username,
+                "impersonator": e.impersonator,
                 "via": e.via,
                 "action": e.action,
                 "label": e.label,

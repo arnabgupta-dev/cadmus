@@ -691,3 +691,19 @@ async fn logins_failures_lockouts_and_logouts_are_recorded() {
         page.why()
     );
 }
+
+/// A server of the new version on a database `migrate` has not yet given the column for staff
+/// signed in as others still records changes.
+#[tokio::test]
+async fn changes_are_recorded_before_migrate_adds_the_impersonator_column() {
+    use sea_orm::ConnectionTrait;
+    let (router, db, root) = setup(true).await;
+    db.execute_unprepared("ALTER TABLE audit_entry DROP COLUMN impersonator")
+        .await
+        .unwrap();
+    let reply = root
+        .post(&router, "/admin/note/new", "title=later&owner=root")
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.why());
+    assert_eq!(entries(&db, "note").await.len(), 1);
+}

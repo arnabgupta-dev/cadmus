@@ -208,6 +208,26 @@ pub(crate) fn auth() -> Vec<Migration> {
                 .column(Column::new("attempts", Type::Integer))
                 .column(Column::new("window_end", Type::BigInteger)),
         ),
+        // Added in 0.7.1: staff signed in as other accounts (`App::impersonation`).
+        Migration::new("0007_impersonation").create_table(
+            Table::new(crate::tables::name("auth_impersonation"))
+                .column(
+                    Column::new("id", Type::Integer)
+                        .primary_key()
+                        .auto_increment(),
+                )
+                .column(Column::new("grant_id", Type::String(None)).unique())
+                .column(Column::new("staff", Type::String(None)))
+                .column(Column::new("username", Type::String(None)))
+                .column(Column::new("reason", Type::String(None)).null())
+                .column(Column::new("via", Type::String(None)))
+                .column(Column::new("started", Type::TimestampTz))
+                .column(Column::new("expires", Type::TimestampTz))
+                .column(Column::new("ended", Type::TimestampTz).null())
+                .column(Column::new("ended_by", Type::String(None)).null())
+                .column(Column::new("code_digest", Type::String(None)).null())
+                .column(Column::new("code_expires", Type::TimestampTz).null()),
+        ),
     ]
 }
 
@@ -344,11 +364,16 @@ pub(crate) fn audit() -> Vec<Migration> {
                     ["at"],
                 )),
         ),
+        // Added in 0.7.1: the member of staff signed in as the account.
+        Migration::new("0002_impersonator").add_column(
+            crate::tables::name("audit_entry"),
+            Column::new("impersonator", Type::String(None)).null(),
+        ),
     ]
 }
 
 pub(crate) fn audit_tables() -> Result<Vec<EntityTable>, String> {
-    Ok(vec![table_of::<crate::audit::entry::Entity>()?])
+    Ok(vec![table_of::<crate::audit::stored::Entity>()?])
 }
 
 pub(crate) fn auth_tables() -> Result<Vec<EntityTable>, String> {
@@ -368,6 +393,7 @@ pub(crate) fn auth_tables() -> Result<Vec<EntityTable>, String> {
         table_of::<refresh_token::Entity>()?,
         table_of::<crate::signup_rules::signup_rule::Entity>()?,
         table_of::<crate::login_store::login_attempt::Entity>()?,
+        table_of::<crate::impersonation::grant::Entity>()?,
     ])
 }
 
