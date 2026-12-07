@@ -212,6 +212,49 @@ pub trait RateLimitStore: Send + Sync {
     /// A failure of the store. The request is then let through (and the error logged), so
     /// that an unreachable store does not take the site down.
     async fn hit(&self, key: &str, rate: Rate) -> Result<Decision, AdminError>;
+
+    /// Takes one of `limit` places for requests in flight under `key`, naming it `id`, and
+    /// says whether one was free. The place is held for `lease` unless renewed, so places
+    /// held by a server that stopped come free by themselves. Cadmus renews it with
+    /// [`RateLimitStore::renew`] while the answer is being sent, and gives it back with
+    /// [`RateLimitStore::leave`] when it has been, or the client went away. Only asked for
+    /// callers given a limit with [`RateKey::concurrent`].
+    ///
+    /// The default fails, so a store that does not count requests in flight is treated as
+    /// one that is down: see [`crate::App::rate_limit_store_down`].
+    ///
+    /// # Errors
+    /// A failure of the store.
+    async fn enter(
+        &self,
+        key: &str,
+        id: &str,
+        limit: u32,
+        lease: Duration,
+    ) -> Result<bool, AdminError> {
+        let _ = (key, id, limit, lease);
+        Err(AdminError::Config(
+            "this rate limit store does not count requests in flight".into(),
+        ))
+    }
+
+    /// Keeps the place `id` under `key` for another `lease` (default: does nothing).
+    ///
+    /// # Errors
+    /// A failure of the store; it is logged.
+    async fn renew(&self, key: &str, id: &str, lease: Duration) -> Result<(), AdminError> {
+        let _ = (key, id, lease);
+        Ok(())
+    }
+
+    /// Gives the place `id` under `key` back (default: does nothing).
+    ///
+    /// # Errors
+    /// A failure of the store; it is logged, and the place comes free when its lease ends.
+    async fn leave(&self, key: &str, id: &str) -> Result<(), AdminError> {
+        let _ = (key, id);
+        Ok(())
+    }
 }
 
 /// Beyond this many callers, those whose allowance is full again are forgotten; if that is
@@ -227,6 +270,8 @@ pub struct MemoryStore {
     /// For each caller, when its allowance will be full again (the "theoretical arrival
     /// time" of the cell rate algorithm).
     full_at: Mutex<HashMap<String, Instant>>,
+    /// For each key, the places taken by requests in flight.
+    in_flight: Mutex<HashMap<String, std::collections::HashSet<String>>>,
 }
 
 impl MemoryStore {
@@ -293,6 +338,54 @@ impl RateLimitStore for MemoryStore {
     async fn hit(&self, key: &str, rate: Rate) -> Result<Decision, AdminError> {
         Ok(self.hit_at(key, rate, Instant::now()))
     }
+
+    async fn enter(
+        &self,
+        key: &str,
+        id: &str,
+        limit: u32,
+        _lease: Duration,
+    ) -> Result<bool, AdminError> {
+        Ok(self.enter_now(key, id, limit))
+    }
+
+    async fn leave(&self, key: &str, id: &str) -> Result<(), AdminError> {
+        self.leave_now(key, id);
+        Ok(())
+    }
+}
+
+impl MemoryStore {
+    // In this process, a place cannot outlive its request (its guard is dropped with it),
+    // so there are no leases to keep.
+    fn enter_now(&self, key: &str, id: &str, limit: u32) -> bool {
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let places = in_flight.entry(key.to_owned()).or_default();
+        if places.len() >= limit as usize {
+            if places.is_empty() {
+                in_flight.remove(key);
+            }
+            return false;
+        }
+        places.insert(id.to_owned());
+        true
+    }
+
+    fn leave_now(&self, key: &str, id: &str) {
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(places) = in_flight.get_mut(key) {
+            places.remove(id);
+            if places.is_empty() {
+                in_flight.remove(key);
+            }
+        }
+    }
 }
 
 /// Forgets half the callers: those whose allowance will be full again soonest, who lose the
@@ -333,6 +426,8 @@ pub struct RateRequest {
 pub struct RateKey {
     pub(crate) key: String,
     pub(crate) rate: Option<Rate>,
+    pub(crate) concurrent: Option<u32>,
+    pub(crate) also: Vec<(String, Rate)>,
 }
 
 impl RateKey {
@@ -343,6 +438,8 @@ impl RateKey {
         Self {
             key: key.into(),
             rate: None,
+            concurrent: None,
+            also: Vec::new(),
         }
     }
 
@@ -351,6 +448,27 @@ impl RateKey {
     #[must_use]
     pub fn rate(mut self, rate: Rate) -> Self {
         self.rate = Some(rate);
+        self
+    }
+
+    /// At most `limit` requests of this key in flight at once, such as the concurrent calls
+    /// a customer's plan allows. One more is refused with `429` until an answer has been
+    /// sent in full (a streamed answer holds its place until it ends) or its client went
+    /// away. With several copies of the server, give them a shared store, such as
+    /// [`crate::RedisRateLimitStore`], so that they count together.
+    #[must_use]
+    pub fn concurrent(mut self, limit: u32) -> Self {
+        self.concurrent = Some(limit);
+        self
+    }
+
+    /// The request also counts against `rate` under `key`, after this key's own allowance:
+    /// for instance each API key's allowance on top of its customer's. It is refused if
+    /// either is used up. Add as many as you need; each key counts on its own, in the order
+    /// given, and a request refused by one still counts against those before it.
+    #[must_use]
+    pub fn also(mut self, key: impl Into<String>, rate: Rate) -> Self {
+        self.also.push((key.into(), rate));
         self
     }
 }
@@ -390,6 +508,11 @@ pub(crate) struct RateLimits {
     pub(crate) store_down: StoreDown,
     /// Counts while the store is down, with [`StoreDown::Memory`].
     pub(crate) fallback: Arc<MemoryStore>,
+    /// Whether places of requests in flight have leases to renew: not in this process's
+    /// memory, where they end with their request.
+    pub(crate) leases: bool,
+    /// Every request's address's allowance, counted before anything else.
+    pub(crate) per_address: Option<Rate>,
 }
 
 impl Default for RateLimits {
@@ -406,6 +529,8 @@ impl Default for RateLimits {
             headers: Arc::new(header_names()),
             store_down: StoreDown::Allow,
             fallback: Arc::new(MemoryStore::new()),
+            leases: false,
+            per_address: None,
         }
     }
 }
@@ -418,8 +543,9 @@ enum Caller {
     Key(String),
     /// Anyone else, by address.
     Address(IpAddr),
-    /// Whom the app's own function said, with its allowance if it gave one.
-    Custom(String, Option<Rate>),
+    /// Whom the app's own function said, with what it gave: an allowance, a limit of
+    /// requests in flight, more keys.
+    Custom(RateKey),
 }
 
 impl Caller {
@@ -431,7 +557,7 @@ impl Caller {
                 IpAddr::V6(network) => format!("ip:{network}/64"),
                 v4 => format!("ip:{v4}"),
             },
-            Self::Custom(key, _) => format!("app:{key}"),
+            Self::Custom(found) => format!("app:{}", found.key),
         }
     }
 
@@ -453,7 +579,7 @@ async fn caller(state: &AdminState, parts: &mut Parts) -> Option<Caller> {
             address: state.auth.client_ip(parts),
         };
         if let Some(found) = identify(request).await {
-            return Some(Caller::Custom(found.key, found.rate));
+            return Some(Caller::Custom(found));
         }
     }
     let (token, api_key) = credentials(&parts.headers);
@@ -527,7 +653,9 @@ fn allowance(
         };
     }
     let rate = match caller {
-        Caller::Custom(_, Some(rate)) => *rate,
+        Caller::Custom(RateKey {
+            rate: Some(rate), ..
+        }) => *rate,
         _ if caller.logged_in() => limits.logged_in,
         _ => limits.anonymous,
     };
@@ -617,20 +745,46 @@ pub(crate) async fn middleware(
         return next.run(request).await;
     }
     let (mut parts, body) = request.into_parts();
+    let path = parts.uri.path().to_owned();
+    let api = under(&path, &state.api_base);
+    let admin = under(&path, &state.base) && !api;
+    // The address's own allowance first, before any credential is looked at: a flood from
+    // one address never reaches an API key lookup.
+    let mut decision = None;
+    if let Some(rate) = limits.per_address
+        && !admin
+        && let Some(address) = state.auth.client_ip(&parts)
+    {
+        match check(limits, "address", &Caller::Address(address).key(), rate).await {
+            Ok(counted) => decision = counted,
+            Err(refused) => return refusal(&refused, api, &limits.headers),
+        }
+    }
     let Some(caller) = caller(&state, &mut parts).await else {
         // No credential and no address (a router served without connection info): nothing
         // to count by.
         return next.run(Request::from_parts(parts, body)).await;
     };
-    let path = parts.uri.path().to_owned();
-    let Some((rate, name)) = allowance(&state, limits, &parts.method, &path, &caller) else {
-        return next.run(Request::from_parts(parts, body)).await;
-    };
-    let api = under(&path, &state.api_base);
-    let decision = match check(limits, &name, &caller.key(), rate).await {
-        Ok(decision) => decision,
-        Err(refused) => return refusal(&refused, api, &limits.headers),
-    };
+    if let Some((rate, name)) = allowance(&state, limits, &parts.method, &path, &caller) {
+        match check(limits, &name, &caller.key(), rate).await {
+            Ok(counted) => decision = counted.or(decision),
+            Err(refused) => return refusal(&refused, api, &limits.headers),
+        }
+    }
+    let mut place = None;
+    if let Caller::Custom(found) = &caller {
+        for (key, rate) in &found.also {
+            if let Err(refused) = check(limits, "also", &format!("app:{key}"), *rate).await {
+                return refusal(&refused, api, &limits.headers);
+            }
+        }
+        if let Some(limit) = found.concurrent {
+            match enter(limits, &caller.key(), limit).await {
+                Ok(held) => place = held,
+                Err(()) => return too_many_in_flight(api),
+            }
+        }
+    }
     let mut response = next.run(Request::from_parts(parts, body)).await;
     // A route's own `RateLimit` has already described its allowance, which is the one
     // that matters there.
@@ -639,7 +793,155 @@ pub(crate) async fn middleware(
     {
         describe(&mut response, &decision, &limits.headers);
     }
+    match place {
+        Some(place) => response.map(|body| {
+            axum::body::Body::new(Holding {
+                body,
+                _place: place,
+            })
+        }),
+        None => response,
+    }
+}
+
+/// How long a place of a request in flight is held in a shared store without being renewed,
+/// and how often it is renewed while the answer is being sent.
+const LEASE: Duration = Duration::from_secs(30);
+const RENEW_EVERY: Duration = Duration::from_secs(10);
+
+/// Takes a place for a request of `caller_key` among `limit` in flight: `Ok` with the place
+/// to hold until the answer has been sent (`None` if the store failed and requests are let
+/// through), or `Err` if there is none free.
+async fn enter(limits: &RateLimits, caller_key: &str, limit: u32) -> Result<Option<Place>, ()> {
+    let key = format!("inflight|{caller_key}");
+    let id = format!("{:032x}", rand::random::<u128>());
+    match limits.store.enter(&key, &id, limit, LEASE).await {
+        Ok(true) => Ok(Some(Place::new(
+            Arc::clone(&limits.store),
+            key,
+            id,
+            limits.leases,
+        ))),
+        Ok(false) => Err(()),
+        Err(error) => match limits.store_down {
+            StoreDown::Allow => {
+                tracing::warn!(%error, "rate limit store failed; letting the request through");
+                Ok(None)
+            }
+            StoreDown::Memory => {
+                tracing::warn!(%error, "rate limit store failed; counting in memory");
+                if limits.fallback.enter_now(&key, &id, limit) {
+                    let fallback: Arc<dyn RateLimitStore> = limits.fallback.clone();
+                    Ok(Some(Place::new(fallback, key, id, false)))
+                } else {
+                    Err(())
+                }
+            }
+            StoreDown::Refuse => {
+                tracing::warn!(%error, "rate limit store failed; refusing the request");
+                Err(())
+            }
+        },
+    }
+}
+
+/// `429` for a caller with as many requests in flight as it may have.
+fn too_many_in_flight(api: bool) -> Response {
+    let error = AdminError::custom(
+        axum::http::StatusCode::TOO_MANY_REQUESTS,
+        "too_many_concurrent_requests",
+        "too many requests at once; wait for one to finish",
+    );
+    let mut response = if api {
+        ApiError::from(error).into_response()
+    } else {
+        error.into_response()
+    };
     response
+        .headers_mut()
+        .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(1));
+    response
+}
+
+/// A place taken by a request in flight, renewed while held and given back when dropped:
+/// when the answer has been sent in full, or its client went away.
+struct Place {
+    store: Arc<dyn RateLimitStore>,
+    key: String,
+    id: String,
+    renewing: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Place {
+    fn new(store: Arc<dyn RateLimitStore>, key: String, id: String, leases: bool) -> Self {
+        let renewing = leases.then(|| {
+            let (store, key, id) = (Arc::clone(&store), key.clone(), id.clone());
+            tokio::spawn(async move {
+                let mut every = tokio::time::interval(RENEW_EVERY);
+                every.tick().await;
+                loop {
+                    every.tick().await;
+                    if let Err(error) = store.renew(&key, &id, LEASE).await {
+                        tracing::warn!(%error, "rate limit store: cannot renew a request in flight");
+                    }
+                }
+            })
+        });
+        Self {
+            store,
+            key,
+            id,
+            renewing,
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Some(renewing) = self.renewing.take() {
+            renewing.abort();
+        }
+        let store = Arc::clone(&self.store);
+        let key = std::mem::take(&mut self.key);
+        let id = std::mem::take(&mut self.id);
+        let mut leave = Box::pin(async move {
+            if let Err(error) = store.leave(&key, &id).await {
+                tracing::warn!(%error, "rate limit store: cannot end a request in flight");
+            }
+        });
+        // In memory it is given back at once; a shared store is told in the background.
+        if futures_util::FutureExt::now_or_never(&mut leave).is_none()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(leave);
+        }
+    }
+}
+
+/// An answer's body that holds its request's place until it has been sent or dropped.
+struct Holding {
+    body: axum::body::Body,
+    _place: Place,
+}
+
+impl http_body::Body for Holding {
+    type Data = bytes::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.body.size_hint()
+    }
 }
 
 /// A limit of its own for routes of yours, on top of the app-wide one:

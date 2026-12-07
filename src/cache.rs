@@ -203,27 +203,41 @@ impl RedisCache {
     /// # Errors
     /// [`AdminError::Config`] if the address does not read.
     pub fn new(url: &str, timeout: Duration) -> Result<Self, AdminError> {
-        use fred::prelude::*;
-        let config = Config::from_url(url)
-            .map_err(|e| AdminError::Config(format!("cache.url does not read: {e}")))?;
-        let client = Builder::from_config(config)
-            .with_performance_config(|perf| perf.default_command_timeout = timeout)
-            .with_connection_config(|conn| {
-                conn.connection_timeout = timeout;
-                conn.internal_command_timeout = timeout;
-                conn.max_command_attempts = 1;
-            })
-            .set_policy(ReconnectPolicy::new_exponential(0, 100, 30_000, 2))
-            .build()
-            .map_err(|e| AdminError::Config(format!("cache.url: {e}")))?;
-        // In the background: the first commands wait for it, within their timeout.
-        drop(client.connect());
-        Ok(Self { client })
+        Ok(Self {
+            client: redis_client(url, timeout, "cache.url")?,
+        })
     }
 }
 
+/// A client for the Redis server at `url`, connecting in the background and reconnecting by
+/// itself, each command giving up after `timeout`. `setting` names where the address came
+/// from, for errors.
 #[cfg(feature = "redis")]
-fn redis_error(error: fred::error::Error) -> AdminError {
+pub(crate) fn redis_client(
+    url: &str,
+    timeout: Duration,
+    setting: &str,
+) -> Result<fred::clients::Client, AdminError> {
+    use fred::prelude::*;
+    let config = Config::from_url(url)
+        .map_err(|e| AdminError::Config(format!("{setting} does not read: {e}")))?;
+    let client = Builder::from_config(config)
+        .with_performance_config(|perf| perf.default_command_timeout = timeout)
+        .with_connection_config(|conn| {
+            conn.connection_timeout = timeout;
+            conn.internal_command_timeout = timeout;
+            conn.max_command_attempts = 1;
+        })
+        .set_policy(ReconnectPolicy::new_exponential(0, 100, 30_000, 2))
+        .build()
+        .map_err(|e| AdminError::Config(format!("{setting}: {e}")))?;
+    // In the background: the first commands wait for it, within their timeout.
+    drop(client.connect());
+    Ok(client)
+}
+
+#[cfg(feature = "redis")]
+pub(crate) fn redis_error(error: fred::error::Error) -> AdminError {
     AdminError::custom(
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         "cache_unavailable",

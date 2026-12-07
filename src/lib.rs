@@ -30,6 +30,7 @@
 //! | `google`, `microsoft`, `github`, `facebook`, `oidc` | logging in through that site |
 //! | `magic-link` | login links by e-mail |
 //! | `smtp` | sending e-mail over SMTP (otherwise messages go to the log) |
+//! | `redis` | a cache, request limit counters and login attempt counts in Redis |
 
 // No `unsafe` anywhere, and none may creep in.
 #![forbid(unsafe_code)]
@@ -83,6 +84,8 @@ mod pages;
 mod passwords;
 mod policy;
 mod rate_limit;
+#[cfg(feature = "redis")]
+mod redis_store;
 mod request_id;
 mod resource;
 pub mod retry;
@@ -144,6 +147,8 @@ pub use rate_limit::{
     Decision, MemoryStore, ParseRateError, Rate, RateKey, RateLimit, RateLimitService,
     RateLimitStore, RateRequest, RateRule, StoreDown,
 };
+#[cfg(feature = "redis")]
+pub use redis_store::{RedisLoginStore, RedisRateLimitStore};
 pub use request_id::RequestId;
 pub use resource::{
     Field, FieldKind, Filter, FilterOp, Inline, Input, LinkField, ListQuery, Loaded, ModelOptions,

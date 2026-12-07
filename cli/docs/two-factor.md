@@ -95,7 +95,8 @@ let app = app
     .login_attempt_store_down(StoreDown::Memory);
 ```
 
-Anything else (Redis, for one) can hold the counts by implementing `LoginAttemptStore`: three
-methods, to count an attempt, forget an account's attempts, and take one back from an
-address. If the store fails, logins are never let through uncounted unless you choose
+With the `redis` feature, `RedisLoginStore::new(&env("REDIS_URL")?, Duration::from_secs(1))?`
+keeps them in Redis instead, without a database write for each attempt. Anything else can
+hold the counts by implementing `LoginAttemptStore`: three methods, to count an attempt,
+forget an account's attempts, and take one back from an address. If the store fails, logins are never let through uncounted unless you choose
 `StoreDown::Allow`; with `StoreDown::Refuse`, nobody can log in until it answers again.

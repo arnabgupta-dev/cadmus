@@ -54,7 +54,8 @@ resend = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
 # Traces sent to an OpenTelemetry collector over OTLP (HTTP), set up from the standard
 # OTEL_* variables.
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "dep:reqwest", "reqwest/blocking", "dep:rustls", "dep:rustls-platform-verifier"]
-# A cache in Redis (or Valkey), for `cache.url = "redis://..."`.
+# Redis (or Valkey): a cache for `cache.url = "redis://..."`, and counters of request limits
+# and login attempts shared by every copy of the server.
 redis = ["dep:fred"]
 
 [dependencies]
@@ -74,6 +75,8 @@ clap = { version = "4.6.7", features = ["derive"] }
 dotenvy = "0.15.7"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac = "0.13.0"
+# Response bodies that hold a request's place among those in flight until they are sent.
+http-body = "1.1"
 # The server's own accept loop (see `connections`): time and number limits per connection,
 # which axum's `serve` has no settings for. axum depends on both anyway.
 hyper = { version = "1.12", features = ["server", "http1", "http2"] }
@@ -120,7 +123,7 @@ libsqlite3-sys = { version = "0.39.1", optional = true }
 curve25519-dalek = "5.1.0"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 # Redis client, for the `redis` feature.
-fred = { version = "10.1", default-features = false, features = ["i-std", "enable-rustls-ring"], optional = true }
+fred = { version = "10.1", default-features = false, features = ["i-std", "i-scripts", "enable-rustls-ring"], optional = true }
 
 # Raising the open-file limit so `server.max_connections` connections fit.
 [target.'cfg(unix)'.dependencies]

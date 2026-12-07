@@ -130,3 +130,76 @@ fn header_names_are_checked() {
     });
     assert!(error.contains("Bad Name"), "{error}");
 }
+
+/// An address's allowance is counted before the app's own function is asked who is calling,
+/// and every limit a request counts against must allow it.
+#[tokio::test]
+async fn an_address_limit_comes_first_and_limits_stack() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&asked);
+    let db = common::database().await;
+    let auth = AuthConfig::new(SECRET)
+        .unwrap()
+        .client_ip_header("X-Forwarded-For")
+        .unwrap();
+    let routes = Router::new().route("/api/shop/ping", get(|| async { "pong" }));
+    let app = App::new(db, auth)
+        .routes(routes)
+        .rate_limit_per_address(Rate::per_minute(4))
+        .rate_limit_by(move |request| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let key = request.headers.get("x-api-key")?.to_str().ok()?.to_owned();
+                let (customer, _) = key.split_once('.')?;
+                // The customer's plan allows 4 a minute, and each key 2 of them.
+                Some(
+                    RateKey::new(format!("customer:{customer}"))
+                        .rate(Rate::per_minute(4))
+                        .also(format!("key:{key}"), Rate::per_minute(2)),
+                )
+            }
+        });
+    app.migrate().await.unwrap();
+    let app = app.router().unwrap();
+    let ping = |key: &str, address: &str| {
+        app.clone().oneshot(
+            Request::get("/api/shop/ping")
+                .header("x-api-key", key)
+                .header("x-forwarded-for", address)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let status = |response: Result<axum::response::Response, _>| {
+        let response: axum::response::Response = response.unwrap();
+        response.status()
+    };
+
+    // The key's own limit: two, though the plan has room for more. The refused third still
+    // counts against the plan, which was checked first.
+    assert_eq!(status(ping("acme.one", "10.0.0.1").await), StatusCode::OK);
+    assert_eq!(status(ping("acme.one", "10.0.0.1").await), StatusCode::OK);
+    assert_eq!(
+        status(ping("acme.one", "10.0.0.1").await),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // Another key of the customer: the plan's fourth.
+    assert_eq!(status(ping("acme.two", "10.0.0.1").await), StatusCode::OK);
+    // The plan is used up, whatever key.
+    assert_eq!(
+        status(ping("acme.three", "10.0.0.2").await),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // The first address has used its four: refused before the function is even asked.
+    let before = asked.load(Ordering::SeqCst);
+    assert_eq!(
+        status(ping("globex.one", "10.0.0.1").await),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), before, "no lookup was made");
+    // Another address, another customer: let through.
+    assert_eq!(status(ping("globex.one", "10.0.0.3").await), StatusCode::OK);
+}

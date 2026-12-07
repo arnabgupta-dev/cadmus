@@ -7,8 +7,26 @@ summary: What changes when a project moves to a new version of Cadmus, and what 
 
 ## 0.7.1
 
-Fixes, several of them for security. Run `migrate`: it adds an index to `job_task`
-(migration `jobs.0003_task_lookup`).
+New features, and fixes, several of them for security. Nothing that worked in 0.7.0 needs
+changing for the new features: each is off until you turn it on. Run `migrate`: it adds an
+index to `job_task` (migration `jobs.0003_task_lookup`).
+
+### New
+
+- **Counters in Redis**, with the `redis` feature: `RedisRateLimitStore` for request limits
+  and `RedisLoginStore` for login attempts, shared by every copy of the server. See
+  [Rate limits](rate-limits.md#several-instances).
+- **Requests in flight**: `RateKey::concurrent(n)` limits how many requests a caller of
+  `rate_limit_by` has in flight at once; one more is answered `429`
+  (`too_many_concurrent_requests`). `RateLimitStore` has three new methods for it, `enter`,
+  `renew` and `leave`, with defaults, so stores of your own still build. See
+  [Requests in flight](rate-limits.md#requests-in-flight).
+- **More than one limit per request**: `App::rate_limit_per_address(rate)` counts every
+  request against its address first, before any credential is looked at, and
+  `RateKey::also(key, rate)` adds more allowances. See
+  [More than one limit](rate-limits.md#more-than-one-limit).
+
+### Fixes
 
 - **Routes kept with `.cached(..)` check who is asking** before answering from the cache.
   Answers are kept per account (and its permissions) rather than only per credentials, so an

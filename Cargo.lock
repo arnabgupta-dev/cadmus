@@ -698,6 +698,7 @@ dependencies = [
  "fred",
  "futures-util",
  "hmac",
+ "http-body",
  "http-body-util",
  "hyper",
  "hyper-util",

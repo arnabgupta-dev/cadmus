@@ -1110,6 +1110,22 @@ impl App {
         self
     }
 
+    /// Every request also counts against an allowance of its client address, checked
+    /// first, before any credential is looked at: a flood from one address is refused
+    /// before it reaches an API key lookup, your [`App::rate_limit_by`] function or the
+    /// database. The caller's own allowance (its account, key or plan) still applies after
+    /// it. Not for the admin's pages, which have limits of their own, nor for requests whose
+    /// address is unknown. Off by default.
+    ///
+    /// ```ignore
+    /// app.rate_limit_per_address(Rate::per_minute(300))
+    /// ```
+    #[must_use]
+    pub fn rate_limit_per_address(mut self, rate: crate::Rate) -> Self {
+        self.rate_limits.per_address = Some(rate);
+        self
+    }
+
     /// The names of the headers that tell callers their allowance (default `RateLimit-Limit`,
     /// `RateLimit-Remaining` and `RateLimit-Reset`), such as `X-RateLimit-Limit`, ... for
     /// clients that expect those. Browser apps on other origins can read them too.
@@ -1148,6 +1164,7 @@ impl App {
     #[must_use]
     pub fn rate_limit_store(mut self, store: impl RateLimitStore + 'static) -> Self {
         self.rate_limits.store = Arc::new(store);
+        self.rate_limits.leases = true;
         self
     }
 
