@@ -106,7 +106,7 @@ sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1.0.229", features = ["derive"] }
 # `preserve_order` keeps columns and API operations in the order they are declared.
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha1 = "0.11.0"
 sha2 = "0.11.1"
 thiserror = "2.0.21"

@@ -673,7 +673,7 @@ impl App {
     /// permission forms); superusers have it. Nobody can sign in as a superuser, and only
     /// superusers as other staff. Each sign-in is a grant whose id the token carries, checked
     /// on every request: ending it, or taking the permission away, stops it at once. It
-    /// lasts an hour at most ([`Impersonation::lasts`]) and is never refreshed. Requests
+    /// lasts an hour by default ([`crate::Impersonation::lasts`]) and is never refreshed. Requests
     /// made under it have the account's permissions, cannot change its password, two-factor
     /// login or keys, and are recorded in the audit log with the member of staff
     /// ([`crate::Actor::impersonator`], [`crate::CurrentUser::impersonator`]).

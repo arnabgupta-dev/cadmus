@@ -65,6 +65,11 @@ still recorded and other tasks still run.
 
 ### Fixes
 
+- **serde_json 1.0.157 at least**, which fixes two security advisories:
+  [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650) (JSON nested past
+  the parser's depth limit could overflow the stack) and
+  [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649). Updating Cadmus
+  updates it.
 - **An error reading a login provider's answer no longer logs the URL's query string**,
   which for Facebook carried the access token.
 - **Providers whose discovery document has no sign-in page or token endpoint**, such as
