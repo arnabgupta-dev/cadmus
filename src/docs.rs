@@ -31,11 +31,17 @@ pub(crate) const SWAGGER_CSS: &str =
     "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui.css";
 pub(crate) const REDOC_JS: &str =
     "https://cdn.jsdelivr.net/npm/redoc@2.1.5/bundles/redoc.standalone.js";
+pub(crate) const SCALAR_JS: &str =
+    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.87.0/dist/browser/standalone.js";
 
 /// The digests of the pinned files above: browsers refuse a file the CDN serves if it is
 /// anything else, so a compromised CDN cannot run its own script on the site. Files hosted
 /// elsewhere ([`DocsConfig::assets`]) are loaded without one.
-const INTEGRITY: [(&str, &str); 3] = [
+const INTEGRITY: [(&str, &str); 4] = [
+    (
+        SCALAR_JS,
+        "sha384-+sgZYb2eSTs2GLw3iFI0qYbCoogQntMNTpDj7r+JdL53zyrzVGjlh2zhF9SPmc7M",
+    ),
     (
         SWAGGER_JS,
         "sha384-wmyclcVGX/WhUkdkATwhaK1X1JtiNrr2EoYJ+diV3vj4v6OC5yCeSu+yW13SYJep",
@@ -59,6 +65,26 @@ fn integrity(url: &str) -> Option<&'static str> {
 }
 
 type Extend = Arc<dyn Fn(&mut Value) + Send + Sync>;
+type Rebuild = Arc<
+    dyn Fn(Value) -> futures_util::future::BoxFuture<'static, Result<Value, AdminError>>
+        + Send
+        + Sync,
+>;
+
+/// Which viewer the documentation page (`docs`) shows. ReDoc is also at `redoc` whatever
+/// this says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum DocsViewer {
+    /// Swagger UI (the default).
+    #[default]
+    Swagger,
+    /// ReDoc.
+    Redoc,
+    /// Scalar's API reference. None of Scalar's hosted services are used: requests tried
+    /// from the page go straight to the API, with no proxy, toolbar or AI chat.
+    Scalar,
+}
 
 /// Settings for the API documentation. Build in code, or load with [`DocsConfig::from_env`].
 #[derive(Clone)]
@@ -71,7 +97,27 @@ pub struct DocsConfig {
     swagger_js: String,
     swagger_css: String,
     redoc_js: String,
+    scalar_js: String,
+    viewer: DocsViewer,
     extend: Option<Extend>,
+    paths: Vec<String>,
+    rebuild: Option<Rebuild>,
+    rebuild_every: Option<std::time::Duration>,
+    generation: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Tells the documentation it was made from to rebuild its document at the next request:
+/// from [`DocsConfig::refresher`], for when the data [`DocsConfig::rebuild`] reads has
+/// changed. It acts on this server; others rebuild when [`DocsConfig::rebuild_every`]
+/// says, or when told on their own.
+#[derive(Clone, Debug)]
+pub struct DocsRefresh(Arc<std::sync::atomic::AtomicU64>);
+
+impl DocsRefresh {
+    /// The next request for the document rebuilds it.
+    pub fn refresh(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 // Hand-written so the password can never reach a log line.
@@ -97,7 +143,13 @@ impl Default for DocsConfig {
             swagger_js: SWAGGER_JS.to_owned(),
             swagger_css: SWAGGER_CSS.to_owned(),
             redoc_js: REDOC_JS.to_owned(),
+            scalar_js: SCALAR_JS.to_owned(),
+            viewer: DocsViewer::Swagger,
             extend: None,
+            paths: Vec::new(),
+            rebuild: None,
+            rebuild_every: None,
+            generation: Arc::default(),
         }
     }
 }
@@ -119,6 +171,8 @@ impl DocsConfig {
     /// | `DOCS_VERSION` | Version of the API shown in the documentation (default `0.1.0`) |
     /// | `DOCS_DESCRIPTION` | Introduction shown at the top; Markdown |
     /// | `DOCS_SWAGGER_JS_URL`, `DOCS_SWAGGER_CSS_URL`, `DOCS_REDOC_JS_URL` | Where the pages load their viewer from, to host it yourself (default: a pinned version on jsDelivr) |
+    /// | `DOCS_VIEWER` | What `docs` shows: `swagger` (default), `redoc` or `scalar` |
+    /// | `DOCS_SCALAR_JS_URL` | Where the page loads Scalar from, to host it yourself (default: a pinned version on jsDelivr) |
     ///
     /// # Errors
     /// Returns [`AdminError::Config`] if a value is invalid, or only one of the username and
@@ -167,6 +221,21 @@ impl DocsConfig {
         }
         if let Some(url) = set("DOCS_REDOC_JS_URL") {
             config.redoc_js = url;
+        }
+        if let Some(url) = set("DOCS_SCALAR_JS_URL") {
+            config.scalar_js = url;
+        }
+        if let Some(viewer) = set("DOCS_VIEWER") {
+            config.viewer = match viewer.to_ascii_lowercase().as_str() {
+                "swagger" => DocsViewer::Swagger,
+                "redoc" => DocsViewer::Redoc,
+                "scalar" => DocsViewer::Scalar,
+                _ => {
+                    return Err(AdminError::Config(
+                        "DOCS_VIEWER must be swagger, redoc or scalar".into(),
+                    ));
+                }
+            };
         }
         Ok(config)
     }
@@ -244,17 +313,123 @@ impl DocsConfig {
         self
     }
 
+    /// What the documentation page (`docs`) shows: Swagger UI (the default), ReDoc or
+    /// Scalar.
+    #[must_use]
+    pub fn viewer(mut self, viewer: DocsViewer) -> Self {
+        self.viewer = viewer;
+        self
+    }
+
+    /// Where the page loads Scalar from (the `@scalar/api-reference` package's
+    /// `dist/browser/standalone.js`), to host it yourself instead of using the public CDN.
+    #[must_use]
+    pub fn scalar_js(mut self, url: impl Into<String>) -> Self {
+        self.scalar_js = url.into();
+        self
+    }
+
+    /// Only the operations whose path starts with one of these (whole segments: `/api/v1`
+    /// covers `/api/v1/x`, not `/api/v10`) are in the document, for a document of part of
+    /// the API. By default, every operation.
+    #[must_use]
+    pub fn paths<I, S>(mut self, prefixes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.paths = prefixes
+            .into_iter()
+            .map(|prefix| prefix.into().trim_end_matches('/').to_owned())
+            .collect();
+        self
+    }
+
+    /// Rebuilds the document from what `rebuild` makes of it, for a document that depends
+    /// on data, such as a catalogue kept in the database. `rebuild` is given the document as
+    /// generated (with [`DocsConfig::extend`]'s edits) and returns it edited.
+    ///
+    /// It runs at the first request for the document, and the result is kept: until
+    /// [`DocsConfig::rebuild_every`] has passed, if set, or until a [`DocsRefresh`] from
+    /// [`DocsConfig::refresher`] says the data changed. If it fails, the error is logged and
+    /// the last document is served.
+    ///
+    /// ```ignore
+    /// let docs = DocsConfig::new()
+    ///     .rebuild(move |mut document| {
+    ///         let db = db.clone();
+    ///         async move {
+    ///             for product in catalogue::all(&db).await? {
+    ///                 document["paths"][format!("/api/v1/{}", product.slug)] = product.operations();
+    ///             }
+    ///             Ok(document)
+    ///         }
+    ///     })
+    ///     .rebuild_every(Duration::from_secs(300));
+    /// ```
+    #[must_use]
+    pub fn rebuild<F, Fut>(mut self, rebuild: F) -> Self
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Value, AdminError>> + Send + 'static,
+    {
+        self.rebuild = Some(Arc::new(move |document| Box::pin(rebuild(document))));
+        self
+    }
+
+    /// How long a document made by [`DocsConfig::rebuild`] is kept before the next request
+    /// rebuilds it (default: until a [`DocsRefresh`] says so).
+    #[must_use]
+    pub fn rebuild_every(mut self, every: std::time::Duration) -> Self {
+        self.rebuild_every = Some(every);
+        self
+    }
+
+    /// A handle that makes the next request rebuild the document (see
+    /// [`DocsConfig::rebuild`]), such as after a save that changes what it describes.
+    #[must_use]
+    pub fn refresher(&self) -> DocsRefresh {
+        DocsRefresh(Arc::clone(&self.generation))
+    }
+
     pub(crate) fn is_enabled(&self) -> bool {
         self.enabled
     }
+
+    /// The same settings, documenting every operation, as the list of routes needs.
+    pub(crate) fn unfiltered(mut self) -> Self {
+        self.paths.clear();
+        self
+    }
 }
 
-/// The documentation as served: its settings and the document, generated once at start-up.
+/// Whether `path` is `prefix` or below it.
+fn under(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The documentation as served: its settings, where its pages are, and the document,
+/// generated at start-up (and rebuilt on request, with [`DocsConfig::rebuild`]).
 pub(crate) struct Docs {
     config: DocsConfig,
     title: String,
+    /// Where its pages are served: the API path, or the one given to `App::docs_at`.
+    pub(crate) mount: String,
+    /// As generated, with `extend`'s edits: what `rebuild` is given.
+    base: Value,
+    /// As served when not rebuilt.
     document: Value,
-    json: String,
+    json: Arc<str>,
+    rate_limited: bool,
+    rebuilt: tokio::sync::Mutex<Option<Rebuilt>>,
+}
+
+/// A document `rebuild` made, and when.
+struct Rebuilt {
+    json: Arc<str>,
+    at: std::time::Instant,
+    generation: u64,
 }
 
 /// Which optional parts of the API the app has, for its documentation.
@@ -282,41 +457,125 @@ impl Docs {
             .title
             .clone()
             .unwrap_or_else(|| format!("{} API", settings.site_title));
-        let mut document = document(&config, &title, api_base, resources, auth, parts);
-        crate::routing::add_to(&mut document, documented)?;
+        let mut base = document(&config, &title, api_base, resources, auth, parts);
+        crate::routing::add_to(&mut base, documented)?;
         if let Some(edit) = &config.extend {
-            edit(&mut document);
+            edit(&mut base);
         }
-        let json = serde_json::to_string_pretty(&document).unwrap_or_default();
-        Ok(Self {
+        let mut docs = Self {
             config,
             title,
-            document,
-            json,
-        })
+            mount: api_base.to_owned(),
+            document: Value::Null,
+            json: Arc::from(""),
+            base,
+            rate_limited: false,
+            rebuilt: tokio::sync::Mutex::new(None),
+        };
+        docs.serve_base();
+        Ok(docs)
+    }
+
+    /// Serves its pages under `mount` rather than the API path.
+    pub(crate) fn at(mut self, mount: &str) -> Self {
+        mount.trim_end_matches('/').clone_into(&mut self.mount);
+        self
     }
 
     pub(crate) fn document(&self) -> &Value {
         &self.document
     }
 
+    fn serve_base(&mut self) {
+        let mut document = self.base.clone();
+        self.finish(&mut document);
+        self.json = serde_json::to_string_pretty(&document)
+            .unwrap_or_default()
+            .into();
+        self.document = document;
+    }
+
+    /// What every document served goes through: only the paths asked for, and the notes
+    /// on request limits.
+    fn finish(&self, document: &mut Value) {
+        if !self.config.paths.is_empty()
+            && let Some(paths) = document["paths"].as_object_mut()
+        {
+            paths.retain(|path, _| self.config.paths.iter().any(|p| under(path, p)));
+        }
+        if self.rate_limited {
+            note_rate_limits(document);
+        }
+    }
+
+    /// The document as JSON, rebuilt first if `rebuild` is set and it is due.
+    async fn json(&self) -> Arc<str> {
+        let Some(rebuild) = &self.config.rebuild else {
+            return Arc::clone(&self.json);
+        };
+        let generation = self
+            .config
+            .generation
+            .load(std::sync::atomic::Ordering::Relaxed);
+        // Held while rebuilding, so that requests arriving meanwhile wait for this one.
+        let mut kept = self.rebuilt.lock().await;
+        if let Some(rebuilt) = &*kept
+            && rebuilt.generation == generation
+            && self
+                .config
+                .rebuild_every
+                .is_none_or(|every| rebuilt.at.elapsed() < every)
+        {
+            return Arc::clone(&rebuilt.json);
+        }
+        let json = match rebuild(self.base.clone()).await {
+            Ok(mut document) => {
+                self.finish(&mut document);
+                serde_json::to_string_pretty(&document)
+                    .unwrap_or_default()
+                    .into()
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the API documentation could not be rebuilt; serving the last one");
+                kept.as_ref()
+                    .map_or_else(|| Arc::clone(&self.json), |r| Arc::clone(&r.json))
+            }
+        };
+        *kept = Some(Rebuilt {
+            json: Arc::clone(&json),
+            at: std::time::Instant::now(),
+            generation,
+        });
+        json
+    }
+
     /// Notes request limits: every operation may answer `429`, and responses describe the
     /// caller's allowance in headers.
     pub(crate) fn rate_limited(mut self) -> Self {
+        self.rate_limited = true;
+        self.serve_base();
+        self
+    }
+}
+
+/// Every operation of `document` may answer `429`, and responses describe the caller's
+/// allowance in headers.
+fn note_rate_limits(document: &mut Value) {
+    {
         let integer = json!({ "schema": { "type": "integer" } });
         let allowance = json!({
             "RateLimit-Limit": { "description": "Requests allowed in the period", "schema": integer["schema"] },
             "RateLimit-Remaining": { "description": "Requests left now", "schema": integer["schema"] },
             "RateLimit-Reset": { "description": "Seconds until the whole allowance is back", "schema": integer["schema"] },
         });
-        let limited = &mut self.document["components"]["responses"]["RateLimited"];
+        let limited = &mut document["components"]["responses"]["RateLimited"];
         limited["description"] = json!("Too many requests or login attempts (`rate_limited`)");
         if let (Some(headers), Some(extra)) =
             (limited["headers"].as_object_mut(), allowance.as_object())
         {
             headers.extend(extra.clone());
         }
-        if let Some(paths) = self.document["paths"].as_object_mut() {
+        if let Some(paths) = document["paths"].as_object_mut() {
             for item in paths.values_mut() {
                 let Some(item) = item.as_object_mut() else {
                     continue;
@@ -333,34 +592,64 @@ impl Docs {
                 }
             }
         }
-        if let Some(description) = self.document["info"]["description"].as_str() {
-            self.document["info"]["description"] = json!(format!(
+        if let Some(description) = document["info"]["description"].as_str() {
+            document["info"]["description"] = json!(format!(
                 "{description}\n\nRequests are limited per caller; over the limit the answer is \
                  `429` with `Retry-After`. Responses carry `RateLimit-Limit`, \
                  `RateLimit-Remaining` and `RateLimit-Reset`."
             ));
         }
-        self.json = serde_json::to_string_pretty(&self.document).unwrap_or_default();
-        self
+    }
+}
+
+/// Which of the app's documents a route serves: the main one, or one of `App::docs_at`.
+#[derive(Clone)]
+struct Which {
+    state: Arc<AdminState>,
+    index: Option<usize>,
+}
+
+impl Which {
+    fn docs(&self) -> Option<&Docs> {
+        match self.index {
+            None => self.state.docs.as_ref(),
+            Some(index) => self.state.more_docs.get(index),
+        }
     }
 }
 
 pub(crate) fn router(state: Arc<AdminState>) -> Router {
-    let b = state.api_base.clone();
-    Router::new()
-        .route(&format!("{b}/openapi.json"), get(openapi))
-        .route(&format!("{b}/docs"), get(swagger))
-        .route(&format!("{b}/redoc"), get(redoc))
-        .with_state(state)
+    let mut router = Router::new();
+    let mut each: Vec<(Option<usize>, String)> = Vec::new();
+    if let Some(docs) = &state.docs {
+        each.push((None, docs.mount.clone()));
+    }
+    for (index, docs) in state.more_docs.iter().enumerate() {
+        each.push((Some(index), docs.mount.clone()));
+    }
+    for (index, b) in each {
+        let which = Which {
+            state: Arc::clone(&state),
+            index,
+        };
+        router = router.merge(
+            Router::new()
+                .route(&format!("{b}/openapi.json"), get(openapi))
+                .route(&format!("{b}/docs"), get(viewer))
+                .route(&format!("{b}/redoc"), get(redoc))
+                .with_state(which),
+        );
+    }
+    router
 }
 
 /// The documentation, if the request may see it. These routes are only mounted when it is
 /// enabled.
 /// The refusal is boxed only because a whole response is large to pass around by value.
-async fn open<'a>(state: &'a AdminState, parts: &Parts) -> Result<&'a Docs, Box<Response>> {
-    let docs = state
-        .docs
-        .as_ref()
+async fn open<'a>(which: &'a Which, parts: &Parts) -> Result<&'a Docs, Box<Response>> {
+    let state = &which.state;
+    let docs = which
+        .docs()
         .ok_or_else(|| Box::new(AdminError::NotFound("documentation".into()).into_response()))?;
     let Some((username, password)) = &docs.config.credentials else {
         return Ok(docs);
@@ -410,28 +699,38 @@ fn basic_credentials(parts: &Parts) -> Option<(String, String)> {
     Some((username.to_owned(), password.to_owned()))
 }
 
-async fn openapi(State(state): State<Arc<AdminState>>, parts: Parts) -> Response {
-    match open(&state, &parts).await {
-        Ok(docs) => ([(CONTENT_TYPE, "application/json")], docs.json.clone()).into_response(),
+async fn openapi(State(which): State<Which>, parts: Parts) -> Response {
+    match open(&which, &parts).await {
+        Ok(docs) => {
+            let json = docs.json().await;
+            ([(CONTENT_TYPE, "application/json")], json.to_string()).into_response()
+        }
         Err(refusal) => *refusal,
     }
 }
 
-async fn page(state: &AdminState, parts: &Parts, template: &str) -> Response {
-    let docs = match open(state, parts).await {
+async fn page(which: &Which, parts: &Parts, viewer: DocsViewer) -> Response {
+    let docs = match open(which, parts).await {
         Ok(docs) => docs,
         Err(refusal) => return *refusal,
     };
-    let rendered = state.templates.get_template(template).and_then(|t| {
+    let template = match viewer {
+        DocsViewer::Swagger => "docs_swagger.html",
+        DocsViewer::Redoc => "docs_redoc.html",
+        DocsViewer::Scalar => "docs_scalar.html",
+    };
+    let rendered = which.state.templates.get_template(template).and_then(|t| {
         t.render(context! {
             title => &docs.title,
-            openapi_url => format!("{}/openapi.json", state.api_base),
+            openapi_url => format!("{}/openapi.json", docs.mount),
             swagger_js => &docs.config.swagger_js,
             swagger_css => &docs.config.swagger_css,
             redoc_js => &docs.config.redoc_js,
+            scalar_js => &docs.config.scalar_js,
             swagger_js_integrity => integrity(&docs.config.swagger_js),
             swagger_css_integrity => integrity(&docs.config.swagger_css),
             redoc_js_integrity => integrity(&docs.config.redoc_js),
+            scalar_js_integrity => integrity(&docs.config.scalar_js),
         })
     });
     match rendered {
@@ -440,12 +739,15 @@ async fn page(state: &AdminState, parts: &Parts, template: &str) -> Response {
     }
 }
 
-async fn swagger(State(state): State<Arc<AdminState>>, parts: Parts) -> Response {
-    page(&state, &parts, "docs_swagger.html").await
+async fn viewer(State(which): State<Which>, parts: Parts) -> Response {
+    let viewer = which
+        .docs()
+        .map_or(DocsViewer::Swagger, |d| d.config.viewer);
+    page(&which, &parts, viewer).await
 }
 
-async fn redoc(State(state): State<Arc<AdminState>>, parts: Parts) -> Response {
-    page(&state, &parts, "docs_redoc.html").await
+async fn redoc(State(which): State<Which>, parts: Parts) -> Response {
+    page(&which, &parts, DocsViewer::Redoc).await
 }
 
 // ---- the document ------------------------------------------------------------------------

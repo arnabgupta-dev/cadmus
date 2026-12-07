@@ -37,6 +37,11 @@ index to `job_task` (migration `jobs.0003_task_lookup`).
 - **E-mails from templates**: `App::email_templates(EmailTemplates::from_dir(..)?)`, and
   `Mail`, taken by handlers (or `App::mail()`), to send them through the app's mailer. See
   [Messages of your own](email.md#messages-of-your-own).
+- **API documentation**: Scalar as the viewer at `docs` (`DocsConfig::viewer`); more than one
+  document, each of the paths it names and with pages and a password of its own
+  (`App::docs_at`, `DocsConfig::paths`); and a document rebuilt from data on request and kept
+  (`DocsConfig::rebuild`, `rebuild_every`, `refresher`). `App::docs_with` changes the settings
+  configured so far. See [API documentation](api-docs.md).
 
 ### Fixes
 

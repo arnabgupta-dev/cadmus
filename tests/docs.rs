@@ -724,3 +724,186 @@ async fn the_documentation_can_be_turned_off() {
         assert!(!reply.body.contains("swagger") && !reply.body.contains("\"openapi\""));
     }
 }
+
+#[tokio::test]
+async fn scalar_can_be_the_documentation_page() {
+    let db = database().await;
+    let app = new_app(&db).docs_with(|docs| docs.viewer(cadmus::DocsViewer::Scalar));
+    let router = app.router().unwrap();
+    let mut page = get(&router, "/api/docs", None).await;
+    assert_eq!(page.status, StatusCode::OK);
+    page.body = page.body.replace("&#x2f;", "/");
+    assert!(
+        page.body
+            .contains("@scalar/api-reference@1.87.0/dist/browser/standalone.js"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("integrity=\"sha384-"),
+        "checked against its digest"
+    );
+    assert!(page.body.contains("data-url=\"/api/openapi.json\""));
+    assert!(page.body.contains("proxyUrl: \"\""), "no request proxy");
+    // ReDoc is still where it was.
+    assert!(
+        get(&router, "/api/redoc", None)
+            .await
+            .body
+            .contains("redoc")
+    );
+}
+
+/// A public document and a console one, each with its own paths, title and password.
+#[tokio::test]
+async fn documents_of_parts_of_the_api_have_pages_of_their_own() {
+    let db = database().await;
+    let operation = json!({"get": {"summary": "x", "responses": {"200": {"description": "ok"}}}});
+    let add = move |document: &mut Value| {
+        document["paths"]["/api/v1/orders"] = operation.clone();
+        document["paths"]["/console/v1/teams"] = operation.clone();
+    };
+    let add_too = add.clone();
+    let app = new_app(&db)
+        .docs(DocsConfig::new().paths(["/api/v1"]).extend(add))
+        .docs_at(
+            "/console/v1",
+            DocsConfig::new()
+                .title("Console API")
+                .paths(["/console/v1"])
+                .extend(add_too)
+                .protect("console", "s3cret-pass"),
+        );
+    let router = app.router().unwrap();
+
+    let public = get(&router, "/api/openapi.json", None).await.json();
+    assert_eq!(names(&public["paths"]), ["/api/v1/orders"]);
+
+    assert_eq!(
+        get(&router, "/console/v1/openapi.json", None).await.status,
+        StatusCode::UNAUTHORIZED,
+        "this one has a password"
+    );
+    let console = get(
+        &router,
+        "/console/v1/openapi.json",
+        Some(("console", "s3cret-pass")),
+    )
+    .await
+    .json();
+    assert_eq!(names(&console["paths"]), ["/console/v1/teams"]);
+    assert_eq!(console["info"]["title"], "Console API");
+    let page = get(
+        &router,
+        "/console/v1/docs",
+        Some(("console", "s3cret-pass")),
+    )
+    .await;
+    assert!(
+        page.body
+            .replace("&#x2f;", "/")
+            .contains("/console/v1/openapi.json"),
+        "{}",
+        page.body
+    );
+
+    // A document cannot take the API's own path, or the admin's.
+    for mount in ["/api", "/admin/docs", "docs"] {
+        let result = new_app(&db).docs_at(mount, DocsConfig::new()).router();
+        assert!(result.is_err(), "{mount}");
+    }
+}
+
+/// A document made from data is rebuilt when it is due or when told, and kept meanwhile.
+#[tokio::test]
+async fn a_document_made_from_data_is_rebuilt_when_due_or_told() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let db = database().await;
+    let catalogue = Arc::new(std::sync::Mutex::new(vec!["tea".to_owned()]));
+    let builds = Arc::new(AtomicUsize::new(0));
+    let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (shared, counted, fails) = (
+        Arc::clone(&catalogue),
+        Arc::clone(&builds),
+        Arc::clone(&failing),
+    );
+    let docs = DocsConfig::new().rebuild(move |mut document| {
+        let products = shared.lock().unwrap().clone();
+        let counted = Arc::clone(&counted);
+        let fails = fails.load(Ordering::SeqCst);
+        async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            if fails {
+                return Err(cadmus::AdminError::Config("catalogue unreachable".into()));
+            }
+            for product in products {
+                document["paths"][format!("/api/v1/{product}")] =
+                    json!({"get": {"responses": {"200": {"description": "ok"}}}});
+            }
+            Ok(document)
+        }
+    });
+    let refresh = docs.refresher();
+    let router = new_app(&db).docs(docs).router().unwrap();
+    let paths = |document: Value| -> Vec<String> {
+        let mut found: Vec<String> = names(&document["paths"])
+            .into_iter()
+            .filter(|p| p.starts_with("/api/v1/"))
+            .map(str::to_owned)
+            .collect();
+        found.sort();
+        found
+    };
+
+    assert_eq!(
+        builds.load(Ordering::SeqCst),
+        0,
+        "not before it is asked for"
+    );
+    let first = get(&router, "/api/openapi.json", None).await.json();
+    assert_eq!(paths(first.clone()), ["/api/v1/tea"]);
+    assert!(
+        first["paths"]["/api/blog_post"].is_object(),
+        "the generated document is kept"
+    );
+    get(&router, "/api/openapi.json", None).await;
+    assert_eq!(builds.load(Ordering::SeqCst), 1, "kept until told");
+
+    catalogue.lock().unwrap().push("cups".to_owned());
+    refresh.refresh();
+    let second = get(&router, "/api/openapi.json", None).await.json();
+    assert_eq!(paths(second), ["/api/v1/cups", "/api/v1/tea"]);
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+
+    // A failure serves the last document.
+    failing.store(true, Ordering::SeqCst);
+    refresh.refresh();
+    let third = get(&router, "/api/openapi.json", None).await;
+    assert_eq!(third.status, StatusCode::OK);
+    assert_eq!(paths(third.json()), ["/api/v1/cups", "/api/v1/tea"]);
+}
+
+#[tokio::test]
+async fn a_document_made_from_data_can_be_rebuilt_every_so_often() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let db = database().await;
+    let builds = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&builds);
+    let docs = DocsConfig::new()
+        .rebuild(move |document| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move { Ok(document) }
+        })
+        .rebuild_every(std::time::Duration::from_millis(200));
+    let router = new_app(&db).docs(docs).router().unwrap();
+    get(&router, "/api/openapi.json", None).await;
+    get(&router, "/api/openapi.json", None).await;
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    get(&router, "/api/openapi.json", None).await;
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+}

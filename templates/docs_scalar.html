@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<style>body { margin: 0; }</style>
+</head>
+<body>
+{#- Not `id="api-reference"`: Scalar would mount a second copy there, with its defaults. #}
+<div id="reference" data-url="{{ openapi_url }}"></div>
+<script src="{{ scalar_js }}"{% if scalar_js_integrity %} integrity="{{ scalar_js_integrity }}" crossorigin="anonymous"{% endif %}></script>
+<script>
+Scalar.createApiReference("#reference", {
+  url: document.getElementById("reference").dataset.url,
+  // Stay logged in across page reloads.
+  persistAuth: true,
+  // Requests tried from the page go straight to this API, never through Scalar's proxy.
+  proxyUrl: "",
+  // Nothing of Scalar's hosted services: no toolbar offering them on a local machine, no
+  // link to its online client, and no AI chat, which would send the API's description and
+  // questions to Scalar. Requests are still tried on the page itself.
+  showDeveloperTools: "never",
+  hideClientButton: true,
+  agent: { disabled: true },
+});
+</script>
+</body>
+</html>

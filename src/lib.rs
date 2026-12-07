@@ -123,7 +123,7 @@ pub use cache::RedisCache;
 pub use cache::{Cache, CacheStore, MemoryCache};
 pub use columns::{ListColumn, ListFilter};
 pub use cors::Cors;
-pub use docs::DocsConfig;
+pub use docs::{DocsConfig, DocsRefresh, DocsViewer};
 pub use encryption::FieldCipher;
 pub use error::{AdminError, ApiError, ApiResult, ErrorFormat, ErrorReply};
 pub use home::HomeConfig;
@@ -172,7 +172,7 @@ pub use users::{
 };
 
 /// Template names and their built-in sources.
-const TEMPLATES: [(&str, &str); 26] = [
+const TEMPLATES: [(&str, &str); 27] = [
     ("base.html", include_str!("../templates/base.html")),
     ("login.html", include_str!("../templates/login.html")),
     ("index.html", include_str!("../templates/index.html")),
@@ -223,6 +223,10 @@ const TEMPLATES: [(&str, &str); 26] = [
         "docs_redoc.html",
         include_str!("../templates/docs_redoc.html"),
     ),
+    (
+        "docs_scalar.html",
+        include_str!("../templates/docs_scalar.html"),
+    ),
 ];
 
 /// URL segments the admin uses itself; a model cannot take these as its slug.
@@ -253,6 +257,8 @@ pub(crate) struct AdminState {
     pub(crate) accounts: Option<sea_orm::DatabaseConnection>,
     /// The API documentation, unless it is turned off.
     pub(crate) docs: Option<docs::Docs>,
+    /// More documents, each of part of the API, with pages of their own (`App::docs_at`).
+    pub(crate) more_docs: Vec<docs::Docs>,
     pub(crate) templates: minijinja::Environment<'static>,
     /// Sends login links and password resets.
     pub(crate) mailer: Arc<dyn mail::Mailer>,
@@ -380,7 +386,7 @@ impl Admin {
     fn page_routes_inner(&self) -> axum::Router {
         let mut router =
             handlers::router(Arc::clone(&self.state)).merge(api::router(Arc::clone(&self.state)));
-        if self.state.docs.is_some() {
+        if self.state.docs.is_some() || !self.state.more_docs.is_empty() {
             router = router.merge(docs::router(Arc::clone(&self.state)));
         }
         #[cfg(feature = "oauth")]
@@ -429,6 +435,7 @@ pub struct AdminBuilder {
     uploads: Option<Uploads>,
     accounts: Option<sea_orm::DatabaseConnection>,
     docs: DocsConfig,
+    more_docs: Vec<(String, DocsConfig)>,
     /// The project's own documented routes, for the documentation.
     documented: routing::Documented,
     settings: UiSettings,
@@ -594,6 +601,14 @@ impl AdminBuilder {
         self
     }
 
+    /// Another document of the API, of the paths `docs` names with [`DocsConfig::paths`],
+    /// with its pages at `{mount}/docs`, `{mount}/redoc` and `{mount}/openapi.json`.
+    #[must_use]
+    pub fn docs_at(mut self, mount: impl Into<String>, docs: DocsConfig) -> Self {
+        self.more_docs.push((mount.into(), docs));
+        self
+    }
+
     /// URL prefix for the REST API (default `/api`).
     #[must_use]
     pub fn api_base_path(mut self, base: impl Into<String>) -> Self {
@@ -726,6 +741,44 @@ impl AdminBuilder {
                 docs
             }
         });
+        let mut more_docs = Vec::new();
+        for (mount, config) in self.more_docs {
+            let mount = mount.trim_end_matches('/').to_owned();
+            let taken = |other: &str| other == mount;
+            if !mount.starts_with('/')
+                || taken(&api_base)
+                || mount == base
+                || mount.starts_with(&format!("{base}/"))
+                || more_docs.iter().any(|d: &docs::Docs| taken(&d.mount))
+            {
+                return Err(AdminError::Config(format!(
+                    "documentation at `{mount}`: it must start with `/`, be outside the admin, \
+                     and not be the API path or another document's"
+                )));
+            }
+            if !config.is_enabled() {
+                continue;
+            }
+            let extra = docs::Docs::new(
+                config,
+                &api_base,
+                &self.settings,
+                &self.resources,
+                &auth,
+                docs::ApiParts {
+                    uploads: self.uploads.is_some(),
+                    accounts: self.accounts.is_some(),
+                    audit: self.audit.is_some(),
+                },
+                &self.documented,
+            )?
+            .at(&mount);
+            more_docs.push(if rate_limits.enabled {
+                extra.rate_limited()
+            } else {
+                extra
+            });
+        }
 
         Ok(Admin {
             state: Arc::new(AdminState {
@@ -747,6 +800,7 @@ impl AdminBuilder {
                 uploads: self.uploads,
                 accounts: self.accounts,
                 docs,
+                more_docs,
                 templates,
                 mailer: self.mailer.unwrap_or_else(|| Arc::new(mail::LogMailer)),
                 rate_limits,

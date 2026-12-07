@@ -96,6 +96,7 @@ pub struct App {
     path_compression: Vec<(String, Option<bool>)>,
     path_body_limits: Vec<(String, Option<usize>)>,
     docs: DocsConfig,
+    more_docs: Vec<(String, DocsConfig)>,
     home: HomeConfig,
     /// `None` reads `LOG_LEVEL` when the server starts.
     log_level: Option<tracing::Level>,
@@ -183,6 +184,7 @@ impl App {
             path_compression: Vec::new(),
             path_body_limits: Vec::new(),
             docs: DocsConfig::new(),
+            more_docs: Vec::new(),
             home: HomeConfig::new(),
             log_level: None,
             mailer: None,
@@ -599,6 +601,37 @@ impl App {
     #[must_use]
     pub fn docs(mut self, docs: DocsConfig) -> Self {
         self.docs = docs;
+        self
+    }
+
+    /// Changes the documentation's settings as configured so far (from the settings, or
+    /// [`App::docs`]), such as `app.docs_with(|docs| docs.viewer(DocsViewer::Scalar))`.
+    ///
+    /// [`DocsViewer::Scalar`]: crate::DocsViewer::Scalar
+    #[must_use]
+    pub fn docs_with(mut self, edit: impl FnOnce(DocsConfig) -> DocsConfig) -> Self {
+        self.docs = edit(self.docs);
+        self
+    }
+
+    /// Another document of the API, with pages of its own at `{mount}/docs`,
+    /// `{mount}/redoc` and `{mount}/openapi.json`, its own title and its own password: for
+    /// a public API and a console API documented apart, say. Name the paths it covers with
+    /// [`DocsConfig::paths`] (and the main one's too, so it leaves them out):
+    ///
+    /// ```ignore
+    /// app.docs(DocsConfig::new().paths(["/api/v1"]))
+    ///     .docs_at(
+    ///         "/console/v1",
+    ///         DocsConfig::new()
+    ///             .title("Console API")
+    ///             .paths(["/console/v1"])
+    ///             .protect("console", env("CONSOLE_DOCS_PASSWORD")?),
+    ///     )
+    /// ```
+    #[must_use]
+    pub fn docs_at(mut self, mount: impl Into<String>, docs: DocsConfig) -> Self {
+        self.more_docs.push((mount.into(), docs));
         self
     }
 
@@ -1959,6 +1992,9 @@ impl App {
             .documented(self.documented.clone())
             .cipher(self.cipher.clone())
             .pages_shared(self.pages.clone(), self.dashboard.clone());
+        for (mount, more) in &self.more_docs {
+            builder = builder.docs_at(mount.clone(), more.clone());
+        }
         if let Some(base) = &self.admin_base {
             builder = builder.base_path(base.clone());
         }
@@ -2102,7 +2138,7 @@ impl App {
         }
         if self.home.is_enabled() && self.browser_redirect {
             let api = base_path(self.api_base.clone(), "/api")?;
-            let pages = if self.docs.is_enabled() {
+            let mut pages: Vec<String> = if self.docs.is_enabled() {
                 ["docs", "redoc", "openapi.json"]
                     .iter()
                     .map(|page| format!("{api}/{page}"))
@@ -2110,6 +2146,16 @@ impl App {
             } else {
                 Vec::new()
             };
+            for (mount, more) in &self.more_docs {
+                if more.is_enabled() {
+                    let mount = mount.trim_end_matches('/');
+                    pages.extend(
+                        ["docs", "redoc", "openapi.json"]
+                            .iter()
+                            .map(|page| format!("{mount}/{page}")),
+                    );
+                }
+            }
             let rules = Arc::new(server::BrowserRedirect {
                 api_base: api,
                 pages,
@@ -2534,7 +2580,15 @@ impl App {
                 }
                 // Everything under the API, as the documentation describes it (built here
                 // even when the documentation pages are turned off).
-                let documented = self.admin_with(self.docs.clone().enabled(true))?;
+                for (mount, more) in &self.more_docs {
+                    if more.is_enabled() {
+                        let mount = mount.trim_end_matches('/');
+                        add("GET", format!("{mount}/docs"));
+                        add("GET", format!("{mount}/redoc"));
+                        add("GET", format!("{mount}/openapi.json"));
+                    }
+                }
+                let documented = self.admin_with(self.docs.clone().enabled(true).unfiltered())?;
                 if let Some(paths) = documented
                     .openapi()
                     .and_then(|doc| doc["paths"].as_object())

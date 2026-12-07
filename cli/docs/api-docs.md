@@ -2,7 +2,7 @@
 title: API documentation
 section: Guides
 order: 170
-summary: The interactive documentation every project serves at /api/docs, protecting it, and adding your own routes.
+summary: The interactive documentation every project serves at /api/docs, protecting it, adding your own routes, Scalar, several documents and documents made from data.
 ---
 
 Every project documents its own API:
@@ -64,6 +64,69 @@ App::from_settings(settings::settings()?)
         });
     }))
 ```
+
+## Scalar
+
+`/api/docs` can show Scalar's API reference instead of Swagger UI:
+
+```rust
+app.docs_with(|docs| docs.viewer(DocsViewer::Scalar))
+```
+
+(or `DOCS_VIEWER=scalar` with `DocsConfig::from_env`). ReDoc stays at `/api/redoc`. None of
+Scalar's hosted services are used: requests tried from the page go straight to your API,
+never through Scalar's proxy, and there is no toolbar, link to its online client or AI chat.
+The script is a pinned version on jsDelivr, checked against its digest;
+`.scalar_js(url)` (`DOCS_SCALAR_JS_URL`) loads it from elsewhere.
+
+## More than one document
+
+An app with two audiences, such as a public API and the API of its own console, can document
+them apart, each with its own pages, title and password. Name the paths each covers:
+
+```rust
+app.docs_with(|docs| docs.paths(["/api/v1"]))
+    .docs_at(
+        "/console/v1",
+        DocsConfig::new()
+            .title("Console API")
+            .paths(["/console/v1"])
+            .protect("console", env("CONSOLE_DOCS_PASSWORD")?),
+    )
+```
+
+The console's document is then at `/console/v1/docs`, `/console/v1/redoc` and
+`/console/v1/openapi.json`. A prefix covers whole segments: `/api/v1` covers `/api/v1/orders`,
+not `/api/v10`.
+
+## A document made from data
+
+When part of the API is described by data, such as a catalogue kept in the database, build
+that part when the document is asked for, rather than once at start-up:
+
+```rust
+let docs = DocsConfig::new()
+    .rebuild(move |mut document| {
+        let db = db.clone();
+        async move {
+            for product in catalogue::all(&db).await? {
+                document["paths"][format!("/api/v1/{}", product.slug)] = product.operations();
+            }
+            Ok(document)
+        }
+    })
+    .rebuild_every(Duration::from_secs(300));
+let refresh = docs.refresher();
+let app = app.docs(docs);
+// Later, after the catalogue changed:
+refresh.refresh();
+```
+
+The function is given the document as generated, and runs at the first request for it. What
+it returns is kept until `rebuild_every` has passed, if set, or until `refresh()` is called
+(on that server; the others follow when their time is up). Requests that arrive while it runs
+wait for it rather than running it again. If it fails, the error is logged and the last
+document is served.
 
 ## Other settings
 
