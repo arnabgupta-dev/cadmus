@@ -11,8 +11,9 @@ New features, and fixes, several of them for security. Nothing that worked in 0.
 changing for the new features: each is off until you turn it on. Run `migrate`: it adds an
 index to `job_task` (migration `jobs.0003_task_lookup`), the table `auth_impersonation`
 (`auth.0007_impersonation`) and, with the audit log on, a column to `audit_entry`
-(`audit.0002_impersonator`). Until it has, the audit log's pages and history endpoint fail;
-changes are still recorded.
+(`audit.0002_impersonator`), and `job_task_key` (`jobs.0004_task_keys`). Until it has, the
+audit log's pages and history endpoint fail, and so does `tasks::queue_unique`; changes are
+still recorded and other tasks still run.
 
 ### New
 
@@ -40,6 +41,16 @@ changes are still recorded.
 - **E-mails from templates**: `App::email_templates(EmailTemplates::from_dir(..)?)`, and
   `Mail`, taken by handlers (or `App::mail()`), to send them through the app's mailer. See
   [Messages of your own](email.md#messages-of-your-own).
+- **A health endpoint**: `App::health("/health")` answers `200` or `503` after checking the
+  database and the app's own `App::health_check`s, outside the rate limits, and `503` once
+  the server is stopping; `App::shutdown_delay` keeps taking requests meanwhile, so that a
+  load balancer moves away first. See [Deploying](deploying.md#health-checks).
+- **Tasks once per key**: `tasks::queue_unique(db, name, key, payload)` queues a task only
+  if none of that kind with the same key is waiting or running, race-free and without
+  spoiling the caller's transaction. A new table, `job_task_key`, is made by `migrate`
+  (`jobs.0004_task_keys`). See [Jobs](jobs.md#once-per-key).
+- **Audit log retention**: `App::audit_log_keep(duration)` deletes older entries every hour,
+  with the job `audit_log_trim`. See [Audit log](audit-log.md#keeping-it).
 - **Signing in as another account** (impersonation), for support staff: with
   `App::impersonation`, staff with the permission `impersonate_user` on accounts sign in as
   an account, in the admin or through `POST /api/auth/impersonate`. Each sign-in is a grant

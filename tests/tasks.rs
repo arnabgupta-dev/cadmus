@@ -359,3 +359,70 @@ async fn superusers_retry_and_delete_dead_tasks_from_the_admin() {
     .await;
     assert_ne!(status, StatusCode::SEE_OTHER);
 }
+
+/// `queue_unique` queues a task of a kind once per key while it waits or runs, even when
+/// asked for at the same moment, without spoiling the caller's transaction.
+#[tokio::test]
+async fn a_task_with_a_key_is_queued_once_while_it_waits_or_runs() {
+    let db = common::database().await;
+    let count = Arc::new(AtomicU32::new(0));
+    let app = app(&db, vec![flaky("reindex", 0, &count)]).await;
+
+    let first = tasks::queue_unique(&db, "reindex", "product:7", &7)
+        .await
+        .unwrap();
+    assert!(first.is_some());
+    assert_eq!(
+        tasks::queue_unique(&db, "reindex", "product:7", &7)
+            .await
+            .unwrap(),
+        None,
+        "already waiting"
+    );
+    // Another key, or another kind with the same key, is another task.
+    assert!(
+        tasks::queue_unique(&db, "reindex", "product:8", &8)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        tasks::queue_unique(&db, "other", "product:7", &7)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // In a transaction: a key already taken leaves it usable.
+    let txn = db.begin().await.unwrap();
+    assert_eq!(
+        tasks::queue_unique(&txn, "reindex", "product:7", &7)
+            .await
+            .unwrap(),
+        None
+    );
+    tasks::queue(&txn, "reindex", &9).await.unwrap();
+    txn.commit().await.unwrap();
+
+    // Once it has run, the key is free again.
+    app.run_due_tasks().await.unwrap();
+    assert!(count.load(Ordering::SeqCst) >= 3);
+    let again = tasks::queue_unique(&db, "reindex", "product:7", &7)
+        .await
+        .unwrap();
+    assert!(again.is_some());
+    assert_ne!(again, first);
+
+    // Many at once: one is queued.
+    let asks = (0..8).map(|_| {
+        let db = db.clone();
+        async move { tasks::queue_unique(&db, "reindex", "product:42", &42).await }
+    });
+    let queued = futures_util::future::join_all(asks)
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(Option::is_some)
+        .count();
+    assert_eq!(queued, 1);
+}

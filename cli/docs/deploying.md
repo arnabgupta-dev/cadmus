@@ -138,6 +138,48 @@ several, take `blog migrate &&` out and run it once per deployment (see
 The generated settings read the address to listen on from `APP_BIND`; inside a container it
 must be `0.0.0.0:3000` to be reachable from outside.
 
+## Health checks
+
+Load balancers and orchestrators ask each server whether to send it requests. In
+`src/main.rs`:
+
+```rust
+let app = App::from_settings(settings::settings()?)
+    .await?
+    .health("/health")
+    .shutdown_delay(Duration::from_secs(15));
+```
+
+`GET /health` answers `200` with `{"status": "ok", "checks": {"database": "ok"}}` while the
+database answers within 2 seconds, and `503` with `"down"` against each check that did not.
+It needs no login, is never refused by the rate limits, sends `Cache-Control: no-store`, and
+is logged at `debug` while healthy, so that probes every few seconds do not fill the log.
+Errors are logged, never shown in the answer.
+
+Add checks of services the app cannot work without:
+
+```rust
+.health_check("payments", move || {
+    let client = client.clone();
+    async move { client.ping().await.map_err(|e| AdminError::Config(e.to_string())) }
+})
+```
+
+**Stopping without dropping requests.** When told to stop (`docker stop`, a Kubernetes
+rollout, Ctrl-C), the server answers `503` with `{"status": "stopping"}` from then on. With
+`shutdown_delay`, it keeps taking requests for that long, so that the load balancer sees the
+`503`, sends requests elsewhere, and none reach a server that has stopped listening; then it
+finishes the requests in progress (`server.shutdown_timeout`). Make the delay a few times the
+load balancer's check interval, and keep it and the shutdown timeout within the time your
+orchestrator waits before killing the process (30 seconds by default in Kubernetes). In
+Kubernetes, point the readiness probe at the endpoint:
+
+```yaml
+readinessProbe:
+  httpGet: { path: /health, port: 8000 }
+  periodSeconds: 5
+```
+
 ## Metrics
 
 `server.metrics_path: Some("/metrics".into())` serves metrics in the Prometheus text format,

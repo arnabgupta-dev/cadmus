@@ -98,6 +98,13 @@ pub struct App {
     docs: DocsConfig,
     more_docs: Vec<(String, DocsConfig)>,
     impersonation: Option<crate::Impersonation>,
+    /// Where the health endpoint is served, if anywhere, and the app's own checks.
+    health_path: Option<String>,
+    health_checks: Vec<(String, crate::health::CheckFn)>,
+    /// Set once the server has been told to stop, for the health endpoint.
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+    /// How long to keep serving after that, with the health endpoint answering `503`.
+    shutdown_delay: Duration,
     home: HomeConfig,
     /// `None` reads `LOG_LEVEL` when the server starts.
     log_level: Option<tracing::Level>,
@@ -187,6 +194,10 @@ impl App {
             docs: DocsConfig::new(),
             more_docs: Vec::new(),
             impersonation: None,
+            health_path: None,
+            health_checks: Vec::new(),
+            stopping: Arc::default(),
+            shutdown_delay: Duration::ZERO,
             home: HomeConfig::new(),
             log_level: None,
             mailer: None,
@@ -606,6 +617,55 @@ impl App {
         self
     }
 
+    /// Serves a health endpoint at `path` (such as `/health`), for load balancers and
+    /// orchestrators: `200` with `{"status": "ok", "checks": {"database": "ok"}}` when the
+    /// database answers, along with each check of [`App::health_check`], and `503` with
+    /// `"down"` for the checks that did not, within 2 seconds each. Once the server has been
+    /// told to stop it answers `503` with `{"status": "stopping"}` (see
+    /// [`App::shutdown_delay`]). It needs no login, is not counted by the rate limits, and is
+    /// logged at `debug` while healthy. Off by default.
+    ///
+    /// ```ignore
+    /// app.health("/health")
+    /// ```
+    #[must_use]
+    pub fn health(mut self, path: impl Into<String>) -> Self {
+        self.health_path = Some(path.into());
+        self
+    }
+
+    /// A check of your own for the health endpoint ([`App::health`]), named `name` in its
+    /// answer, such as a service the app cannot work without. Errors are logged, never
+    /// shown.
+    ///
+    /// ```ignore
+    /// app.health("/health").health_check("redis", move || {
+    ///     let cache = cache.clone();
+    ///     async move { cache.get::<String>("health").await.map(drop) }
+    /// })
+    /// ```
+    #[must_use]
+    pub fn health_check<F, Fut>(mut self, name: &str, check: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), AdminError>> + Send + 'static,
+    {
+        self.health_checks
+            .push((name.to_owned(), Arc::new(move || Box::pin(check()))));
+        self
+    }
+
+    /// How long `serve` keeps taking requests after it is told to stop (Ctrl-C, or the
+    /// termination signal), with the health endpoint answering `503`, before it stops taking
+    /// new ones and finishes those in progress (default none). Behind a load balancer that
+    /// checks every few seconds, a few times that interval lets it send requests elsewhere
+    /// first, so that none reach a server that has closed.
+    #[must_use]
+    pub fn shutdown_delay(mut self, delay: Duration) -> Self {
+        self.shutdown_delay = delay;
+        self
+    }
+
     /// Lets staff sign in as other accounts, to see and do what they would, for support.
     /// Off by default; it needs the built-in accounts.
     ///
@@ -812,6 +872,33 @@ impl App {
     pub fn audit_log(self) -> Self {
         self.audit.turn_on();
         self
+    }
+
+    /// Turns on the audit log ([`App::audit_log`]) and keeps its entries for `kept` (at
+    /// least a day): a job, `audit_log_trim`, deletes older ones every hour, a few thousand
+    /// at a time. Without it, entries are kept until you delete them.
+    ///
+    /// ```ignore
+    /// app.audit_log_keep(Duration::from_secs(365 * 24 * 3600))
+    /// ```
+    ///
+    /// # Panics
+    /// If a job of your own is called `audit_log_trim`.
+    #[must_use]
+    pub fn audit_log_keep(self, kept: std::time::Duration) -> Self {
+        let kept = kept.max(std::time::Duration::from_secs(24 * 3600));
+        let days = kept.as_secs() / (24 * 3600);
+        self.audit_log().job(
+            crate::Job::every(
+                "audit_log_trim",
+                std::time::Duration::from_secs(3600),
+                move |ctx| async move { crate::audit::trim(&ctx.db, kept).await.map(drop) },
+            )
+            .about(&format!(
+                "Deletes audit log entries older than {days} day{}.",
+                if days == 1 { "" } else { "s" }
+            )),
+        )
     }
 
     /// Whether the admin has its Data page (on by default), where superusers download the
@@ -2162,6 +2249,28 @@ impl App {
                 )
                 .layer(middleware::from_fn(crate::metrics::http));
         }
+        // After the metrics, so that probes are not counted; outside the rate limits, so
+        // that a load balancer asking often is never refused.
+        if let Some(path) = &self.health_path {
+            let admin_base = &admin.state.base;
+            let api_base = base_path(self.api_base.clone(), "/api")?;
+            let under = |base: &str| path == base || path.starts_with(&format!("{base}/"));
+            if !path.starts_with('/') || under(admin_base) || under(&api_base) {
+                return Err(AdminError::Config(format!(
+                    "health path `{path}`: it must start with `/` and be outside the admin and \
+                     the API"
+                )));
+            }
+            let health = Arc::new(crate::health::Health {
+                db: self.db.clone(),
+                stopping: Arc::clone(&self.stopping),
+                checks: self.health_checks.clone(),
+            });
+            router = router.route(
+                path,
+                axum::routing::get(crate::health::serve).with_state(health),
+            );
+        }
         if self.home.is_enabled() && self.browser_redirect {
             let api = base_path(self.api_base.clone(), "/api")?;
             let mut pages: Vec<String> = if self.docs.is_enabled() {
@@ -2212,7 +2321,19 @@ impl App {
             idle_timeout: self.idle_timeout,
             shutdown_timeout: self.shutdown_timeout,
         };
-        let shutdown = futures_util::FutureExt::shared(Box::pin(shutdown_signal()));
+        let stopping = Arc::clone(&self.stopping);
+        let delay = self.shutdown_delay;
+        let shutdown = futures_util::FutureExt::shared(Box::pin(async move {
+            shutdown_signal().await;
+            stopping.store(true, std::sync::atomic::Ordering::Relaxed);
+            if !delay.is_zero() {
+                println!(
+                    "still taking requests for {}, with the health endpoint answering 503",
+                    crate::jobs::humantime(delay)
+                );
+                tokio::time::sleep(delay).await;
+            }
+        }));
         let jobs = self
             .job_runner()
             .filter(|_| self.jobs_in_server)

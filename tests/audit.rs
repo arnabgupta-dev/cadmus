@@ -707,3 +707,39 @@ async fn changes_are_recorded_before_migrate_adds_the_impersonator_column() {
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.why());
     assert_eq!(entries(&db, "note").await.len(), 1);
 }
+
+/// `audit_log_keep` deletes the entries past their time with a job, and keeps the rest.
+#[tokio::test]
+async fn entries_past_their_time_are_deleted_by_a_job() {
+    use sea_orm::sea_query::Expr;
+    let db = common::database().await;
+    let app = new_app(&db, false).audit_log_keep(std::time::Duration::from_secs(30 * 24 * 3600));
+    app.migrate().await.unwrap();
+    create_superuser(&db, "root", PASSWORD).await.unwrap();
+    let router = app.router().unwrap();
+    let root = Browser::login(&router, "root").await;
+    for title in ["old", "older", "new"] {
+        let reply = root
+            .post(
+                &router,
+                "/admin/note/new",
+                &format!("title={title}&owner=root"),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.why());
+    }
+    let notes = entries(&db, "note").await;
+    assert_eq!(notes.len(), 3, "the audit log is on");
+    let long_ago = chrono::Utc::now() - chrono::Duration::days(40);
+    entry::Entity::update_many()
+        .col_expr(entry::Column::At, Expr::value(long_ago))
+        .filter(entry::Column::Id.is_in([notes[0].id, notes[1].id]))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    app.run_job("audit_log_trim").await.unwrap();
+    let left = entries(&db, "note").await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].label, "new");
+}

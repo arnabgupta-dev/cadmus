@@ -106,8 +106,18 @@ The table is `cadmus::audit::entry`, a SeaORM entity, for reports of your own.
 
 ## Keeping it
 
-Entries are kept until you delete them. To keep a year, for example, delete older ones in a
-[job](jobs.md):
+Entries are kept until you delete them. To keep a year, for example:
+
+```rust
+let app = models::register(app).audit_log_keep(Duration::from_secs(365 * 24 * 3600));
+```
+
+This turns the audit log on and adds a [job](jobs.md), `audit_log_trim`, that deletes older
+entries every hour, a few thousand per statement so that it never holds the table for long.
+It runs where your jobs run (in `serve` by default), and shows on the admin's Jobs page.
+
+For rules of your own, such as keeping logins longer than other changes, delete entries in a
+job of your own instead:
 
 ```rust
 use cadmus::audit::entry;
@@ -115,6 +125,7 @@ use cadmus::audit::entry;
 app.job(Job::every("trim_audit_log", Duration::from_secs(24 * 3600), |ctx| async move {
     let cutoff = chrono::Utc::now() - chrono::Duration::days(365);
     entry::Entity::delete_many()
+        .filter(entry::Column::Model.ne("auth_login"))
         .filter(entry::Column::At.lt(cutoff))
         .exec(&ctx.db)
         .await?;

@@ -267,6 +267,48 @@ async fn write<C: ConnectionTrait>(
     Ok(())
 }
 
+/// How many entries one statement of [`trim`] deletes at most, so that it never holds a
+/// lock on the table for long.
+const TRIM_BATCH: u64 = 5000;
+
+/// Deletes the entries older than `kept`, a batch at a time, and returns how many.
+pub(crate) async fn trim(
+    db: &sea_orm::DatabaseConnection,
+    kept: std::time::Duration,
+) -> Result<u64, AdminError> {
+    use sea_orm::{ColumnTrait, QueryFilter, QueryOrder, QuerySelect};
+    let cutoff = Utc::now()
+        - chrono::Duration::from_std(kept).unwrap_or_else(|_| chrono::Duration::days(36_500));
+    let mut deleted = 0;
+    loop {
+        let ids: Vec<i64> = entry::Entity::find()
+            .select_only()
+            .column(entry::Column::Id)
+            .filter(entry::Column::At.lt(cutoff))
+            .order_by_asc(entry::Column::Id)
+            .limit(TRIM_BATCH)
+            .into_tuple()
+            .all(db)
+            .await?;
+        let full = ids.len() as u64 == TRIM_BATCH;
+        if ids.is_empty() {
+            break;
+        }
+        deleted += entry::Entity::delete_many()
+            .filter(entry::Column::Id.is_in(ids))
+            .exec(db)
+            .await?
+            .rows_affected;
+        if !full {
+            break;
+        }
+    }
+    if deleted > 0 {
+        tracing::info!(deleted, "audit log entries past their time deleted");
+    }
+    Ok(deleted)
+}
+
 /// The fields that differ between `before` and `after` (either missing for a new or deleted
 /// record), with `hidden` fields' values left out.
 pub(crate) fn changes(

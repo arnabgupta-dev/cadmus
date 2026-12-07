@@ -151,15 +151,20 @@ pub(crate) async fn access_log(request: Request, next: Next) -> Response {
     let started = Instant::now();
     let (method, path) = (request.method().clone(), loggable(request.uri().path()));
     let response = next.run(request).await;
-    tracing::info!(
-        %method,
-        %path,
-        status = response.status().as_u16(),
-        ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        "request"
-    );
+    let status = response.status().as_u16();
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if response.extensions().get::<Quiet>().is_some() {
+        tracing::debug!(%method, %path, status, ms, "request");
+    } else {
+        tracing::info!(%method, %path, status, ms, "request");
+    }
     response
 }
+
+/// Put on a response that is not worth a line in the log at the usual level, such as a
+/// health check that found everything fine: it is logged at `debug` instead.
+#[derive(Clone, Copy)]
+pub(crate) struct Quiet;
 
 /// Where browsers that open an API URL are sent instead, and which URLs under the API path
 /// are pages meant for browsers.

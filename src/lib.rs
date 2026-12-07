@@ -57,6 +57,7 @@ mod dump;
 mod encryption;
 mod error;
 mod handlers;
+mod health;
 mod home;
 mod html;
 #[cfg(any(

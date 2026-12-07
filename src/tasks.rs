@@ -20,7 +20,7 @@ use futures_util::future::BoxFuture;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set,
+    QuerySelect, Set, TransactionSession, TransactionTrait,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -318,6 +318,139 @@ where
     .insert(db)
     .await?;
     Ok(saved.id)
+}
+
+/// The `job_task_key` table: which task holds each key given to [`queue_unique`], while it
+/// is queued or running. A row whose task has since finished is stale, and the next
+/// [`queue_unique`] with its key replaces it.
+pub(crate) mod task_key {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Copy, Clone, Default, Debug, DeriveEntity)]
+    pub struct Entity;
+
+    impl EntityName for Entity {
+        fn table_name(&self) -> &'static str {
+            crate::tables::name("job_task_key")
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    pub struct Model {
+        /// A digest of the task's kind and the key, so that any key fits.
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub slot: String,
+        pub task_id: i64,
+        pub created: DateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// Queues a task of kind `name` with `payload`, due now, unless one of that kind queued with
+/// the same `key` is still waiting or running: then nothing is queued, and the answer is
+/// `None`. For work that once is enough, however often it is asked for, such as rebuilding
+/// one product's search entry after each of several quick edits:
+///
+/// ```ignore
+/// cadmus::tasks::queue_unique(&txn, "reindex", &format!("product:{id}"), &id).await?;
+/// ```
+///
+/// Once the task is done or given up on, the key is free again. `db` may be a transaction
+/// of yours, as with [`queue`]; a refusal does not spoil it. Two servers queuing the same
+/// key at the same moment queue it once. Retrying a dead task from the admin ignores keys.
+///
+/// # Errors
+/// As [`queue`]; also [`AdminError::Db`] when `migrate` has not added the `job_task_key`
+/// table (migration `jobs.0004_task_keys`).
+pub async fn queue_unique<C, T>(
+    db: &C,
+    name: &str,
+    key: &str,
+    payload: &T,
+) -> Result<Option<i64>, AdminError>
+where
+    C: ConnectionTrait + TransactionTrait,
+    T: Serialize + ?Sized,
+{
+    queue_unique_at(db, name, key, payload, crate::clock::now()).await
+}
+
+/// Like [`queue_unique`], due at `at` rather than now.
+///
+/// # Errors
+/// As [`queue_unique`].
+pub async fn queue_unique_at<C, T>(
+    db: &C,
+    name: &str,
+    key: &str,
+    payload: &T,
+    at: DateTime<Utc>,
+) -> Result<Option<i64>, AdminError>
+where
+    C: ConnectionTrait + TransactionTrait,
+    T: Serialize + ?Sized,
+{
+    use sha2::Digest as _;
+    let slot: String = sha2::Sha256::digest(format!("{name}\0{key}").as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    // A savepoint inside a transaction of the caller's: a key already taken, which the
+    // database refuses, rolls back to here and leaves the rest of it usable.
+    let txn = db.begin().await?;
+    let queued = async {
+        if let Some(held) = task_key::Entity::find_by_id(slot.clone()).one(&txn).await? {
+            let waiting = task::Entity::find_by_id(held.task_id)
+                .filter(task::Column::Status.is_in([QUEUED, RUNNING]))
+                .one(&txn)
+                .await?
+                .is_some();
+            if waiting {
+                return Ok(None);
+            }
+            task_key::Entity::delete_many()
+                .filter(task_key::Column::Slot.eq(slot.as_str()))
+                .filter(task_key::Column::TaskId.eq(held.task_id))
+                .exec(&txn)
+                .await?;
+        }
+        let id = queue_at(&txn, name, payload, at).await?;
+        task_key::Entity::insert(task_key::ActiveModel {
+            slot: Set(slot.clone()),
+            task_id: Set(id),
+            created: Set(crate::clock::now()),
+        })
+        .exec_without_returning(&txn)
+        .await?;
+        Ok::<_, AdminError>(Some(id))
+    }
+    .await;
+    match queued {
+        Ok(queued) => {
+            txn.commit().await?;
+            Ok(queued)
+        }
+        // Another server took the key a moment ago.
+        Err(AdminError::Db(error))
+            if matches!(
+                error.sql_err(),
+                Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+            ) =>
+        {
+            txn.rollback().await?;
+            Ok(None)
+        }
+        Err(error) => {
+            if let Err(rollback) = txn.rollback().await {
+                tracing::warn!(%rollback, "could not roll back a task that was not queued");
+            }
+            Err(error)
+        }
+    }
 }
 
 /// The project's kinds of task, and the server's name, for running them.

@@ -154,3 +154,19 @@ saved: no e-mail for a sign-up that was rolled back. `queue_at` takes a time to 
 
 `App::run_due_tasks()` runs whatever is due, each to its end, and returns how many ran: use
 it in tests.
+
+### Once per key
+
+Some work need only be done once however often it is asked for, such as rebuilding a
+product's search entry after several quick edits. `queue_unique` queues a task only if none
+of that kind with the same key is still waiting or running, and answers `None` otherwise:
+
+```rust
+cadmus::tasks::queue_unique(&txn, "reindex", &format!("product:{}", product.id), &product.id)
+    .await?;
+```
+
+Once the task is done or given up on, the key is free again, so a change after the task
+started queues another run. Two servers asking at the same moment queue it once, and a key
+already taken leaves your transaction usable. `queue_unique_at` takes a time. The keys are
+kept in the table `job_task_key`; retrying a dead task from the admin ignores them.

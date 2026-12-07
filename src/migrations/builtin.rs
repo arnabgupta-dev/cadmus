@@ -326,6 +326,13 @@ pub(crate) fn jobs() -> Vec<Migration> {
         // Added in 0.7.1: each server looks for due tasks every second, by status and time.
         Migration::new("0003_task_lookup")
             .add_index(crate::tables::name("job_task"), task_lookup()),
+        // Added in 0.7.1: the keys of `tasks::queue_unique`.
+        Migration::new("0004_task_keys").create_table(
+            Table::new(crate::tables::name("job_task_key"))
+                .column(Column::new("slot", Type::String(None)).primary_key())
+                .column(Column::new("task_id", Type::BigInteger))
+                .column(Column::new("created", Type::TimestampTz)),
+        ),
     ]
 }
 
@@ -408,6 +415,7 @@ pub(crate) fn job_tables() -> Result<Vec<EntityTable>, String> {
             tasks.table.indexes.push(task_lookup());
             tasks
         },
+        table_of::<crate::tasks::task_key::Entity>()?,
     ])
 }
 
