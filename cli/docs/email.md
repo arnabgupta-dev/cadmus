@@ -2,7 +2,7 @@
 title: E-mail
 section: Guides
 order: 120
-summary: Sending login links, password resets and invitations, over SMTP or through Azure Communication Services, Amazon SES, SendGrid, Mailgun, Postmark or Resend.
+summary: Sending login links, password resets, invitations and your own messages from templates, over SMTP or through Azure Communication Services, Amazon SES, SendGrid, Mailgun, Postmark or Resend.
 ---
 
 Login links, password resets and invitations are sent by e-mail. Until `mail.url` is set,
@@ -72,6 +72,53 @@ proxy, or a test server: `http://` is accepted only to this machine).
 
 Amazon SES takes keys only, from `MAIL_URL` or the `AWS_*` variables: not yet the roles of
 EC2, ECS or EKS. Communication Services takes its access key: not yet a managed identity.
+
+## Messages of your own
+
+Your app's own messages (an order shipped, a weekly report) are sent through the same
+mailer. Write them as templates, each one a subject, a text and, if you like, an HTML
+version, in a folder such as `templates/email`:
+
+```text
+templates/email/base.html                    a layout the HTML messages share
+templates/email/orders/shipped.subject.txt   Order {{ order.id }} is on its way
+templates/email/orders/shipped.txt           Hello {{ name }}, your order ...
+templates/email/orders/shipped.html          {% extends "base.html" %} ...
+```
+
+Load them in `src/main.rs`:
+
+```rust
+let app = App::from_settings(settings::settings()?)
+    .await?
+    .email_templates(cadmus::EmailTemplates::from_dir("templates/email")?);
+```
+
+and send one from a handler by taking `Mail` as an argument, with a context of any value
+that serializes:
+
+```rust
+use cadmus::{ApiResult, Mail};
+
+async fn ship(mail: Mail, Json(order): Json<Order>) -> ApiResult<StatusCode> {
+    mail.send_template("orders/shipped", &order.email, json!({ "order": order, "name": order.name }))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+```
+
+Jobs, tasks and commands get the same from `app.mail()`. `mail.render(name, to, context)`
+fills a message in without sending it, `mail.send(email)` sends one written out, and
+`mail.send_later(email)` sends it in the background so the request does not wait.
+
+Templates use the language of the admin's pages (`{{ value }}`, `{% if %}`, `{% for %}`,
+filters such as `join` and `default`), and can extend or include each other. HTML templates
+escape the values put into them; texts and subjects do not, and a subject is made one line.
+A value a template prints but the context lacks is an error rather than a gap in the
+message; `{% if value %}` may still test for one. Templates are read and checked when the
+app starts, so a mistake in one stops it there, and a subject without a text is refused.
+They can also be added in code, as with `include_str!`:
+`EmailTemplates::new().add("welcome", subject, text, Some(html))?`.
 
 ## Another service
 

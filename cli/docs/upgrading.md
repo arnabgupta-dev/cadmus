@@ -34,6 +34,9 @@ index to `job_task` (migration `jobs.0003_task_lookup`).
 - **Spans for SQL queries, Redis commands and HTTPS calls** to providers and e-mail services,
   with the `otel` feature, nested under each request's span. See
   [Traces](deploying.md#traces).
+- **E-mails from templates**: `App::email_templates(EmailTemplates::from_dir(..)?)`, and
+  `Mail`, taken by handlers (or `App::mail()`), to send them through the app's mailer. See
+  [Messages of your own](email.md#messages-of-your-own).
 
 ### Fixes
 

@@ -78,6 +78,7 @@ mod login_api;
 mod login_log;
 mod login_store;
 mod mail;
+mod mail_templates;
 pub mod metrics;
 pub mod migrations;
 mod oauth;
@@ -142,6 +143,7 @@ pub use mail::HttpMailer;
 #[cfg(feature = "smtp")]
 pub use mail::SmtpMailer;
 pub use mail::{Email, LogMailer, Mailer};
+pub use mail_templates::{EmailTemplates, Mail};
 pub use pages::{AdminPage, Chart, PageContent, PageForm, PageRequest, Stat, Table};
 pub use policy::Policy;
 pub use rate_limit::{

@@ -101,6 +101,7 @@ pub struct App {
     log_level: Option<tracing::Level>,
     /// `None` writes messages to the log.
     mailer: Option<Arc<dyn crate::mail::Mailer>>,
+    email_templates: Arc<crate::EmailTemplates>,
     rate_limits: RateLimits,
     login_store: Option<Arc<dyn crate::LoginAttemptStore>>,
     policy: Option<Arc<dyn crate::Policy>>,
@@ -185,6 +186,7 @@ impl App {
             home: HomeConfig::new(),
             log_level: None,
             mailer: None,
+            email_templates: Arc::default(),
             rate_limits: RateLimits::default(),
             login_store: None,
             policy: None,
@@ -560,6 +562,25 @@ impl App {
     pub fn mailer(mut self, mailer: impl crate::mail::Mailer + 'static) -> Self {
         self.mailer = Some(Arc::new(mailer));
         self
+    }
+
+    /// The messages your app sends from templates, sent with [`crate::Mail::send_template`]:
+    /// usually `EmailTemplates::from_dir("templates/email")?`. See [`crate::EmailTemplates`].
+    #[must_use]
+    pub fn email_templates(mut self, templates: crate::EmailTemplates) -> Self {
+        self.email_templates = Arc::new(templates);
+        self
+    }
+
+    /// The app's mail, for jobs, tasks and commands: its mailer and its e-mail templates.
+    /// Handlers take [`crate::Mail`] as an argument instead.
+    #[must_use]
+    pub fn mail(&self) -> crate::Mail {
+        let mailer = self
+            .mailer
+            .clone()
+            .unwrap_or_else(|| Arc::new(crate::mail::LogMailer));
+        crate::Mail::shared(mailer, Arc::clone(&self.email_templates))
     }
 
     /// Settings for the public page at `/`, which shows whether the service is up. On by
@@ -1997,8 +2018,10 @@ impl App {
             });
             router = router.layer(middleware::from_fn_with_state(limits, server::body_limit));
         }
-        // Handlers and the route cache find the cache here.
-        router = router.layer(axum::Extension(self.cache.clone()));
+        // Handlers and the route cache find the cache here, and handlers the mail.
+        router = router
+            .layer(axum::Extension(self.cache.clone()))
+            .layer(axum::Extension(self.mail()));
         // Errors, including the time limit's, are put into the format of their area.
         router = admin.handle_errors(router);
         // Outside the error handling, so that the allowance headers survive it; a refusal is
