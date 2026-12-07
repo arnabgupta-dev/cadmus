@@ -48,6 +48,45 @@ pub(crate) async fn timeout(
     }
 }
 
+/// Limits the size of request bodies under the paths given to [`crate::App::path_body_limit`]:
+/// a body that says it is larger is answered `413` before it is read; one that turns out
+/// larger is cut off there, both for extractors (`Json`, `Bytes`, `Multipart`, ...) and for
+/// handlers that read the body as a stream. `Some(None)` takes every limit off, including
+/// the 2 MiB that extractors apply by default.
+pub(crate) async fn body_limit(
+    State(limits): State<Arc<PathRules<Option<Option<usize>>>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    use tower::{Layer, Service};
+    let Some(limit) = *limits.for_path(request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let Some(max) = limit else {
+        let mut unlimited = axum::extract::DefaultBodyLimit::disable().layer(next);
+        return match unlimited.call(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+    };
+    let declared = request
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if declared.is_some_and(|length| length > max as u64) {
+        return AdminError::TooLarge(format!("the request body is larger than {max} bytes"))
+            .into_response();
+    }
+    let request =
+        request.map(|body| axum::body::Body::new(http_body_util::Limited::new(body, max)));
+    let mut limited = axum::extract::DefaultBodyLimit::max(max).layer(next);
+    match limited.call(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    }
+}
+
 /// A value per path prefix, with a default: the longest prefix that matches the path wins,
 /// matching whole segments (`/api/v1` covers `/api/v1/x` but not `/api/v10`).
 pub(crate) struct PathRules<T> {

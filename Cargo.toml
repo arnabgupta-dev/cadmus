@@ -77,6 +77,9 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac = "0.13.0"
 # Response bodies that hold a request's place among those in flight until they are sent.
 http-body = "1.1"
+# Request bodies cut off at a path's size limit (`App::path_body_limit`), in the way axum's
+# extractors recognise.
+http-body-util = "0.1.5"
 # The server's own accept loop (see `connections`): time and number limits per connection,
 # which axum's `serve` has no settings for. axum depends on both anyway.
 hyper = { version = "1.12", features = ["server", "http1", "http2"] }
@@ -130,7 +133,6 @@ fred = { version = "10.1", default-features = false, features = ["i-std", "i-scr
 nix = { version = "0.31", default-features = false, features = ["resource"] }
 
 [dev-dependencies]
-http-body-util = "0.1.5"
 sea-orm = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tower = { version = "0.5.3", features = ["util"] }

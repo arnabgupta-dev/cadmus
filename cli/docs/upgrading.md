@@ -25,6 +25,8 @@ index to `job_task` (migration `jobs.0003_task_lookup`).
   request against its address first, before any credential is looked at, and
   `RateKey::also(key, rate)` adds more allowances. See
   [More than one limit](rate-limits.md#more-than-one-limit).
+- **A request body limit per path**: `App::path_body_limit(prefix, Some(bytes))`, like
+  `path_timeout`. See [Limits per path](deploying.md#limits-per-path).
 
 ### Fixes
 

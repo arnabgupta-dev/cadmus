@@ -214,9 +214,22 @@ app.path_timeout("/api/v1", Some(Duration::from_secs(60))) // a slow upstream
 ```
 
 The limit covers producing the response, not sending it: a Server-Sent Events stream, a
-download or an accepted WebSocket is not cut off by it. The largest request body axum accepts
-is 2 MB by default; for bigger uploads to your own routes, add
-`axum::extract::DefaultBodyLimit::max(25 * 1024 * 1024)` as a layer on those routes.
+download or an accepted WebSocket is not cut off by it.
+
+Request bodies can have a limit per path too, in bytes:
+
+```rust
+app.path_body_limit("/api", Some(1024 * 1024))                // 1 MiB for the API
+    .path_body_limit("/api/v1/files", Some(25 * 1024 * 1024)) // 25 MiB for uploads
+    .path_body_limit("/hooks/import", None)                   // no limit
+```
+
+A request that says its body is larger (its `Content-Length`) is answered `413` before
+anything reads it, in the area's error format (`too_large` under the API). A body that turns
+out larger is cut off at the limit, whether the handler takes it whole (`Json`, `Bytes`,
+`Multipart`, which then answer `413`) or reads it as a stream, as a proxy does. Paths without
+a rule keep the 2 MiB that axum's extractors accept by default, and the admin and file
+uploads keep their own limits.
 
 ## Compression
 

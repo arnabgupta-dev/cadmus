@@ -94,6 +94,7 @@ pub struct App {
     path_timeouts: Vec<(String, Option<Duration>)>,
     /// Compression switched on or off for path prefixes.
     path_compression: Vec<(String, Option<bool>)>,
+    path_body_limits: Vec<(String, Option<usize>)>,
     docs: DocsConfig,
     home: HomeConfig,
     /// `None` reads `LOG_LEVEL` when the server starts.
@@ -179,6 +180,7 @@ impl App {
             browser_redirect: true,
             path_timeouts: Vec::new(),
             path_compression: Vec::new(),
+            path_body_limits: Vec::new(),
             docs: DocsConfig::new(),
             home: HomeConfig::new(),
             log_level: None,
@@ -1035,6 +1037,30 @@ impl App {
     pub fn path_timeout(mut self, prefix: impl Into<String>, limit: Option<Duration>) -> Self {
         self.path_timeouts
             .push((prefix.into(), limit.filter(|l| !l.is_zero())));
+        self
+    }
+
+    /// The largest request body accepted under paths starting with `prefix` (whole segments:
+    /// `/api/v1` covers `/api/v1/x` but not `/api/v10`), in bytes; `None` for no limit. The
+    /// longest matching prefix wins.
+    ///
+    /// A request that says its body is larger (`Content-Length`) is answered `413` at once,
+    /// before anything reads it, in the area's error format (`too_large`); one that turns
+    /// out larger is cut off at the limit, whether a handler takes it as `Json`, `Bytes` or
+    /// `Multipart` (which then answer `413`) or reads the body as a stream, as a proxy does
+    /// (which then gets an error). Paths without a rule keep the limits they have: 2 MiB for extractors in
+    /// your routes, and the admin's and file uploads' own.
+    ///
+    /// ```
+    /// # use cadmus::App;
+    /// # fn configure(app: App) -> App {
+    /// app.path_body_limit("/api", Some(1024 * 1024))
+    ///     .path_body_limit("/api/v1/files", Some(25 * 1024 * 1024))
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn path_body_limit(mut self, prefix: impl Into<String>, limit: Option<usize>) -> Self {
+        self.path_body_limits.push((prefix.into(), limit));
         self
     }
 
@@ -1959,6 +1985,17 @@ impl App {
         }
         if let Some(uploads) = admin.upload_routes() {
             router = router.merge(uploads);
+        }
+        if !self.path_body_limits.is_empty() {
+            let limits = Arc::new(server::PathRules {
+                default: None,
+                rules: self
+                    .path_body_limits
+                    .iter()
+                    .map(|(prefix, limit)| (prefix.clone(), Some(*limit)))
+                    .collect(),
+            });
+            router = router.layer(middleware::from_fn_with_state(limits, server::body_limit));
         }
         // Handlers and the route cache find the cache here.
         router = router.layer(axum::Extension(self.cache.clone()));
