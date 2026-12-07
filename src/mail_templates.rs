@@ -278,9 +278,21 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Mail {
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> Result<Self, Self::Rejection> {
-        parts.extensions.get::<Self>().cloned().ok_or_else(|| {
-            AdminError::Config("Mail only works in routes given to App::routes".into()).into()
-        })
+        // Routes of the app's own already carry its state, for `CurrentUser`; one more
+        // extension on every request would cost each of them, whether it sends mail or not.
+        let state = parts
+            .extensions
+            .get::<crate::auth::Identify>()
+            .map(|identify| &identify.0)
+            .ok_or_else(|| {
+                AdminError::Config(
+                    "Mail only works in routes given to App::routes or App::api_routes".into(),
+                )
+            })?;
+        Ok(Self::shared(
+            Arc::clone(&state.mailer),
+            Arc::clone(&state.email_templates),
+        ))
     }
 }
 

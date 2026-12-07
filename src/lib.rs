@@ -267,6 +267,8 @@ pub(crate) struct AdminState {
     pub(crate) templates: minijinja::Environment<'static>,
     /// Sends login links and password resets.
     pub(crate) mailer: Arc<dyn mail::Mailer>,
+    /// The app's e-mail templates, for [`Mail`] in routes of the app's own.
+    pub(crate) email_templates: Arc<mail_templates::EmailTemplates>,
     /// Request rate limits.
     pub(crate) rate_limits: rate_limit::RateLimits,
     /// The shape of JSON errors, if not the built-in one.
@@ -451,6 +453,7 @@ pub struct AdminBuilder {
     auth: Option<(AuthConfig, Arc<dyn UserStore>)>,
     resources: Vec<Arc<dyn Resource>>,
     mailer: Option<Arc<dyn Mailer>>,
+    email_templates: Arc<mail_templates::EmailTemplates>,
     rate_limits: Option<rate_limit::RateLimits>,
     /// Where login attempts are counted, and what to do while it fails.
     login_store: Option<(Arc<dyn LoginAttemptStore>, StoreDown)>,
@@ -607,6 +610,14 @@ impl AdminBuilder {
 
     pub(crate) fn mailer_shared(mut self, mailer: Option<Arc<dyn Mailer>>) -> Self {
         self.mailer = mailer;
+        self
+    }
+
+    pub(crate) fn email_templates(
+        mut self,
+        templates: Arc<mail_templates::EmailTemplates>,
+    ) -> Self {
+        self.email_templates = templates;
         self
     }
 
@@ -820,6 +831,7 @@ impl AdminBuilder {
                 impersonation: self.impersonation,
                 templates,
                 mailer: self.mailer.unwrap_or_else(|| Arc::new(mail::LogMailer)),
+                email_templates: self.email_templates,
                 rate_limits,
                 error_format: self.error_format,
                 authenticate: self.authenticate,

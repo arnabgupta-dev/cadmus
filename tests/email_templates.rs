@@ -8,6 +8,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::post;
+use cadmus::routing::{ApiRoutes, post as api_post};
 use cadmus::{AdminError, ApiResult, App, AuthConfig, Email, EmailTemplates, Mail, Mailer};
 use serde_json::json;
 use tower::ServiceExt;
@@ -54,19 +55,25 @@ async fn handlers_and_jobs_send_messages_from_templates() {
     let app = App::new(db, AuthConfig::new(SECRET).unwrap())
         .mailer(outbox.clone())
         .email_templates(templates)
-        .routes(Router::new().route("/api/shop/shipped", post(shipped)));
+        .routes(Router::new().route("/api/shop/shipped", post(shipped)))
+        .api_routes(ApiRoutes::new().route("/api/shop/resent", api_post(shipped)));
     app.migrate().await.unwrap();
     let router = app.router().unwrap();
 
-    let response = router
-        .oneshot(
-            Request::post("/api/shop/shipped")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    for path in ["/api/shop/shipped", "/api/shop/resent"] {
+        let response = router
+            .clone()
+            .oneshot(Request::post(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{path}");
+    }
+    {
+        let mut sent = outbox.0.lock().unwrap();
+        assert_eq!(sent.len(), 2, "one message from each route");
+        assert_eq!(sent[0].subject, sent[1].subject);
+        sent.truncate(1);
+    }
     let sent = outbox.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].to, "ada@example.com");

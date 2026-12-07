@@ -2088,6 +2088,7 @@ impl App {
     fn admin_with(&self, docs: DocsConfig) -> Result<Admin, AdminError> {
         let mut builder = Admin::builder()
             .mailer_shared(self.mailer.clone())
+            .email_templates(Arc::clone(&self.email_templates))
             .settings(self.settings.clone())
             .docs(docs)
             .auth_shared(self.auth.clone(), Arc::clone(&self.users))
@@ -2167,10 +2168,8 @@ impl App {
             });
             router = router.layer(middleware::from_fn_with_state(limits, server::body_limit));
         }
-        // Handlers and the route cache find the cache here, and handlers the mail.
-        router = router
-            .layer(axum::Extension(self.cache.clone()))
-            .layer(axum::Extension(self.mail()));
+        // Handlers and the route cache find the cache here.
+        router = router.layer(axum::Extension(self.cache.clone()));
         // Errors, including the time limit's, are put into the format of their area.
         router = admin.handle_errors(router);
         // Outside the error handling, so that the allowance headers survive it; a refusal is
