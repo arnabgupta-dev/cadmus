@@ -718,7 +718,7 @@ impl Mailer for HttpMailer {
                 request = request.header(name, value);
             }
             let backoff = self.first_wait.saturating_mul(1 << (attempt - 1).min(16));
-            let (error, wait) = match request.send().await {
+            let (error, wait) = match crate::client_spans::send(request).await {
                 Ok(response) if response.status().is_success() => return Ok(()),
                 Ok(response) => {
                     let status = response.status();

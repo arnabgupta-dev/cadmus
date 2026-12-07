@@ -189,6 +189,19 @@ with its method, path, route and status. A request that comes with a `traceparen
 joins the caller's trace, so a front end's or another service's trace carries on into this
 one. Spans of your own (`tracing::info_span!`, `#[tracing::instrument]`) nest under it.
 
+The calls a request makes to other servers are spans of their own under it, following
+OpenTelemetry's conventions for clients:
+
+- **SQL queries**, from SeaORM (`sea_orm.query_all`, ...), with the database system, the
+  operation (`SELECT`, `INSERT`, ...), and the statement when its values are sent apart from
+  it, so no value is recorded.
+- **Redis commands** of the cache and of the rate limit and login attempt stores, with the
+  command.
+- **HTTPS calls** to login providers and e-mail services, with the method, host, status and
+  URL, without its query string. Your trace is not sent on to those services.
+
+These spans are kept out of the log, and not even made, while no traces are sent.
+
 It is set up from the standard variables, read when the app starts:
 
 ```sh

@@ -1088,9 +1088,12 @@ fn access_token(response: &Value) -> Result<String, Failure> {
 async fn get_json<T: serde::de::DeserializeOwned>(
     request: reqwest::RequestBuilder,
 ) -> Result<T, String> {
-    let response = request.send().await.map_err(|e| e.to_string())?;
+    let response = crate::client_spans::send(request)
+        .await
+        .map_err(|e| e.without_url().to_string())?;
     let status = response.status();
-    let url = response.url().clone();
+    // Without the query string, which can carry an access token.
+    let url = crate::client_spans::bare_url(response.url());
     let body = response.text().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
         return Err(format!("{url} answered {status}"));

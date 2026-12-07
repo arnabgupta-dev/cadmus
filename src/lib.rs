@@ -46,6 +46,7 @@ pub mod audit;
 mod audit_admin;
 mod auth;
 pub mod cache;
+mod client_spans;
 mod clock;
 mod columns;
 mod connections;

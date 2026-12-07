@@ -31,9 +31,14 @@ index to `job_task` (migration `jobs.0003_task_lookup`).
   OpenID Connect provider that apps log in with by sending its ID tokens, such as a
   single-tenant Microsoft directory or Firebase. Such a provider has no button on the admin's
   login page. See [Without a client secret](app-logins.md#google-microsoft-github-facebook-and-openid-connect).
+- **Spans for SQL queries, Redis commands and HTTPS calls** to providers and e-mail services,
+  with the `otel` feature, nested under each request's span. See
+  [Traces](deploying.md#traces).
 
 ### Fixes
 
+- **An error reading a login provider's answer no longer logs the URL's query string**,
+  which for Facebook carried the access token.
 - **Providers whose discovery document has no sign-in page or token endpoint**, such as
   Firebase, which only issues ID tokens, could not be used at all: reading the document
   failed. Their ID tokens are now accepted at `POST /api/auth/<name>`.

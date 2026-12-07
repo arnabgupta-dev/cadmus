@@ -53,7 +53,8 @@ postmark = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
 resend = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
 # Traces sent to an OpenTelemetry collector over OTLP (HTTP), set up from the standard
 # OTEL_* variables.
-otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "dep:reqwest", "reqwest/blocking", "dep:rustls", "dep:rustls-platform-verifier"]
+# SQL queries get spans of their own from SeaORM.
+otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "dep:reqwest", "reqwest/blocking", "dep:rustls", "dep:rustls-platform-verifier", "sea-orm/tracing-spans"]
 # Redis (or Valkey): a cache for `cache.url = "redis://..."`, and counters of request limits
 # and login attempts shared by every copy of the server.
 redis = ["dep:fred"]

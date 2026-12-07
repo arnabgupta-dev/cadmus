@@ -43,6 +43,15 @@ impl Script {
         keys: Vec<String>,
         args: Vec<String>,
     ) -> Result<R, AdminError> {
+        crate::client_spans::redis("EVALSHA", self.run_once(client, keys, args)).await
+    }
+
+    async fn run_once<R: FromValue>(
+        &self,
+        client: &Client,
+        keys: Vec<String>,
+        args: Vec<String>,
+    ) -> Result<R, AdminError> {
         for _ in 0..2 {
             let sha = match self.known() {
                 Some(sha) => sha,
@@ -296,8 +305,7 @@ impl RateLimitStore for RedisRateLimitStore {
 
     async fn leave(&self, key: &str, id: &str) -> Result<(), AdminError> {
         use fred::interfaces::SortedSetsInterface;
-        self.client
-            .zrem::<i64, _, _>(self.key(key), id)
+        crate::client_spans::redis("ZREM", self.client.zrem::<i64, _, _>(self.key(key), id))
             .await
             .map(|_| ())
             .map_err(redis_error)
@@ -366,8 +374,7 @@ impl crate::LoginAttemptStore for RedisLoginStore {
 
     async fn forget(&self, key: &str) -> Result<(), AdminError> {
         use fred::interfaces::KeysInterface;
-        self.client
-            .del::<i64, _>(self.key(key))
+        crate::client_spans::redis("DEL", self.client.del::<i64, _>(self.key(key)))
             .await
             .map(|_| ())
             .map_err(redis_error)

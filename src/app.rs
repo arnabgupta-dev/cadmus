@@ -2881,11 +2881,21 @@ fn init_logging(configured: Option<tracing::Level>) -> Result<(), AdminError> {
     let traces: Option<
         Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync>,
     > = None;
+    // Spans of SQL queries and calls to other servers are for traces: kept out of the log,
+    // and not even made, when no traces are sent.
+    let tracing = traces.is_some();
+    let calls = tracing_subscriber::filter::filter_fn(move |meta| {
+        tracing
+            || !(meta.is_span()
+                && (meta.target().starts_with("sea_orm")
+                    || meta.target() == crate::client_spans::TARGET))
+    });
     // Fails only when a subscriber is already installed, which is the application's choice.
     let _ = tracing_subscriber::registry()
         .with(traces)
         .with(output)
         .with(filter)
+        .with(calls)
         .try_init();
     Ok(())
 }

@@ -250,8 +250,7 @@ pub(crate) fn redis_error(error: fred::error::Error) -> AdminError {
 impl CacheStore for RedisCache {
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, AdminError> {
         use fred::interfaces::KeysInterface;
-        self.client
-            .get::<Option<Vec<u8>>, _>(key)
+        crate::client_spans::redis("GET", self.client.get::<Option<Vec<u8>>, _>(key))
             .await
             .map_err(redis_error)
     }
@@ -259,22 +258,21 @@ impl CacheStore for RedisCache {
     async fn set(&self, key: &str, value: Vec<u8>, ttl: Duration) -> Result<(), AdminError> {
         use fred::interfaces::KeysInterface;
         let millis = i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX).max(1);
-        self.client
-            .set::<(), _, _>(
-                key,
-                value,
-                Some(fred::types::Expiration::PX(millis)),
-                None,
-                false,
-            )
+        let set = self.client.set::<(), _, _>(
+            key,
+            value,
+            Some(fred::types::Expiration::PX(millis)),
+            None,
+            false,
+        );
+        crate::client_spans::redis("SET", set)
             .await
             .map_err(redis_error)
     }
 
     async fn delete(&self, key: &str) -> Result<(), AdminError> {
         use fred::interfaces::KeysInterface;
-        self.client
-            .del::<i64, _>(key)
+        crate::client_spans::redis("DEL", self.client.del::<i64, _>(key))
             .await
             .map(|_| ())
             .map_err(redis_error)

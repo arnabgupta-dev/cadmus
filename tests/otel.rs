@@ -65,8 +65,51 @@ async fn requests_are_sent_as_spans_of_the_callers_trace() {
     let db = common::database().await;
     let router: Arc<OnceLock<Router>> = Arc::default();
     let shared = Arc::clone(&router);
+    // The route queries the database and, with an e-mail service compiled in, sends a
+    // message through one standing in on this machine: each call gets a span of its own.
+    let queried = db.clone();
+    #[cfg(feature = "resend")]
+    let mailer = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let stand =
+                Router::new().fallback(|| async { axum::Json(serde_json::json!({"id": "m1"})) });
+            axum::serve(listener, stand).await.unwrap();
+        });
+        Arc::new(
+            cadmus::HttpMailer::new(
+                &format!("resend://re_key?endpoint=http://{address}"),
+                "Shop <noreply@shop.example.com>",
+            )
+            .unwrap(),
+        )
+    };
+    let hello = get(move || {
+        let db = queried.clone();
+        #[cfg(feature = "resend")]
+        let mailer = Arc::clone(&mailer);
+        async move {
+            sea_orm::ConnectionTrait::execute_unprepared(&db, "SELECT 1")
+                .await
+                .unwrap();
+            #[cfg(feature = "resend")]
+            cadmus::Mailer::send(
+                &*mailer,
+                cadmus::Email {
+                    to: "ada@example.com".into(),
+                    subject: "Hello".into(),
+                    text: "Hello".into(),
+                    html: None,
+                },
+            )
+            .await
+            .unwrap();
+            "hello"
+        }
+    });
     let app = App::new(db, AuthConfig::new(SECRET).unwrap())
-        .routes(Router::new().route("/hello/{name}", get(|| async { "hello" })))
+        .routes(Router::new().route("/hello/{name}", hello))
         .command("probe", "Sends a request through the app", move |_ctx| {
             let router = Arc::clone(&shared);
             async move {
@@ -103,4 +146,19 @@ async fn requests_are_sent_as_spans_of_the_callers_trace() {
     );
     assert!(contains(&sent, &hex(PARENT)), "under the caller's span");
     assert!(contains(&sent, b"http.response.status_code"));
+    // The query, as a client span of the database.
+    assert!(contains(&sent, b"db.system"), "the query has a span");
+    assert!(contains(&sent, b"sea_orm."), "named by SeaORM");
+    #[cfg(feature = "resend")]
+    {
+        assert!(
+            contains(&sent, b"url.full"),
+            "the e-mail service call has a span"
+        );
+        assert!(contains(&sent, b"/emails"));
+        assert!(
+            !contains(&sent, b"endpoint="),
+            "no query string is recorded"
+        );
+    }
 }
