@@ -145,6 +145,9 @@ jobs:
             echo "== $set"
             cargo clippy -p cadmus --no-default-features --features "$set" --locked
           done
+      # The other jobs test with every feature: unit tests must also pass without the
+      # optional ones (here, every provider but OpenID Connect).
+      - run: cargo test -p cadmus --lib --no-default-features --features sqlite,oidc --locked
 
   bench:
     name: Benchmarks build and run

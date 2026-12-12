@@ -1475,7 +1475,6 @@ mod tests {
 
     #[test]
     fn settings_mistakes_are_named() {
-        let google = || AuthMethod::Google(OAuthClient::new("id", "secret"));
         let check = |methods: Vec<AuthMethod>, url: Option<&str>| match Methods::new(
             methods,
             Signup::Closed,
@@ -1487,76 +1486,80 @@ mod tests {
             Ok(_) => String::new(),
         };
         assert!(check(vec![], None).contains("no login method"));
-        assert!(check(vec![google()], None).starts_with("server.public_url is not set"));
-        assert!(check(vec![google()], Some("ftp://x")).starts_with("server.public_url"));
-        assert!(check(vec![google(), google()], Some("http://localhost")).contains("twice"));
         assert!(check(vec![AuthMethod::Password, AuthMethod::Password], None).contains("twice"));
-        assert!(
-            check(
-                vec![AuthMethod::GitHub(OAuthClient::new("", "x"))],
-                Some("http://localhost")
-            )
-            .contains("client_id")
-        );
-        // Only OpenID Connect providers can do without a secret, taking ID tokens from apps,
-        // and then they need no public address.
-        assert!(
-            check(
-                vec![AuthMethod::GitHub(OAuthClient::without_secret("id"))],
-                Some("http://localhost")
-            )
-            .contains("client_secret")
-        );
-        assert_eq!(
-            check(
-                vec![AuthMethod::Google(OAuthClient::without_secret("id"))],
-                None
-            ),
-            ""
-        );
-        let custom = |name: &str, issuer: &str| {
-            AuthMethod::Oidc(crate::settings::OidcProvider::new(
-                name,
-                "Acme",
-                issuer,
-                OAuthClient::new("id", "secret"),
-            ))
-        };
-        assert!(
-            check(
-                vec![custom("Acme", "https://id.acme.com")],
-                Some("http://localhost")
-            )
-            .contains("cannot name")
-        );
-        assert!(
-            check(
-                vec![custom("google", "https://id.acme.com")],
-                Some("http://localhost")
-            )
-            .contains("cannot name")
-        );
-        assert!(
-            check(
-                vec![custom("acme", "http://id.acme.com")],
-                Some("http://localhost")
-            )
-            .contains("https://")
-        );
-        assert!(
-            check(
-                vec![custom("acme", "http://127.0.0.1:9000")],
-                Some("http://localhost")
-            )
-            .is_empty()
-        );
-        assert!(
-            check(
-                vec![custom("acme", "https://id.acme.com")],
-                Some("https://shop.example.com/")
-            )
-            .is_empty()
-        );
+        // Each provider is checked only in builds that have it; without it, the build says so.
+        let google = || AuthMethod::Google(OAuthClient::new("id", "secret"));
+        if cfg!(feature = "google") {
+            assert!(check(vec![google()], None).starts_with("server.public_url is not set"));
+            assert!(check(vec![google()], Some("ftp://x")).starts_with("server.public_url"));
+            assert!(check(vec![google(), google()], Some("http://localhost")).contains("twice"));
+            // Only OpenID Connect providers can do without a secret, taking ID tokens from
+            // apps, and then they need no public address.
+            assert_eq!(
+                check(
+                    vec![AuthMethod::Google(OAuthClient::without_secret("id"))],
+                    None
+                ),
+                ""
+            );
+        } else {
+            assert!(check(vec![google()], Some("http://localhost")).contains("`google` feature"));
+        }
+        if cfg!(feature = "github") {
+            assert!(
+                check(
+                    vec![AuthMethod::GitHub(OAuthClient::new("", "x"))],
+                    Some("http://localhost")
+                )
+                .contains("client_id")
+            );
+            assert!(
+                check(
+                    vec![AuthMethod::GitHub(OAuthClient::without_secret("id"))],
+                    Some("http://localhost")
+                )
+                .contains("client_secret")
+            );
+        }
+        if cfg!(feature = "oidc") {
+            let custom = |name: &str, issuer: &str| {
+                AuthMethod::Oidc(crate::settings::OidcProvider::new(
+                    name,
+                    "Acme",
+                    issuer,
+                    OAuthClient::new("id", "secret"),
+                ))
+            };
+            for (name, issuer, url, says) in [
+                (
+                    "Acme",
+                    "https://id.acme.com",
+                    "http://localhost",
+                    "cannot name",
+                ),
+                (
+                    "google",
+                    "https://id.acme.com",
+                    "http://localhost",
+                    "cannot name",
+                ),
+                ("acme", "http://id.acme.com", "http://localhost", "https://"),
+                ("acme", "http://127.0.0.1:9000", "http://localhost", ""),
+                (
+                    "acme",
+                    "https://id.acme.com",
+                    "https://shop.example.com/",
+                    "",
+                ),
+            ] {
+                let message = check(vec![custom(name, issuer)], Some(url));
+                if says.is_empty() {
+                    assert!(message.is_empty(), "{name} {issuer}: {message}");
+                } else {
+                    assert!(message.contains(says), "{name} {issuer}: {message}");
+                }
+            }
+        }
 
         let domains = Methods::new(
             vec![AuthMethod::Password],
