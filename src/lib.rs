@@ -756,6 +756,7 @@ impl AdminBuilder {
                     uploads: self.uploads.is_some(),
                     accounts: self.accounts.is_some(),
                     audit: self.audit.is_some(),
+                    impersonation: self.impersonation.is_some(),
                 },
                 &self.documented,
             )
@@ -797,6 +798,7 @@ impl AdminBuilder {
                     uploads: self.uploads.is_some(),
                     accounts: self.accounts.is_some(),
                     audit: self.audit.is_some(),
+                    impersonation: self.impersonation.is_some(),
                 },
                 &self.documented,
             )?

@@ -441,6 +441,8 @@ pub(crate) struct ApiParts {
     pub(crate) accounts: bool,
     /// The models' history endpoints.
     pub(crate) audit: bool,
+    /// Signing in as other accounts (with `accounts` only, as the endpoints need them).
+    pub(crate) impersonation: bool,
 }
 
 impl Docs {
@@ -1500,7 +1502,31 @@ fn describe_auth(
         operation
     };
     let mut me = json!({ "get": mine("The logged-in account", "Who the request is logged in as: username, staff, superuser and, for the built-in accounts, the profile.", "me") });
-    me["get"]["responses"]["200"] = json!({ "description": "The account" });
+    let mut account = json!({
+        "type": "object",
+        "properties": {
+            "username": { "type": "string" },
+            "staff": { "type": "boolean" },
+            "superuser": { "type": "boolean" },
+        },
+    });
+    if accounts {
+        let profile = json!({
+            "id": { "type": "integer" },
+            "email": { "type": "string", "nullable": true },
+            "first_name": { "type": "string", "nullable": true },
+            "last_name": { "type": "string", "nullable": true },
+            "two_factor": { "type": "boolean" },
+            "last_login": { "type": "string", "format": "date-time", "nullable": true },
+        });
+        if let (Some(properties), Value::Object(profile)) =
+            (account["properties"].as_object_mut(), profile)
+        {
+            properties.extend(profile);
+        }
+    }
+    schemas.insert("Me".to_owned(), account);
+    me["get"]["responses"]["200"] = json_response("The account", &reference("Me"));
     if accounts {
         me["patch"] = with_body(
             mine(
@@ -1602,6 +1628,128 @@ fn describe_auth(
     }
 }
 
+/// The endpoints for signing in as other accounts, with `App::impersonation`.
+fn describe_impersonation(
+    api_base: &str,
+    schemas: &mut Map<String, Value>,
+    paths: &mut Map<String, Value>,
+) {
+    let tag = "Authentication";
+    if let Some(properties) = schemas
+        .get_mut("Me")
+        .and_then(|me| me["properties"].as_object_mut())
+    {
+        properties.insert(
+            "impersonated_by".to_owned(),
+            json!({ "type": "string", "description": "The member of staff, when the request is signed in as the account by one; absent otherwise" }),
+        );
+    }
+    schemas.insert(
+        "Impersonation".to_owned(),
+        json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "The sign-in's id, for `POST /auth/impersonate/end`" },
+                "username": { "type": "string", "description": "The account signed in as" },
+                "by": { "type": "string", "description": "The member of staff" },
+                "reason": { "type": "string", "nullable": true },
+                "started_at": { "type": "string", "format": "date-time" },
+                "expires_at": { "type": "string", "format": "date-time" },
+            },
+        }),
+    );
+    schemas.insert(
+        "ImpersonationToken".to_owned(),
+        json!({
+            "type": "object",
+            "properties": {
+                "access_token": { "type": "string", "description": "Send as `Authorization: Bearer <token>`: requests are the account's. There is no refresh token" },
+                "token_type": { "type": "string", "example": "Bearer" },
+                "expires_in": { "type": "integer", "description": "Seconds" },
+                "impersonation": reference("Impersonation"),
+            },
+        }),
+    );
+    let forbidden = || {
+        error(
+            "No permission to sign in as other accounts, an API key, or an account the rules refuse (`forbidden`)",
+        )
+    };
+    paths.insert(
+        format!("{api_base}/auth/impersonate"),
+        json!({ "post": {
+            "tags": [tag],
+            "summary": "Sign in as another account",
+            "description": "For staff with the permission `impersonate_user` on accounts, logged in with a token: a token of the account `username` (or `user_id`), for `minutes` (at most the site's limit, an hour by default). Nobody can sign in as a superuser; only superusers can sign in as staff.",
+            "operationId": "impersonate",
+            "requestBody": json_body(&json!({ "type": "object", "properties": {
+                "username": { "type": "string" },
+                "user_id": { "type": "integer" },
+                "reason": { "type": "string", "description": "Kept with the sign-in and in the audit log, such as a support ticket" },
+                "minutes": { "type": "integer", "minimum": 1 },
+            } })),
+            "responses": {
+                "201": json_response("Signed in", &reference("ImpersonationToken")),
+                "401": error_response("Unauthorized"),
+                "403": forbidden(),
+                "404": error("No such account (`not_found`)"),
+                "422": error_response("Invalid"),
+            },
+        } }),
+    );
+    paths.insert(
+        format!("{api_base}/auth/impersonate/end"),
+        json!({ "post": {
+            "tags": [tag],
+            "summary": "End a sign-in as another account",
+            "description": "With the sign-in's own token and no body, ends it. With the token of staff who may sign in as others, ends the one whose `id` is sent.",
+            "operationId": "impersonate_end",
+            "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object", "properties": {
+                "id": { "type": "string" },
+            } } } } },
+            "responses": {
+                "204": { "description": "Ended" },
+                "401": error_response("Unauthorized"),
+                "403": forbidden(),
+                "404": error("No sign-in that still stands with that id (`not_found`)"),
+            },
+        } }),
+    );
+    paths.insert(
+        format!("{api_base}/auth/impersonate/code"),
+        json!({ "post": {
+            "tags": [tag],
+            "summary": "Take over a sign-in from the admin",
+            "description": "The code the admin put after `#impersonation_code=` in the address of `Impersonation::handoff_url`, traded once, within two minutes, for the token.",
+            "operationId": "impersonate_code",
+            "security": [],
+            "requestBody": json_body(&json!({ "type": "object", "required": ["code"], "properties": {
+                "code": { "type": "string" },
+            } })),
+            "responses": {
+                "200": json_response("Signed in", &reference("ImpersonationToken")),
+                "401": error("Not valid, used or too late (`invalid_impersonation_code`)"),
+            },
+        } }),
+    );
+    paths.insert(
+        format!("{api_base}/auth/impersonations"),
+        json!({ "get": {
+            "tags": [tag],
+            "summary": "Sign-ins as other accounts",
+            "description": "Those that still stand, newest first, for staff who may sign in as others.",
+            "operationId": "impersonations",
+            "responses": {
+                "200": json_response("The sign-ins", &json!({ "type": "object", "properties": {
+                    "impersonations": { "type": "array", "items": reference("Impersonation") },
+                } })),
+                "401": error_response("Unauthorized"),
+                "403": forbidden(),
+            },
+        } }),
+    );
+}
+
 /// Builds the OpenAPI 3.0 document for everything the app generates.
 fn document(
     config: &DocsConfig,
@@ -1615,6 +1763,7 @@ fn document(
         uploads,
         accounts,
         audit,
+        impersonation,
     } = parts;
     let api_keys = auth.api_keys;
     let mut schemas = Map::new();
@@ -1694,6 +1843,9 @@ fn document(
         }),
     );
     describe_auth(api_base, auth, accounts, &mut schemas, &mut paths);
+    if accounts && impersonation {
+        describe_impersonation(api_base, &mut schemas, &mut paths);
+    }
 
     let mut tags = vec![json!({ "name": "Authentication" })];
     for resource in resources.iter().filter(|r| !r.options().no_api) {

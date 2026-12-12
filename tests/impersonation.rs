@@ -602,3 +602,44 @@ async fn it_is_off_unless_turned_on() {
         .await;
     assert!(posted.status.is_client_error(), "{}", posted.status);
 }
+
+#[tokio::test]
+async fn the_api_documentation_describes_it_when_it_is_on() {
+    let db = common::database().await;
+    let paths = [
+        ("/api/auth/impersonate", "post"),
+        ("/api/auth/impersonate/end", "post"),
+        ("/api/auth/impersonate/code", "post"),
+        ("/api/auth/impersonations", "get"),
+    ];
+    let on = new_app(&db, true).openapi().unwrap();
+    for (path, method) in paths {
+        let operation = &on["paths"][path][method];
+        assert!(operation.is_object(), "{path} is not described");
+        assert_eq!(operation["tags"][0], "Authentication", "{path}");
+    }
+    // Trading a code needs no login; the others do.
+    assert_eq!(
+        on["paths"]["/api/auth/impersonate/code"]["post"]["security"],
+        json!([])
+    );
+    assert!(on["paths"]["/api/auth/impersonate"]["post"]["security"].is_null());
+    assert_eq!(
+        on["paths"]["/api/auth/impersonate"]["post"]["responses"]["201"]["content"]["application/json"]
+            ["schema"]["$ref"],
+        "#/components/schemas/ImpersonationToken"
+    );
+    let me = &on["paths"]["/api/auth/me"]["get"]["responses"]["200"]["content"]["application/json"]
+        ["schema"]["$ref"];
+    assert_eq!(me, "#/components/schemas/Me");
+    let account = &on["components"]["schemas"]["Me"]["properties"];
+    assert!(account["impersonated_by"].is_object(), "{account}");
+    assert!(account["email"].is_object(), "{account}");
+
+    let off = new_app(&db, false).openapi().unwrap();
+    for (path, _) in paths {
+        assert!(off["paths"][path].is_null(), "{path} is described");
+    }
+    assert!(off["components"]["schemas"]["Me"]["properties"]["impersonated_by"].is_null());
+    assert!(off["components"]["schemas"]["Impersonation"].is_null());
+}
