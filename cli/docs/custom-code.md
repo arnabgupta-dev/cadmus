@@ -155,7 +155,11 @@ went:
 | anything else | plain text, or whatever your handler returns |
 
 Unknown addresses, wrong methods (`405`) and crashes in a handler become proper error
-responses too. Internal details (SQL, file paths, crash messages) are logged, never sent to
+responses too. Under `/api`, so do requests a handler's extractors cannot read, such as
+broken JSON for `Json<T>` (`400 bad_request`), a body of the wrong shape (`422
+invalid_body`), no JSON content type (`415 unsupported_media_type`) or a number in the path
+that is not one (`400`): axum refuses those in plain text, and Cadmus sends them as JSON
+errors with axum's message. Internal details (SQL, file paths, crash messages) are logged, never sent to
 the visitor.
 
 In your own handlers, return `ApiResult<T>` to get JSON errors. Database, storage and I/O

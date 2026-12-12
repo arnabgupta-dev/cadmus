@@ -2,7 +2,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use cadmus::{AdminError, ApiResult, App, AuthConfig, ModelOptions};
 use http_body_util::BodyExt;
@@ -29,6 +29,7 @@ mod note {
 }
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
+const PASSWORD: &str = "a long enough password";
 
 fn short() -> AdminError {
     AdminError::custom(
@@ -61,13 +62,25 @@ fn drf(error: &cadmus::ErrorReply<'_>) -> Value {
     Value::Object(body)
 }
 
+#[derive(serde::Deserialize)]
+struct Order {
+    #[allow(dead_code)]
+    quantity: u32,
+}
+
+async fn order(Json(_): Json<Order>) -> ApiResult<Json<u8>> {
+    Ok(Json(1))
+}
+
 async fn app(format: bool) -> Router {
     let db = common::database().await;
     let routes = Router::new()
         // Outside the API path: JSON because the handler returns `ApiError`.
         .route("/v1/credits", get(credits))
         .route("/v1/plain", get(plain))
-        .route("/api/shop/credits", get(credits));
+        .route("/v1/order", post(order))
+        .route("/api/shop/credits", get(credits))
+        .route("/api/shop/order", post(order));
     let mut app = App::new(db.clone(), AuthConfig::new(SECRET).unwrap())
         .model::<note::Entity>(ModelOptions::new().label("Notes"))
         .routes(routes);
@@ -75,6 +88,7 @@ async fn app(format: bool) -> Router {
         app = app.error_format(drf);
     }
     app.migrate().await.unwrap();
+    common::create_staff(&db, "staff", PASSWORD).await;
     app.router().unwrap()
 }
 
@@ -162,4 +176,143 @@ async fn errors_that_are_not_json_are_left_alone() {
     let (status, body) = send(&app, "GET", "/v1/plain", None).await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
     assert_eq!(body, Value::String("not enough credits".into()));
+}
+
+/// Sends `body` as it is, with `content_type` if given, and a bearer token if given.
+async fn raw(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    content_type: Option<&str>,
+    body: &str,
+) -> (StatusCode, Option<String>, Value) {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    if let Some(content_type) = content_type {
+        request = request.header(header::CONTENT_TYPE, content_type);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let kind = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .map(|v| v.to_str().unwrap().to_owned());
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (
+        status,
+        kind,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
+}
+
+#[tokio::test]
+async fn bodies_paths_and_queries_that_cannot_be_read_are_refused_in_json() {
+    const JSON: Option<&str> = Some("application/json");
+    for format in [false, true] {
+        let app = app(format).await;
+        let (_, body) = send(
+            &app,
+            "POST",
+            "/api/auth/token",
+            Some(json!({"username": "staff", "password": PASSWORD})),
+        )
+        .await;
+        let token = body["access_token"].as_str().unwrap().to_owned();
+        let token = Some(token.as_str());
+        let cases = [
+            // Cadmus's own endpoints: a missing field, broken JSON, no content type.
+            (
+                "POST",
+                "/api/auth/me/password",
+                token,
+                JSON,
+                r#"{"current":"x"}"#,
+                422,
+                "invalid_body",
+            ),
+            (
+                "POST",
+                "/api/auth/me/password",
+                token,
+                JSON,
+                "{not json",
+                400,
+                "bad_request",
+            ),
+            (
+                "POST",
+                "/api/auth/me/password",
+                token,
+                None,
+                "{}",
+                415,
+                "unsupported_media_type",
+            ),
+            (
+                "POST",
+                "/api/auth/refresh",
+                None,
+                JSON,
+                "{}",
+                422,
+                "invalid_body",
+            ),
+            (
+                "DELETE",
+                "/api/auth/me/api-keys/abc",
+                token,
+                None,
+                "",
+                400,
+                "bad_request",
+            ),
+            (
+                "GET",
+                "/api/note?page=abc",
+                token,
+                None,
+                "",
+                400,
+                "bad_request",
+            ),
+            // A project's own handler under the API path.
+            (
+                "POST",
+                "/api/shop/order",
+                None,
+                JSON,
+                r#"{"quantity":-1}"#,
+                422,
+                "invalid_body",
+            ),
+        ];
+        for (method, path, token, content_type, sent, status, code) in cases {
+            let (got, kind, body) = raw(&app, method, path, token, content_type, sent).await;
+            let case = format!("{method} {path} {sent:?} (format: {format})");
+            assert_eq!(got.as_u16(), status, "{case}: {body}");
+            assert_eq!(kind.as_deref(), Some("application/json"), "{case}");
+            let (code_at, message) = if format {
+                (&body["code"], &body["detail"])
+            } else {
+                (&body["error"]["code"], &body["error"]["message"])
+            };
+            assert_eq!(code_at, code, "{case}: {body}");
+            assert!(
+                message.as_str().is_some_and(|m| !m.is_empty()),
+                "{case}: {body}"
+            );
+        }
+        // Outside the API path, the project's own handler answers as axum does.
+        let (status, kind, _) = raw(&app, "POST", "/v1/order", None, JSON, "{}").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(kind.unwrap().starts_with("text/plain"));
+    }
 }

@@ -352,7 +352,8 @@ impl Admin {
     }
 
     /// Adds the central error handling to `router`: panics become `500`s, and error
-    /// responses (including unknown URLs and wrong methods) are JSON under the API path and
+    /// responses (including unknown URLs, wrong methods and what extractors such as `Json`
+    /// refuse in plain text) are JSON under the API path and
     /// pages under the admin path. Responses outside both paths are left alone.
     pub fn handle_errors(&self, router: axum::Router) -> axum::Router {
         router.layer(axum::middleware::from_fn_with_state(
