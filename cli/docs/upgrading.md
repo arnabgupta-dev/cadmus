@@ -5,6 +5,67 @@ order: 230
 summary: What changes when a project moves to a new version of Cadmus, and what to check.
 ---
 
+## 0.7.2
+
+Fixes, most of them found trying 0.7.1 on a database another program made. There is
+nothing to migrate. Two answers change; check them if a client of yours reads them.
+
+### What may change for you
+
+- **Cadmus's own endpoints answer a request they cannot read in JSON.** A broken JSON
+  body, a body of the wrong shape, a body without a JSON content type, a number in the path
+  or the query that is not one: axum's extractors refuse these in plain text, and the account,
+  login, impersonation, model and file endpoints passed that text on. They are now JSON
+  errors, in your `App::error_format` if you have one: `400 bad_request`, `413 too_large`,
+  `415 unsupported_media_type` and `422 invalid_body`, with axum's text as the message. Routes
+  of your own are left as they are; [Errors](custom-code.md#errors) shows how to answer those
+  in JSON too.
+- **`429`s from the rate limits take your `App::error_format`** (`rate_limited`,
+  `too_many_concurrent_requests`). They were sent in Cadmus's own shape even with one set.
+
+### New
+
+- **`ModelOptions::unique(name, columns)`**, for a combination of columns no two rows may
+  share, and **`index(name, columns)`** and **`index_where(name, columns, condition)`** for
+  indexes under a name of your choosing. See
+  [Rules the database keeps](models.md#rules-the-database-keeps).
+
+### Fixes
+
+- **`inspectdb` carries over indexes, unique constraints and column defaults.** It wrote
+  columns, foreign keys and checks only, said nothing of the rest, and a later migration
+  adding an index back failed on the index already there. Defaults now go on the fields
+  (`default_value`, `default_expr`), a unique column gets `#[sea_orm(unique)]`, and the
+  other indexes and unique constraints go on the registration line under their own names.
+  What models cannot describe, such as an index on an expression or a GIN index, is listed
+  at the top of the file and in the output. See
+  [Taking over an existing database](migrations.md#taking-over-an-existing-database).
+
+  If you took tables over with an earlier version, run
+  `cargo run -- inspectdb <table> --dry-run` to see what it writes now, copy the attributes
+  and options into your model, run `makemigrations` with no other change to the models, and
+  record that migration with `migrate <its number> --fake`, since the database has them
+  already.
+- **Unique constraints taken over can be dropped by a migration.** On PostgreSQL, dropping a
+  unique index drops the table's unique constraint of that name, if it has one; on SQLite, it
+  rebuilds the table, as a constraint in the table's own statement has a name SQLite chose.
+- **The API documentation describes signing in as other accounts**, with
+  `App::impersonation`: the four endpoints were missing, so the `routes` command and clients
+  made from the document did not know them. `GET /auth/me` has a schema now, `Me`, with
+  `impersonated_by`.
+- **lettre 0.11.26 at least**, with the `smtp` feature, which fixes
+  [RUSTSEC-2026-0669](https://rustsec.org/advisories/RUSTSEC-2026-0669) (line breaks in SMTP
+  command arguments let a caller inject commands),
+  [RUSTSEC-2026-0668](https://rustsec.org/advisories/RUSTSEC-2026-0668) (header injection
+  through custom header names) and three lesser advisories
+  ([0665](https://rustsec.org/advisories/RUSTSEC-2026-0665),
+  [0666](https://rustsec.org/advisories/RUSTSEC-2026-0666),
+  [0667](https://rustsec.org/advisories/RUSTSEC-2026-0667)). Updating Cadmus updates it.
+- For work on Cadmus itself: `cargo test` builds in the package from crates.io (two tests that
+  need the repository's test keys stay out of it), the unit tests pass without the `google`
+  feature, and test schemas left behind are dropped on macOS too, so the PostgreSQL tests no
+  longer slow down there run after run.
+
 ## 0.7.1
 
 New features, and fixes, several of them for security. Nothing that worked in 0.7.0 needs
