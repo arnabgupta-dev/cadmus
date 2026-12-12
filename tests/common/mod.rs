@@ -11,12 +11,27 @@ use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
 static NEXT: AtomicU32 = AtomicU32::new(0);
 static SWEPT: AtomicBool = AtomicBool::new(false);
 
+/// Whether the process `pid` still runs: from `/proc` on Linux, from `ps` on macOS and other
+/// Unix systems. `true` when that cannot be told (on Windows, say), so that nothing in use is
+/// dropped.
+fn running(pid: u32) -> bool {
+    if cfg!(target_os = "linux") {
+        return std::path::Path::new(&format!("/proc/{pid}")).exists();
+    }
+    std::process::Command::new("ps")
+        .args(["-p", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_or(true, |status| status.success())
+}
+
 /// Drops the schemas (MySQL: databases) that test processes no longer running left behind,
 /// once per process. Left there, they slow PostgreSQL's `information_schema`, which SeaORM
 /// reads when it compares a schema with the models, until a test takes an hour. A process is
-/// told by the id in the name; only Linux can tell whether it still runs, so only there.
+/// told by the id in the name.
 async fn sweep(setup: &DatabaseConnection, mysql: bool) {
-    if !cfg!(target_os = "linux") || SWEPT.swap(true, Ordering::Relaxed) {
+    if SWEPT.swap(true, Ordering::Relaxed) {
         return;
     }
     let list = if mysql {
@@ -39,9 +54,7 @@ async fn sweep(setup: &DatabaseConnection, mysql: bool) {
             continue;
         };
         let pid = name.split('_').nth(1).unwrap_or_default();
-        let gone = pid != ours
-            && pid.parse::<u32>().is_ok()
-            && !std::path::Path::new(&format!("/proc/{pid}")).exists();
+        let gone = pid != ours && pid.parse::<u32>().is_ok_and(|pid| !running(pid));
         if gone {
             let drop = if mysql {
                 format!("DROP DATABASE IF EXISTS {name}")
