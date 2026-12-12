@@ -416,21 +416,19 @@ impl ErrorInfo {
     /// refuse a body, path or query they cannot read (`Json`, `Path`, `Query`...), so that
     /// those can be JSON under the API path too.
     fn rejection_code(response: &Response) -> Option<&'static str> {
-        let plain = response
+        let code = match response.status() {
+            StatusCode::BAD_REQUEST => "bad_request",
+            StatusCode::PAYLOAD_TOO_LARGE => "too_large",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
+            StatusCode::UNPROCESSABLE_ENTITY => "invalid_body",
+            _ => return None,
+        };
+        response
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.starts_with("text/plain"));
-        if !plain {
-            return None;
-        }
-        match response.status() {
-            StatusCode::BAD_REQUEST => Some("bad_request"),
-            StatusCode::PAYLOAD_TOO_LARGE => Some("too_large"),
-            StatusCode::UNSUPPORTED_MEDIA_TYPE => Some("unsupported_media_type"),
-            StatusCode::UNPROCESSABLE_ENTITY => Some("invalid_body"),
-            _ => None,
-        }
+            .is_some_and(|value| value.starts_with("text/plain"))
+            .then_some(code)
     }
 
     /// Describes such a refusal, with its text as the message, and the response without it.
