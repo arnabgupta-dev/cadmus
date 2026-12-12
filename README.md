@@ -832,8 +832,7 @@ in Cadmus is an `AdminError`, shown in the right form for where the request went
 | anything else | plain text, or whatever your handler returns |
 
 Unknown addresses, wrong methods (`405`) and crashes in a handler become proper error responses
-too, and so, under `/api`, do bodies, paths and queries a handler's extractors cannot read.
-Internal details (SQL, file paths, crash messages) are logged, never sent to the visitor.
+too. Internal details (SQL, file paths, crash messages) are logged, never sent to the visitor.
 
 In your own handlers, return `ApiResult<T>` to get JSON errors. Database, storage and I/O
 errors convert with `?`, and `AdminError::custom` makes an error with your own status and code:

@@ -214,7 +214,7 @@ async fn raw(
 }
 
 #[tokio::test]
-async fn bodies_paths_and_queries_that_cannot_be_read_are_refused_in_json() {
+async fn cadmus_refuses_bodies_paths_and_queries_it_cannot_read_in_json() {
     const JSON: Option<&str> = Some("application/json");
     for format in [false, true] {
         let app = app(format).await;
@@ -283,16 +283,6 @@ async fn bodies_paths_and_queries_that_cannot_be_read_are_refused_in_json() {
                 400,
                 "bad_request",
             ),
-            // A project's own handler under the API path.
-            (
-                "POST",
-                "/api/shop/order",
-                None,
-                JSON,
-                r#"{"quantity":-1}"#,
-                422,
-                "invalid_body",
-            ),
         ];
         for (method, path, token, content_type, sent, status, code) in cases {
             let (got, kind, body) = raw(&app, method, path, token, content_type, sent).await;
@@ -310,10 +300,13 @@ async fn bodies_paths_and_queries_that_cannot_be_read_are_refused_in_json() {
                 "{case}: {body}"
             );
         }
-        // Outside the API path, the project's own handler answers as axum does.
-        let (status, kind, _) = raw(&app, "POST", "/v1/order", None, JSON, "{}").await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(kind.unwrap().starts_with("text/plain"));
+        // The project's own handlers answer as axum does, inside the API path or not: one
+        // may pass on what another service answered.
+        for path in ["/api/shop/order", "/v1/order"] {
+            let (status, kind, _) = raw(&app, "POST", path, None, JSON, "{}").await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+            assert!(kind.unwrap().starts_with("text/plain"), "{path}");
+        }
     }
 }
 

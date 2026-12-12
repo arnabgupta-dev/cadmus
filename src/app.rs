@@ -1150,9 +1150,8 @@ impl App {
     /// The shape of JSON error bodies, for an API whose clients expect their own.
     ///
     /// By default an error is `{"error": {"code", "message", "field"}}`. The function gets
-    /// every error about to be sent as JSON (including `404` and `405` under the API path,
-    /// requests under it that extractors such as `Json` refuse, and errors from your own
-    /// handlers returning [`ApiError`]) and returns the body to send
+    /// every error about to be sent as JSON (including `404` and `405` under the API path, and
+    /// errors from your own handlers returning [`ApiError`]) and returns the body to send
     /// instead; status and headers stay as they are.
     ///
     /// ```

@@ -147,6 +147,7 @@ pub(crate) fn router(state: Arc<AdminState>) -> Router {
             get(read).put(replace).patch(patch).delete(delete),
         )
         .route(&format!("{b}/{{model}}/{{id}}/history"), get(history))
+        .layer(axum::middleware::map_response(crate::error::json_refusals))
         .with_state(state)
 }
 

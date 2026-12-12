@@ -3,7 +3,7 @@
 //!
 //! Handlers return [`AdminError`] (or [`ApiError`] for JSON). [`middleware`] then makes the
 //! response fit the part of the site it came from, and also covers what no handler produced:
-//! unknown URLs, wrong methods, extractors' plain-text refusals under the API path and panics.
+//! unknown URLs, wrong methods and panics.
 
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
@@ -335,9 +335,24 @@ pub struct ErrorReply<'a> {
 /// Turns an error into the JSON body to send; set it with [`crate::App::error_format`].
 ///
 /// It is used for every JSON error: under the API path, from handlers returning
-/// [`ApiError`], for unknown URLs and wrong methods, and for requests under the API path
-/// that extractors such as `Json` refuse. Status and headers stay as they are.
+/// [`ApiError`], and for unknown URLs and wrong methods. Status and headers stay as they are.
 pub type ErrorFormat = Arc<dyn Fn(&ErrorReply<'_>) -> Value + Send + Sync>;
+
+/// Answers an extractor's refusal (`Json`, `Path`, `Query`...), which axum sends in plain text,
+/// as a JSON error, with axum's text as the message: `400 bad_request`, `413 too_large`,
+/// `415 unsupported_media_type` or `422 invalid_body`. It wraps Cadmus's own API routes only,
+/// whose handlers answer every error of their own in JSON already; routes of a project's own
+/// are left as they are, as one may pass on another service's answers. [`middleware`] then
+/// puts it into the site's format.
+pub(crate) async fn json_refusals(response: Response) -> Response {
+    let Some(code) = ErrorInfo::rejection_code(&response) else {
+        return response;
+    };
+    let status = response.status();
+    ErrorInfo::rejection(response, code)
+        .await
+        .json(status, None)
+}
 
 /// A JSON error response that is not an [`AdminError`], such as a two-factor challenge.
 pub(crate) fn json_error(
@@ -413,8 +428,7 @@ impl ErrorInfo {
     }
 
     /// The code for a plain-text `400`, `413`, `415` or `422`, which is how axum's extractors
-    /// refuse a body, path or query they cannot read (`Json`, `Path`, `Query`...), so that
-    /// those can be JSON under the API path too.
+    /// refuse a body, path or query they cannot read (`Json`, `Path`, `Query`...).
     fn rejection_code(response: &Response) -> Option<&'static str> {
         let code = match response.status() {
             StatusCode::BAD_REQUEST => "bad_request",
@@ -431,28 +445,22 @@ impl ErrorInfo {
             .then_some(code)
     }
 
-    /// Describes such a refusal, with its text as the message, and the response without it.
-    async fn rejection(response: Response, code: &str) -> (Self, Response) {
-        let (mut parts, body) = response.into_parts();
-        let message = match axum::body::to_bytes(body, 4096).await {
+    /// Describes such a refusal, with its text as the message.
+    async fn rejection(response: Response, code: &str) -> Self {
+        let status = response.status();
+        let message = match axum::body::to_bytes(response.into_body(), 4096).await {
             Ok(bytes) => String::from_utf8_lossy(&bytes).trim().to_owned(),
             Err(_) => String::new(),
         };
         let message = if message.is_empty() {
-            parts
-                .status
+            status
                 .canonical_reason()
                 .unwrap_or("bad request")
                 .to_lowercase()
         } else {
             message
         };
-        parts.headers.remove(CONTENT_TYPE);
-        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-        (
-            Self::new(code, &message),
-            Response::from_parts(parts, axum::body::Body::empty()),
-        )
+        Self::new(code, &message)
     }
 
     fn text(self, status: StatusCode) -> Response {
@@ -609,20 +617,8 @@ async fn respond(state: &Arc<AdminState>, request: Request, next: Next) -> Respo
 
     let status = response.status();
     let known = response.extensions_mut().remove::<ErrorInfo>();
-    let info = match known.or_else(|| ErrorInfo::unrouted(&response)) {
-        Some(info) => info,
-        // An extractor's refusal, in plain text: under the API path, it is JSON too.
-        None => match (area == Area::Api)
-            .then(|| ErrorInfo::rejection_code(&response))
-            .flatten()
-        {
-            Some(code) => {
-                let (info, emptied) = ErrorInfo::rejection(response, code).await;
-                response = emptied;
-                info
-            }
-            None => return response,
-        },
+    let Some(info) = known.or_else(|| ErrorInfo::unrouted(&response)) else {
+        return response;
     };
     let allow = response.headers().get(ALLOW).cloned();
     let format = state.error_format.as_ref();

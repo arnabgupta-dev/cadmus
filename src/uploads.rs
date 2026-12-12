@@ -720,6 +720,7 @@ pub(crate) fn router(state: Arc<AdminState>, uploads: &Uploads) -> Router {
                 .patch(append_chunk.layer(DefaultBodyLimit::max(uploads.max_chunk_bytes)))
                 .delete(abort_upload),
         )
+        .layer(axum::middleware::map_response(crate::error::json_refusals))
         .with_state(state)
 }
 

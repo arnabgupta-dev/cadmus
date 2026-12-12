@@ -155,11 +155,7 @@ went:
 | anything else | plain text, or whatever your handler returns |
 
 Unknown addresses, wrong methods (`405`) and crashes in a handler become proper error
-responses too. Under `/api`, so do requests a handler's extractors cannot read, such as
-broken JSON for `Json<T>` (`400 bad_request`), a body of the wrong shape (`422
-invalid_body`), no JSON content type (`415 unsupported_media_type`) or a number in the path
-that is not one (`400`): axum refuses those in plain text, and Cadmus sends them as JSON
-errors with axum's message. Internal details (SQL, file paths, crash messages) are logged, never sent to
+responses too. Internal details (SQL, file paths, crash messages) are logged, never sent to
 the visitor.
 
 In your own handlers, return `ApiResult<T>` to get JSON errors. Database, storage and I/O
@@ -169,6 +165,20 @@ code:
 ```rust
 if item.left == 0 {
     return Err(AdminError::custom(StatusCode::CONFLICT, "out_of_stock", "sold out").into());
+}
+```
+
+axum's extractors (`Json`, `Path`, `Query`) refuse a request they cannot read before your
+handler runs, in plain text. Cadmus's own endpoints answer those in JSON; to do the same in
+yours, take the extractor's result and convert the refusal:
+
+```rust
+use axum::extract::rejection::JsonRejection;
+
+async fn create_order(body: Result<Json<NewOrder>, JsonRejection>) -> ApiResult<Json<Order>> {
+    let Json(new) =
+        body.map_err(|e| AdminError::custom(e.status(), "invalid_body", e.body_text()))?;
+    // ...
 }
 ```
 
