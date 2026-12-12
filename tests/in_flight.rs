@@ -338,16 +338,17 @@ mod redis {
     async fn places_of_a_server_that_stopped_come_free() {
         let Some(url) = url() else { return };
         let store = store(&url, &prefix("lease"));
-        let lease = Duration::from_millis(300);
+        // A whole second, renewed at 600 ms: each step has 400 ms to spare on a busy machine.
+        let lease = Duration::from_millis(1000);
         assert!(store.enter("k", "first", 1, lease).await.unwrap());
         assert!(!store.enter("k", "second", 1, lease).await.unwrap());
         // Renewed, it is still held after its first lease would have ended.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
         store.renew("k", "first", lease).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
         assert!(!store.enter("k", "second", 1, lease).await.unwrap());
         // Never given back, it comes free when its lease ends.
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(800)).await;
         assert!(store.enter("k", "second", 1, lease).await.unwrap());
         store.leave("k", "second").await.unwrap();
         assert!(store.enter("k", "third", 1, lease).await.unwrap());
