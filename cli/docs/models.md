@@ -211,7 +211,9 @@ app.model::<post::Entity>(
 | `read_only()` | nobody may add, change or delete rows through the admin or the API, superusers included; see [Read-only models and locked rows](#read-only-models-and-locked-rows) |
 | `locked_when(\|row\| ...)` | rows for which the test holds can no longer be changed or deleted, by anyone |
 | `check(name, condition)` | a check constraint the database keeps; see [Rules the database keeps](#rules-the-database-keeps) |
+| `unique(name, columns)` | no two rows with the same values in these columns |
 | `unique_where(name, columns, condition)` | values unique among the rows `condition` holds for (PostgreSQL, SQLite) |
+| `index(name, columns)`, `index_where(name, columns, condition)` | an index, so that queries on the columns are quick; `index_where` covers the rows `condition` holds for (PostgreSQL, SQLite) |
 
 ### Rules the database keeps
 
@@ -227,16 +229,29 @@ ModelOptions::new()
 
 `check(name, condition)` is a check constraint and `unique_where(name, columns, condition)`
 a unique index over the rows the condition holds for; both conditions are SQL.
-`makemigrations` writes them (and drops or replaces them when they change), and a save that
-breaks one is refused with `409`, in the admin and the API. They need
-[versioned migrations](migrations.md). The names are used as given: MySQL wants them unique
-in the whole database, so put the table in them. MySQL has no partial indexes, so
-`unique_where` works on PostgreSQL and SQLite only.
+`unique(name, columns)` keeps a combination of columns unique in every row, such as one
+wallet per organisation and currency. `makemigrations` writes them (and drops or replaces
+them when they change), and a save that breaks one is refused with `409`, in the admin and
+the API. They need [versioned migrations](migrations.md). The names are used as given: MySQL
+wants them unique in the whole database, so put the table in them. MySQL has no partial
+indexes, so `unique_where` works on PostgreSQL and SQLite only.
+
+Indexes that make queries quick go on the same line: `index(name, columns)`, and
+`index_where(name, columns, condition)` for the rows a condition holds for only.
+`#[sea_orm(indexed)]` on a field does the same for one column, under a name SeaORM gives it.
+
+```rust
+ModelOptions::new()
+    .unique("wallet_org_currency", ["org_id", "currency"])
+    .index("wallet_currency_idx", ["currency"])
+```
 
 Defaults the database fills in, so that rows inserted by other programs (or by an older
 version of yours during a rolling deploy) get them too, are set on the field:
-`#[sea_orm(default_value = "draft")]` for a value and `#[sea_orm(default_expr = "...")]` for
-SQL. `makemigrations` writes them into the table.
+`#[sea_orm(default_value = "draft")]` for a value and
+`#[sea_orm(default_expr = "Expr::cust(\"gen_random_uuid()\")")]` for SQL
+(`Expr::current_timestamp()` for the time of the insert). `makemigrations` writes them into
+the table, and the API lets new records leave those fields out.
 
 ### Read-only models and locked rows
 

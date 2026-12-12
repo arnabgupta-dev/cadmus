@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use cadmus::migrations::{Column, ForeignKey, Migration, Table, Type};
+use cadmus::migrations::{Column, ForeignKey, Index, Migration, MigrationEvent, Table, Type};
 use cadmus::{App, AuthConfig, ModelOptions};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 
@@ -278,5 +278,208 @@ async fn existing_checks_are_carried_over_to_the_models() {
             && owner.contains("<>")
             && owner.contains("org_id is null"),
         "{registry}"
+    );
+}
+
+// What `inspectdb` writes for the `wallet` table below.
+mod wallet {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "wallet")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        #[sea_orm(unique)]
+        pub public_id: String,
+        pub owner_user_id: Option<i32>,
+        pub owner_org_id: Option<i32>,
+        #[sea_orm(default_value = "USD")]
+        pub currency: String,
+        #[sea_orm(default_value = 0)]
+        pub balance: i32,
+        #[sea_orm(default_expr = "Expr::val(-1)")]
+        pub priority: i32,
+        #[sea_orm(default_value = 10000000000i64)]
+        pub cap: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+#[tokio::test]
+async fn indexes_unique_constraints_and_defaults_are_carried_over() {
+    let db = common::database().await;
+    let backend = db.get_database_backend();
+    let (id, partial) = match backend {
+        sea_orm::DbBackend::Postgres => ("id SERIAL PRIMARY KEY", true),
+        sea_orm::DbBackend::MySql => ("id INTEGER PRIMARY KEY AUTO_INCREMENT", false),
+        _ => ("id INTEGER PRIMARY KEY AUTOINCREMENT", true),
+    };
+    let mut statements = vec![
+        format!(
+            "CREATE TABLE wallet ({id}, public_id VARCHAR(36) NOT NULL UNIQUE, \
+             owner_user_id INTEGER, owner_org_id INTEGER, \
+             currency VARCHAR(3) NOT NULL DEFAULT 'USD', balance INTEGER NOT NULL DEFAULT 0, \
+             priority INTEGER NOT NULL DEFAULT -1, cap BIGINT NOT NULL DEFAULT 10000000000, \
+             CONSTRAINT wallet_org_currency UNIQUE (owner_org_id, currency))"
+        ),
+        "CREATE INDEX wallet_currency_idx ON wallet (currency)".to_owned(),
+    ];
+    if partial {
+        statements.push(
+            "CREATE UNIQUE INDEX wallet_live_user ON wallet (owner_user_id) \
+             WHERE owner_user_id IS NOT NULL"
+                .to_owned(),
+        );
+    }
+    for sql in &statements {
+        db.execute_unprepared(sql).await.unwrap();
+    }
+    let app = App::new(db.clone(), AuthConfig::new(SECRET).unwrap());
+    app.migrate().await.unwrap();
+    let dir = models_dir();
+    app.inspect_tables(&dir, &["wallet".to_owned()])
+        .await
+        .unwrap();
+
+    let model = std::fs::read_to_string(dir.join("wallet.rs")).unwrap();
+    for line in [
+        "    #[sea_orm(unique)]\n    pub public_id: String,",
+        "    #[sea_orm(default_value = \"USD\")]\n    pub currency: String,",
+        "    #[sea_orm(default_value = 0)]\n    pub balance: i32,",
+        "    #[sea_orm(default_expr = \"Expr::val(-1)\")]\n    pub priority: i32,",
+        "    #[sea_orm(default_value = 10000000000i64)]\n    pub cap: i64,",
+        "    #[sea_orm(primary_key)]\n    pub id: i32,",
+    ] {
+        assert!(model.contains(line), "missing {line:?} in\n{model}");
+    }
+    assert!(
+        !model.contains("To check"),
+        "nothing was left out:\n{model}"
+    );
+    // SQLite keeps a unique constraint of the table's statement under a name of its own.
+    let org_currency = if backend == sea_orm::DbBackend::Sqlite {
+        "wallet_owner_org_id_currency_key"
+    } else {
+        "wallet_org_currency"
+    };
+    let registry = std::fs::read_to_string(dir.join("mod.rs")).unwrap();
+    let mut options = vec![
+        ".index(\"wallet_currency_idx\", [\"currency\"])".to_owned(),
+        format!(".unique(\"{org_currency}\", [\"owner_org_id\", \"currency\"])"),
+    ];
+    if partial {
+        options.push(
+            ".unique_where(\"wallet_live_user\", [\"owner_user_id\"], \"owner_user_id IS NOT NULL\")"
+                .to_owned(),
+        );
+    }
+    for option in &options {
+        assert!(registry.contains(option), "missing {option} in\n{registry}");
+    }
+
+    // The models as registered, and the first migration recorded as already done.
+    let mut registered = ModelOptions::new()
+        .index("wallet_currency_idx", ["currency"])
+        .unique(org_currency, ["owner_org_id", "currency"]);
+    let live = Index::new("wallet_live_user", ["owner_user_id"])
+        .unique()
+        .condition("owner_user_id IS NOT NULL");
+    if partial {
+        registered = registered.unique_where(
+            "wallet_live_user",
+            ["owner_user_id"],
+            "owner_user_id IS NOT NULL",
+        );
+    }
+    let public_id = Column::new("public_id", Type::String(None));
+    let mut table = Table::new("wallet")
+        .column(
+            Column::new("id", Type::Integer)
+                .primary_key()
+                .auto_increment(),
+        )
+        .column(public_id.clone().unique())
+        .column(Column::new("owner_user_id", Type::Integer).null())
+        .column(Column::new("owner_org_id", Type::Integer).null())
+        .column(Column::new("currency", Type::String(None)).default("USD"))
+        .column(Column::new("balance", Type::Integer).default(0))
+        .column(Column::new("priority", Type::Integer).default(-1))
+        .column(Column::new("cap", Type::BigInteger).default(10_000_000_000_i64))
+        .index(Index::new("wallet_currency_idx", ["currency"]))
+        .index(Index::new(org_currency, ["owner_org_id", "currency"]).unique());
+    if partial {
+        table = table.index(live.clone());
+    }
+    let initial = Migration::new("0001_initial").create_table(table);
+    let app = App::new(db.clone(), AuthConfig::new(SECRET).unwrap())
+        .model::<wallet::Entity>(registered.clone())
+        .migrations(vec![initial.clone()]);
+    assert!(
+        app.pending_changes().unwrap().is_empty(),
+        "{:?}",
+        app.pending_changes()
+    );
+    app.migrate_to(Some("0001"), true).await.unwrap();
+
+    // Later migrations drop and add back what was carried over: each step finds what it
+    // expects in the database.
+    let mut dropped = Migration::new("0002_drop")
+        .drop_index("wallet", Index::new("wallet_currency_idx", ["currency"]))
+        .drop_index(
+            "wallet",
+            Index::new(org_currency, ["owner_org_id", "currency"]).unique(),
+        )
+        .alter_column("wallet", public_id.clone().unique(), public_id.clone());
+    let mut added = Migration::new("0003_add")
+        .add_index("wallet", Index::new("wallet_currency_idx", ["currency"]))
+        .add_index(
+            "wallet",
+            Index::new(org_currency, ["owner_org_id", "currency"]).unique(),
+        )
+        .alter_column("wallet", public_id.clone(), public_id.unique());
+    if partial {
+        dropped = dropped.drop_index("wallet", live.clone());
+        added = added.add_index("wallet", live);
+    }
+    let app = App::new(db.clone(), AuthConfig::new(SECRET).unwrap())
+        .model::<wallet::Entity>(registered)
+        .migrations(vec![initial, dropped, added]);
+    let applied: Vec<String> = app
+        .migrate_to(None, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|event| match event {
+            MigrationEvent::Applied { name, .. } => name,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(applied, ["0002_drop", "0003_add"]);
+    assert!(app.pending_changes().unwrap().is_empty());
+
+    // The defaults are the database's: a row inserted with none of them gets them.
+    db.execute_unprepared("INSERT INTO wallet (public_id) VALUES ('a')")
+        .await
+        .unwrap();
+    let row = db
+        .query_one_raw(Statement::from_string(
+            backend,
+            "SELECT currency, priority FROM wallet",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get::<String>("", "currency").unwrap(), "USD");
+    assert_eq!(row.try_get::<i32>("", "priority").unwrap(), -1);
+    // The unique constraints are back.
+    assert!(
+        db.execute_unprepared("INSERT INTO wallet (public_id) VALUES ('a')")
+            .await
+            .is_err()
     );
 }

@@ -1497,7 +1497,7 @@ impl App {
             .map(|m| m.link.clone())
             .collect();
         let checks = options.checks.clone();
-        let unique_where = options.unique_where.clone();
+        let indexes = options.indexes.clone();
         let resource = SeaOrmResource::<E>::new(self.db.clone())
             .options(options)
             .audit(self.audit.clone())
@@ -1514,18 +1514,14 @@ impl App {
                     condition.clone(),
                 ));
             }
-            for (name, columns, condition) in &unique_where {
-                if let Some(missing) = columns.iter().find(|c| table.find(c).is_none()) {
+            for index in &indexes {
+                if let Some(missing) = index.columns.iter().find(|c| table.find(c).is_none()) {
                     return Err(format!(
-                        "unique_where `{name}` on `{}`: there is no column `{missing}`",
-                        table.name
+                        "index `{}` on `{}`: there is no column `{missing}`",
+                        index.name, table.name
                     ));
                 }
-                table.indexes.push(
-                    crate::migrations::Index::new(name.clone(), columns.clone())
-                        .unique()
-                        .condition(condition.clone()),
-                );
+                table.indexes.push(index.clone());
             }
             Ok(entity)
         }));
@@ -1845,9 +1841,20 @@ impl App {
                 println!("skipped `{}`: not a valid module name", table.name);
                 continue;
             }
-            let (code, notes) = crate::inspect::render(table, &models);
+            let crate::inspect::Model {
+                code,
+                options,
+                notes,
+            } = crate::inspect::render(table, &models);
+            let registration = format!(
+                ".model::<{}::Entity>(cadmus::ModelOptions::new(){options})",
+                table.name
+            );
             let (Some(text), Some(dir)) = (registry.as_mut(), dir) else {
-                println!("// ---- src/models/{}.rs\n{code}", table.name);
+                println!(
+                    "// ---- src/models/{}.rs\n{code}\n// ---- registered in src/models/mod.rs\n    {registration}\n",
+                    table.name
+                );
                 continue;
             };
             let path = dir.join(format!("{}.rs", table.name));
@@ -1863,11 +1870,7 @@ impl App {
             );
             *text = text.replacen(
                 MODELS_MARKER,
-                &format!(
-                    ".model::<{}::Entity>(cadmus::ModelOptions::new(){})\n    {MODELS_MARKER}",
-                    table.name,
-                    crate::inspect::options(table)
-                ),
+                &format!("{registration}\n    {MODELS_MARKER}"),
                 1,
             );
             println!("wrote {}", path.display());

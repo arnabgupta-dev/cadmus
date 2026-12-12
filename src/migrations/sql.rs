@@ -128,9 +128,18 @@ pub(crate) fn plan(
         }
         Operation::AddIndex { table, index } => vec![create_index(backend, table, index)],
         Operation::DropIndex { table, index } => {
-            let mut statement = SqlIndex::drop();
-            statement.name(&index.name).table(Alias::new(table));
-            vec![render(backend, &statement)]
+            let maybe_constraint = index.unique && index.condition.is_none();
+            if backend == DbBackend::Postgres && maybe_constraint {
+                vec![drop_unique_index(table, &index.name)]
+            } else if sqlite && maybe_constraint {
+                // A unique constraint of the table's own statement has a name SQLite chose,
+                // which `DROP INDEX` cannot remove.
+                rebuild_of(table, None)?
+            } else {
+                let mut statement = SqlIndex::drop();
+                statement.name(&index.name).table(Alias::new(table));
+                vec![render(backend, &statement)]
+            }
         }
         Operation::AddForeignKey { table, key } => {
             if sqlite {
@@ -453,6 +462,24 @@ fn drop_unique(backend: DbBackend, table: &str, column: &str) -> String {
             quote(backend, column)
         )
     }
+}
+
+/// Drops a unique index on PostgreSQL, which may be a table's unique constraint (as one an
+/// existing database had, taken over by `inspectdb`): those are dropped as constraints.
+fn drop_unique_index(table: &str, name: &str) -> String {
+    let backend = DbBackend::Postgres;
+    format!(
+        "DO $$ BEGIN \
+         IF EXISTS (SELECT 1 FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid \
+         WHERE con.conname = {} AND rel.relname = {} AND pg_table_is_visible(rel.oid)) THEN \
+         ALTER TABLE {} DROP CONSTRAINT {}; \
+         ELSE DROP INDEX {}; END IF; END $$",
+        sql_string(name),
+        sql_string(table),
+        quote(backend, table),
+        quote(backend, name),
+        quote(backend, name)
+    )
 }
 
 fn alter_column(

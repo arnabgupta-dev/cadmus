@@ -165,8 +165,8 @@ pub struct ModelOptions {
     pub(crate) locked: Option<Lock>,
     /// Check constraints: name and SQL condition.
     pub(crate) checks: Vec<(String, String)>,
-    /// Unique constraints over some rows only: name, columns and SQL condition.
-    pub(crate) unique_where: Vec<(String, Vec<String>, String)>,
+    /// Indexes and unique constraints over several columns, or over some rows only.
+    pub(crate) indexes: Vec<crate::migrations::Index>,
     /// Kept out of the REST API and its documentation.
     pub(crate) no_api: bool,
     /// Rows of other models edited inside this model's form.
@@ -606,6 +606,22 @@ impl ModelOptions {
         self
     }
 
+    /// Values of `columns` that no two rows may share, such as one wallet per organisation
+    /// and currency: `unique("wallet_org_currency", ["org_id", "currency"])`. For one column,
+    /// `#[sea_orm(unique)]` on the field does the same. `makemigrations` adds it as the unique
+    /// index `name`, which must be unique in the database. A save that breaks it is refused
+    /// with `409`. It needs [versioned migrations](crate::App::migrations).
+    #[must_use]
+    pub fn unique<I, S>(mut self, name: impl Into<String>, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.indexes
+            .push(crate::migrations::Index::new(name, columns).unique());
+        self
+    }
+
     /// Values of `columns` that must differ only among the rows for which `condition` (SQL)
     /// holds, such as one live subscription per owner:
     /// `unique_where("one_live", ["owner_id"], "status = 'live'")`. `makemigrations` adds it
@@ -622,11 +638,46 @@ impl ModelOptions {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.unique_where.push((
-            name.into(),
-            columns.into_iter().map(Into::into).collect(),
-            condition.into(),
-        ));
+        self.indexes.push(
+            crate::migrations::Index::new(name, columns)
+                .unique()
+                .condition(condition),
+        );
+        self
+    }
+
+    /// An index on `columns`, so that queries filtering or sorting by them are quick:
+    /// `index("wallet_currency_idx", ["currency"])`. For one column, `#[sea_orm(indexed)]` on
+    /// the field does the same under a name of SeaORM's; this keeps the name an existing
+    /// database gave it. `makemigrations` adds it as the index `name`, which must be unique in
+    /// the database. It needs [versioned migrations](crate::App::migrations).
+    #[must_use]
+    pub fn index<I, S>(mut self, name: impl Into<String>, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.indexes
+            .push(crate::migrations::Index::new(name, columns));
+        self
+    }
+
+    /// An index on `columns` over the rows for which `condition` (SQL) holds only, such as
+    /// `index_where("job_due", ["run_at"], "finished_at IS NULL")`. PostgreSQL and SQLite;
+    /// MySQL has no partial indexes. It needs [versioned migrations](crate::App::migrations).
+    #[must_use]
+    pub fn index_where<I, S>(
+        mut self,
+        name: impl Into<String>,
+        columns: I,
+        condition: impl Into<String>,
+    ) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.indexes
+            .push(crate::migrations::Index::new(name, columns).condition(condition));
         self
     }
 

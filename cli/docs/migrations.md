@@ -126,9 +126,14 @@ A project can start from a database whose tables already exist, made by another 
    (`inspectdb customer invoice`), or add `--dry-run` to print the models instead. Columns
    it cannot carry over (a type models do not hold, a name that is not a valid field) are
    listed at the top of the file and with `check:` in the output; so are tables without
-   exactly one primary key column, which the admin and the API need. The tables' check
-   constraints are carried over as `.check(name, condition)` on the registration line, with
-   the condition as the database prints it.
+   exactly one primary key column, which the admin and the API need. Column defaults become
+   `default_value` or `default_expr` on the field, and a unique constraint on one column
+   `#[sea_orm(unique)]`. Check constraints, indexes and the other unique constraints go on
+   the registration line, under the names the database has for them: `.check(name,
+   condition)`, `.index(name, columns)`, `.unique(name, columns)`, and `.unique_where` or
+   `.index_where` for a partial index, with conditions as the database prints them. Indexes
+   the models cannot describe (on an expression, of another kind than a B-tree, ordered
+   descending, with `INCLUDE` columns) are left out, and listed with the rest.
 4. Read the models, then `cargo run -- makemigrations --name initial`. The migration it writes
    describes the tables as they are.
 5. `cargo run -- migrate 0001 --fake` records that migration as applied without running it,
@@ -136,10 +141,10 @@ A project can start from a database whose tables already exist, made by another 
 
 From then on, change the models and run `makemigrations` and `migrate` as usual. Migrations
 only ever touch the tables of registered models: tables without a model are left alone,
-whatever they hold. Partial indexes and other details the models do not describe stay in
-the database as they were; they are not added to the migration. Checks are in the models
-(from `inspectdb`), so the first migration lists them, and `--fake` leaves the ones already
-there as they are.
+whatever they hold. Defaults, checks and indexes are in the models (from `inspectdb`), so
+the first migration lists them, `--fake` leaves the ones already there as they are, and later
+migrations change or drop them by the names they have. What `inspectdb` listed as left out
+stays in the database as it was, unknown to the migrations.
 
 ## Not handled
 
