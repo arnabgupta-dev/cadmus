@@ -24,7 +24,7 @@ use futures_util::future::BoxFuture;
 
 use crate::AdminState;
 use crate::auth::{CheckedApiKey, credentials};
-use crate::error::{AdminError, ApiError};
+use crate::error::{AdminError, ApiError, ErrorFormat};
 
 /// How many requests are allowed in how long, e.g. `Rate::per_minute(120)`.
 ///
@@ -719,13 +719,19 @@ async fn check(
     }
 }
 
-/// `429`, as JSON under the API and as text elsewhere.
-fn refusal(decision: &Decision, api: bool, names: &[HeaderName; 3]) -> Response {
+/// `429`, as JSON under the API (in the site's format: this answer does not pass through the
+/// error middleware) and as text elsewhere.
+fn refusal(
+    decision: &Decision,
+    api: bool,
+    format: Option<&ErrorFormat>,
+    names: &[HeaderName; 3],
+) -> Response {
     let error = AdminError::RateLimited {
         retry_after_secs: decision.retry_after_secs,
     };
     let mut response = if api {
-        ApiError::from(error).into_response()
+        ApiError::from(error).into_formatted(format)
     } else {
         error.into_response()
     };
@@ -757,7 +763,9 @@ pub(crate) async fn middleware(
     {
         match check(limits, "address", &Caller::Address(address).key(), rate).await {
             Ok(counted) => decision = counted,
-            Err(refused) => return refusal(&refused, api, &limits.headers),
+            Err(refused) => {
+                return refusal(&refused, api, state.error_format.as_ref(), &limits.headers);
+            }
         }
     }
     let Some(caller) = caller(&state, &mut parts).await else {
@@ -768,20 +776,22 @@ pub(crate) async fn middleware(
     if let Some((rate, name)) = allowance(&state, limits, &parts.method, &path, &caller) {
         match check(limits, &name, &caller.key(), rate).await {
             Ok(counted) => decision = counted.or(decision),
-            Err(refused) => return refusal(&refused, api, &limits.headers),
+            Err(refused) => {
+                return refusal(&refused, api, state.error_format.as_ref(), &limits.headers);
+            }
         }
     }
     let mut place = None;
     if let Caller::Custom(found) = &caller {
         for (key, rate) in &found.also {
             if let Err(refused) = check(limits, "also", &format!("app:{key}"), *rate).await {
-                return refusal(&refused, api, &limits.headers);
+                return refusal(&refused, api, state.error_format.as_ref(), &limits.headers);
             }
         }
         if let Some(limit) = found.concurrent {
             match enter(limits, &caller.key(), limit).await {
                 Ok(held) => place = held,
-                Err(()) => return too_many_in_flight(api),
+                Err(()) => return too_many_in_flight(api, state.error_format.as_ref()),
             }
         }
     }
@@ -846,14 +856,14 @@ async fn enter(limits: &RateLimits, caller_key: &str, limit: u32) -> Result<Opti
 }
 
 /// `429` for a caller with as many requests in flight as it may have.
-fn too_many_in_flight(api: bool) -> Response {
+fn too_many_in_flight(api: bool, format: Option<&ErrorFormat>) -> Response {
     let error = AdminError::custom(
         axum::http::StatusCode::TOO_MANY_REQUESTS,
         "too_many_concurrent_requests",
         "too many requests at once; wait for one to finish",
     );
     let mut response = if api {
-        ApiError::from(error).into_response()
+        ApiError::from(error).into_formatted(format)
     } else {
         error.into_response()
     };
@@ -1032,7 +1042,12 @@ where
                     }
                     Ok(response)
                 }
-                Err(refused) => Ok(refusal(&refused, api, &limits.headers)),
+                Err(refused) => Ok(refusal(
+                    &refused,
+                    api,
+                    state.error_format.as_ref(),
+                    &limits.headers,
+                )),
             }
         })
     }

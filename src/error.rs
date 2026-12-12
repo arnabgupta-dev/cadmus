@@ -290,16 +290,24 @@ impl<E: Into<AdminError>> From<E> for ApiError {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+impl ApiError {
+    /// The error as JSON in the site's `format`, for an answer made outside the error
+    /// middleware, which would otherwise put it into that format.
+    pub(crate) fn into_formatted(self, format: Option<&ErrorFormat>) -> Response {
         let transient = self.0.is_transient();
         let (status, info) = self.0.describe();
-        // In the default shape; the error middleware re-renders it if the site has its own.
-        let mut response = info.json(status, None);
+        let mut response = info.json(status, format);
         if transient {
             response.extensions_mut().insert(crate::retry::Transient);
         }
         response
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        // In the default shape; the error middleware re-renders it if the site has its own.
+        self.into_formatted(None)
     }
 }
 

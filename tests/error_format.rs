@@ -316,3 +316,88 @@ async fn bodies_paths_and_queries_that_cannot_be_read_are_refused_in_json() {
         assert!(kind.unwrap().starts_with("text/plain"));
     }
 }
+
+#[tokio::test]
+async fn rate_limit_refusals_take_the_site_format() {
+    use cadmus::{Rate, RateKey};
+    use std::sync::Arc;
+    use tokio::sync::{Semaphore, mpsc};
+
+    let open = Arc::new(Semaphore::new(0));
+    let (entered, mut arrived) = mpsc::unbounded_channel::<()>();
+    let gate = Arc::clone(&open);
+    let routes = Router::new()
+        .route(
+            "/api/shop/slow",
+            get(move || {
+                let (gate, entered) = (Arc::clone(&gate), entered.clone());
+                async move {
+                    entered.send(()).unwrap();
+                    gate.acquire().await.unwrap().forget();
+                    "done"
+                }
+            }),
+        )
+        .route("/api/shop/quick", get(|| async { "quick" }));
+    let db = common::database().await;
+    let app = App::new(db, AuthConfig::new(SECRET).unwrap())
+        .routes(routes)
+        .error_format(drf)
+        .rate_limit_by(|request| async move {
+            let customer = request.headers.get("x-customer")?.to_str().ok()?.to_owned();
+            Some(
+                RateKey::new(format!("customer:{customer}"))
+                    .rate(Rate::per_minute(2))
+                    .concurrent(1),
+            )
+        });
+    app.migrate().await.unwrap();
+    let app = app.router().unwrap();
+    let get_as = |path: &str, customer: &str| {
+        Request::get(path)
+            .header("x-customer", customer)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let read = |response: axum::response::Response| async move {
+        let status = response.status();
+        let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        (status, retry_after, body)
+    };
+
+    // A second request while the first is in flight.
+    let slow = tokio::spawn(app.clone().oneshot(get_as("/api/shop/slow", "acme")));
+    arrived.recv().await.unwrap();
+    let (status, retry_after, body) = read(
+        app.clone()
+            .oneshot(get_as("/api/shop/quick", "acme"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(retry_after.unwrap(), "1");
+    assert_eq!(body["code"], "too_many_concurrent_requests", "{body}");
+    assert!(body.get("error").is_none(), "{body}");
+    open.add_permits(1);
+    assert_eq!(slow.await.unwrap().unwrap().status(), StatusCode::OK);
+
+    // More requests than the rate allows: the two above were counted.
+    let (status, retry_after, body) = read(
+        app.clone()
+            .oneshot(get_as("/api/shop/quick", "acme"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(retry_after.is_some());
+    assert_eq!(body["code"], "rate_limited", "{body}");
+    assert!(
+        body["detail"].as_str().unwrap().contains("too many"),
+        "{body}"
+    );
+    assert!(body.get("error").is_none(), "{body}");
+}
